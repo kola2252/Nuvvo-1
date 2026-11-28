@@ -57,6 +57,12 @@ export default async function handler(req: any, res: any) {
           error: "Your session has expired or is invalid. Please sign in again."
         });
       }
+      if (caller.isAdmin) {
+        return sendJsonResponse(res, 403, {
+          success: false,
+          error: "Forbidden: Administrator sessions cannot access customer profile endpoints."
+        });
+      }
       isNuvvoCustomerJwt = true;
       const acc = (caller.email ? findLocalCustomerAccountByEmail(caller.email) : null) || findLocalCustomerById(caller.userId);
       authUser = {

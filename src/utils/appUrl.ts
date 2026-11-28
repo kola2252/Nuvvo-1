@@ -14,8 +14,8 @@ const OUTDATED_OR_INVALID_HOSTS = new Set([
 /**
  * Resolves the safe client-side application origin:
  * - Native Capacitor APK WebView (`capacitor://`, `ionic://`, or portless `https://localhost`) -> CANONICAL_PRODUCTION_URL
- * - Outdated / retired domain aliases -> CANONICAL_PRODUCTION_URL
- * - Vercel production, Vercel preview, AI Studio dev, and local dev (e.g. `localhost:3000`) -> preserves active origin
+ * - Outdated / temporary deployment aliases (any non-canonical `*.vercel.app` host) -> CANONICAL_PRODUCTION_URL
+ * - Canonical production (`nuvvo-1-nu.vercel.app`), AI Studio dev, and local dev (e.g. `localhost:3000`) -> preserves active origin
  */
 export function getClientAppOrigin(): string {
   if (typeof window === 'undefined') {
@@ -36,9 +36,13 @@ export function getClientAppOrigin(): string {
       return CANONICAL_PRODUCTION_URL;
     }
 
+    const isNonCanonicalVercelHost =
+      lowerHost.endsWith('.vercel.app') && lowerHost !== 'nuvvo-1-nu.vercel.app';
+
     if (
       OUTDATED_OR_INVALID_HOSTS.has(lowerHost) ||
-      lowerHost.endsWith('.nuvvo-1-nandu-tech.vercel.app')
+      lowerHost.endsWith('.nuvvo-1-nandu-tech.vercel.app') ||
+      isNonCanonicalVercelHost
     ) {
       return CANONICAL_PRODUCTION_URL;
     }

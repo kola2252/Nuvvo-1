@@ -563,8 +563,9 @@ export function resolveCanonicalAppUrl(req?: any, explicitRedirect?: string): st
   const requestHostOrigin = hostRaw ? parseHttpOrigin(`${protoRaw}://${hostRaw}`) : null;
   const parsedExplicit = parseHttpOrigin(explicitRedirect);
 
-  // 1. Vercel Production: strictly lock to confirmed canonical production domain (or valid custom prod APP_URL)
-  if (isVercelProduction) {
+  // 1. Vercel Deployments (Production & Preview): strictly lock to confirmed canonical production domain
+  //    (or valid non-ephemeral custom prod APP_URL) so temporary *.vercel.app URLs never leak into auth redirects.
+  if (isVercelProduction || isVercelPreview) {
     const prodOrigin = isValidProductionCandidate(envAppUrl)
       ? envAppUrl.origin
       : CANONICAL_PRODUCTION_URL;
@@ -580,38 +581,13 @@ export function resolveCanonicalAppUrl(req?: any, explicitRedirect?: string): st
     return prodOrigin;
   }
 
-  // 2. Vercel Preview: preserve preview deployment URL without ever overwriting production
-  if (isVercelPreview) {
-    const vercelPreviewUrl = process.env.VERCEL_URL
-      ? parseHttpOrigin(`https://${String(process.env.VERCEL_URL).replace(/^https?:\/\//i, '')}`)
-      : null;
+  // 2. Local Development & AI Studio Preview Runtime: preserve dev host / APP_URL while blocking outdated or temporary Vercel hosts
+  const isBlockedOrTemporaryOrigin = (hostname: string): boolean =>
+    isOutdatedHostname(hostname) || isEphemeralVercelPreviewHostname(hostname);
 
-    const previewTrustedOrigins = new Set<string>();
-    [requestHostOrigin, headerOrigin, vercelPreviewUrl, envAppUrl].forEach((u) => {
-      if (u && !isLocalHostname(u.hostname) && !isOutdatedHostname(u.hostname)) {
-        previewTrustedOrigins.add(u.origin);
-      }
-    });
-
-    if (parsedExplicit && previewTrustedOrigins.has(parsedExplicit.origin)) {
-      return parsedExplicit.origin;
-    }
-    if (requestHostOrigin && previewTrustedOrigins.has(requestHostOrigin.origin)) {
-      return requestHostOrigin.origin;
-    }
-    if (vercelPreviewUrl && !isOutdatedHostname(vercelPreviewUrl.hostname)) {
-      return vercelPreviewUrl.origin;
-    }
-    if (headerOrigin && previewTrustedOrigins.has(headerOrigin.origin)) {
-      return headerOrigin.origin;
-    }
-    return CANONICAL_PRODUCTION_URL;
-  }
-
-  // 3. Local Development & AI Studio Preview Runtime: preserve dev host / APP_URL
   const trustedDevOrigins = new Set<string>();
   [envAppUrl, requestHostOrigin, headerOrigin].forEach((u) => {
-    if (u && !isOutdatedHostname(u.hostname)) {
+    if (u && !isBlockedOrTemporaryOrigin(u.hostname)) {
       // Ignore Capacitor Android's portless https://localhost origin when selecting server redirect targets
       const isPortlessCapacitorLocalhost =
         u.protocol === 'https:' && u.hostname === 'localhost' && !u.port;
@@ -624,7 +600,7 @@ export function resolveCanonicalAppUrl(req?: any, explicitRedirect?: string): st
   if (parsedExplicit && trustedDevOrigins.has(parsedExplicit.origin)) {
     return parsedExplicit.origin;
   }
-  if (envAppUrl && !isOutdatedHostname(envAppUrl.hostname)) {
+  if (envAppUrl && !isBlockedOrTemporaryOrigin(envAppUrl.hostname)) {
     return envAppUrl.origin;
   }
   if (requestHostOrigin && trustedDevOrigins.has(requestHostOrigin.origin)) {
@@ -929,49 +905,258 @@ function stripOuterQuotes(value: string): string {
   return trimmed;
 }
 
+interface ParsedPbkdf2Record {
+  normalized: string;
+  digest: 'sha512' | 'sha256' | 'auto';
+  iterations: number;
+  salt: string;
+  hash: string;
+}
+
 function isSupportedPbkdf2Prefix(value: string): boolean {
+  const normalized = stripOuterQuotes(value).replace(/^\$+/, '').toLowerCase();
   return (
-    value.startsWith('pbkdf2$') ||
-    value.startsWith('pbkdf2-sha512$') ||
-    value.startsWith('pbkdf2_sha512$') ||
-    value.startsWith('pbkdf2-sha256$') ||
-    value.startsWith('pbkdf2_sha256$')
+    normalized.startsWith('pbkdf2$') ||
+    normalized.startsWith('pbkdf2-sha512$') ||
+    normalized.startsWith('pbkdf2_sha512$') ||
+    normalized.startsWith('pbkdf2-sha256$') ||
+    normalized.startsWith('pbkdf2_sha256$') ||
+    normalized.startsWith('pbkdf2:')
   );
+}
+
+function decodeHashDigestBytes(rawDigest: string): Buffer | null {
+  const trimmed = String(rawDigest || '').trim();
+  if (!trimmed) return null;
+
+  // Hex encoding (standard in Nuvvo)
+  if (/^[0-9a-fA-F]+$/.test(trimmed) && trimmed.length % 2 === 0) {
+    const buf = Buffer.from(trimmed, 'hex');
+    return buf.length >= 16 ? buf : null;
+  }
+
+  // Base64 / Base64url / Passlib-adapted Base64 (uses '.' instead of '+')
+  if (/^[A-Za-z0-9+/_.-]+=*$/.test(trimmed)) {
+    const stdB64 = trimmed.replace(/\./g, '+').replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = stdB64.length % 4 === 0 ? 0 : 4 - (stdB64.length % 4);
+    try {
+      const buf = Buffer.from(stdB64 + '='.repeat(padLen), 'base64');
+      if (buf.length >= 16) return buf;
+    } catch {}
+  }
+
+  return null;
+}
+
+function buildSaltCandidates(rawSalt: string): Buffer[] {
+  const candidates: Buffer[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (buf: Buffer) => {
+    if (!buf || buf.length === 0) return;
+    const key = buf.toString('hex');
+    if (!seen.has(key)) {
+      seen.add(key);
+      candidates.push(buf);
+    }
+  };
+
+  // 1. Exact UTF-8 representation (matches hashPassword() natively on first attempt)
+  addCandidate(Buffer.from(rawSalt, 'utf8'));
+
+  // 2. Trimmed UTF-8 representation (guards against accidental outer whitespace in SQL/env)
+  const trimmed = rawSalt.trim();
+  if (trimmed !== rawSalt) {
+    addCandidate(Buffer.from(trimmed, 'utf8'));
+  }
+
+  // 3. Lowercased hex UTF-8 representation (guards against uppercased hex stored in DB/env)
+  if (/^[0-9a-fA-F]+$/.test(trimmed)) {
+    const lower = trimmed.toLowerCase();
+    if (lower !== trimmed) {
+      addCandidate(Buffer.from(lower, 'utf8'));
+    }
+    // 4. Raw binary hex bytes (handles WebCrypto / external scripts passing decoded salt bytes)
+    if (trimmed.length % 2 === 0 && trimmed.length >= 16) {
+      addCandidate(Buffer.from(trimmed, 'hex'));
+    }
+  }
+
+  // 5. Decoded Base64 / Base64url salt bytes (handles PHC / Passlib / Base64 salt encodings)
+  if (trimmed.length >= 12 && /^[A-Za-z0-9+/_.-]+=*$/.test(trimmed)) {
+    const stdB64 = trimmed.replace(/\./g, '+').replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = stdB64.length % 4 === 0 ? 0 : 4 - (stdB64.length % 4);
+    try {
+      const b64Buf = Buffer.from(stdB64 + '='.repeat(padLen), 'base64');
+      if (b64Buf.length >= 8) {
+        addCandidate(b64Buf);
+      }
+    } catch {}
+  }
+
+  return candidates;
+}
+
+function parsePbkdf2String(rawValue: string): ParsedPbkdf2Record | null {
+  let clean = stripOuterQuotes(rawValue);
+  if (!clean) return null;
+
+  // Unwrap accidental double-JSON string serialization
+  if (clean.startsWith('"') || clean.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(clean);
+      if (typeof parsed === 'string') clean = stripOuterQuotes(parsed);
+      else if (parsed && typeof parsed === 'object') return parsePbkdf2Object(parsed);
+    } catch {}
+  }
+
+  const noLeadingDollar = clean.replace(/^\$+/, '');
+  const parts = noLeadingDollar.includes('$')
+    ? noLeadingDollar.split('$')
+    : noLeadingDollar.split(':');
+
+  // Support:
+  // 3 parts (mixed colon+dollar): pbkdf2:sha512:100000$salt$hash
+  // 4 parts: pbkdf2$100000$salt$hash  |  pbkdf2-sha512$100000$salt$hash
+  // 5 parts: pbkdf2$sha512$100000$salt$hash  |  pbkdf2:sha512:100000:salt:hash
+  let algLabel = '';
+  let iterToken = '';
+  let salt = '';
+  let hash = '';
+
+  if (parts.length === 3 && parts[0].includes(':')) {
+    const colonHead = parts[0].split(':');
+    if (colonHead.length === 3 && colonHead[0].toLowerCase().startsWith('pbkdf2')) {
+      algLabel = `${colonHead[0]}-${colonHead[1]}`;
+      iterToken = colonHead[2];
+      salt = parts[1];
+      hash = parts[2];
+    } else {
+      return null;
+    }
+  } else if (parts.length === 4) {
+    [algLabel, iterToken, salt, hash] = parts;
+  } else if (parts.length === 5 && parts[0].toLowerCase().startsWith('pbkdf2')) {
+    algLabel = `${parts[0]}-${parts[1]}`;
+    iterToken = parts[2];
+    salt = parts[3];
+    hash = parts[4];
+  } else {
+    return null;
+  }
+
+  const algLower = algLabel.toLowerCase();
+  if (!algLower.startsWith('pbkdf2')) return null;
+
+  // Handle colon-embedded algorithm + iterations like "pbkdf2:sha512:100000$salt$hash" or "i=100000"
+  let digest: 'sha512' | 'sha256' | 'auto' = algLower.includes('sha256')
+    ? 'sha256'
+    : algLower.includes('sha512')
+      ? 'sha512'
+      : 'auto';
+
+  let iterations = NaN;
+  if (algLower.includes(':') && parts.length === 4) {
+    // e.g., parts = ['pbkdf2:sha512:100000', ...] wait: if '$' split gave 3 parts that fails above;
+    // handle 'pbkdf2:sha512$100000$salt$hash' cleanly
+    iterations = parseInt(iterToken.replace(/^i=/i, ''), 10);
+  } else {
+    const iterMatch = iterToken.match(/^(?:i=)?(\d+)/i);
+    if (iterMatch) iterations = parseInt(iterMatch[1], 10);
+  }
+
+  if (!Number.isFinite(iterations) || iterations < 1000 || iterations > 2_000_000) {
+    return null;
+  }
+  if (!salt || !salt.trim() || !hash || !decodeHashDigestBytes(hash)) {
+    return null;
+  }
+
+  const cleanHash = hash.trim();
+  const prefixOut = digest === 'sha256' ? 'pbkdf2-sha256' : 'pbkdf2';
+  return {
+    normalized: `${prefixOut}$${iterations}$${salt}$${cleanHash}`,
+    digest,
+    iterations,
+    salt,
+    hash: cleanHash
+  };
+}
+
+function parsePbkdf2Object(raw: any): ParsedPbkdf2Record | null {
+  if (!raw || typeof raw !== 'object') return null;
+
+  // First check embedded combined strings
+  for (const candidate of [
+    raw.hash,
+    raw.masterCodeHash,
+    raw.master_code_hash,
+    raw.pinHash,
+    raw.pin_hash,
+    raw.password_hash,
+    raw.passwordHash,
+    raw.value,
+    raw.pbkdf2
+  ]) {
+    if (typeof candidate === 'string') {
+      const parsedStr = parsePbkdf2String(candidate);
+      if (parsedStr) return parsedStr;
+    } else if (candidate && typeof candidate === 'object') {
+      const nested = parsePbkdf2Object(candidate);
+      if (nested) return nested;
+    }
+  }
+
+  // Next assemble split-column/split-property records: { hash, salt, iterations?, digest?/algorithm? }
+  const rawSalt = typeof raw.salt === 'string' ? raw.salt : '';
+  const rawHash =
+    typeof raw.hash === 'string'
+      ? raw.hash
+      : typeof raw.masterCodeHash === 'string'
+        ? raw.masterCodeHash
+        : typeof raw.master_code_hash === 'string'
+          ? raw.master_code_hash
+          : typeof raw.pinHash === 'string'
+            ? raw.pinHash
+            : typeof raw.pin_hash === 'string'
+              ? raw.pin_hash
+              : '';
+
+  if (rawSalt && rawSalt.trim() && rawHash && rawHash.trim() && decodeHashDigestBytes(rawHash)) {
+    const rawIter = Number(raw.iterations ?? raw.iter ?? 100000);
+    const iterations = Number.isFinite(rawIter) && rawIter >= 1000 && rawIter <= 2_000_000 ? rawIter : 100000;
+    const rawAlg = String(raw.digest || raw.algorithm || '').toLowerCase();
+    const prefix = rawAlg.includes('sha256') ? 'pbkdf2-sha256' : 'pbkdf2';
+    return parsePbkdf2String(`${prefix}$${iterations}$${rawSalt}$${rawHash.trim()}`);
+  }
+
+  return null;
 }
 
 export function verifyPassword(password: string, storedHash: string): boolean {
   try {
-    const cleanStored = stripOuterQuotes(storedHash);
-    if (!cleanStored || !isSupportedPbkdf2Prefix(cleanStored)) return false;
-    const parts = cleanStored.split('$');
-    if (parts.length !== 4) return false;
+    const parsed = parsePbkdf2String(storedHash);
+    if (!parsed) return false;
 
-    const prefix = parts[0].toLowerCase();
-    const iterations = parseInt(parts[1], 10);
-    const salt = parts[2];
-    const originalHash = parts[3].trim().toLowerCase();
+    const originalBytes = decodeHashDigestBytes(parsed.hash);
+    if (!originalBytes) return false;
 
-    if (!Number.isFinite(iterations) || iterations <= 0 || !salt || !originalHash) {
-      return false;
-    }
-
-    const isValidHex = /^[0-9a-f]+$/.test(originalHash) && originalHash.length % 2 === 0;
-    const keylen = isValidHex ? Math.min(128, Math.max(16, originalHash.length / 2)) : 64;
-    const originalBuf = Buffer.from(originalHash);
-
-    const candidateDigests: Array<'sha512' | 'sha256'> = prefix.includes('sha256')
+    const keylen = originalBytes.length;
+    const candidateDigests: Array<'sha512' | 'sha256'> = parsed.digest === 'sha256'
       ? ['sha256']
-      : prefix.includes('sha512')
+      : parsed.digest === 'sha512'
         ? ['sha512']
         : keylen === 32
           ? ['sha512', 'sha256']
           : ['sha512'];
 
+    const saltCandidates = buildSaltCandidates(parsed.salt);
+
     for (const digest of candidateDigests) {
-      const computedHash = crypto.pbkdf2Sync(password, salt, iterations, keylen, digest).toString('hex');
-      const computedBuf = Buffer.from(computedHash);
-      if (originalBuf.length === computedBuf.length && crypto.timingSafeEqual(originalBuf, computedBuf)) {
-        return true;
+      for (const saltBuf of saltCandidates) {
+        const computedBytes = crypto.pbkdf2Sync(password, saltBuf, parsed.iterations, keylen, digest);
+        if (computedBytes.length === originalBytes.length && crypto.timingSafeEqual(computedBytes, originalBytes)) {
+          return true;
+        }
       }
     }
 
@@ -1018,20 +1203,12 @@ let runtimeAdminPinLoadedAt = 0;
 function extractPbkdf2Hash(raw: any): string | null {
   if (!raw) return null;
   if (typeof raw === 'string') {
-    const clean = stripOuterQuotes(raw);
-    if (isSupportedPbkdf2Prefix(clean)) return clean;
-    if (clean.startsWith('{') || clean.startsWith('"')) {
-      try {
-        return extractPbkdf2Hash(JSON.parse(clean));
-      } catch {}
-    }
-    return null;
+    const parsed = parsePbkdf2String(raw);
+    return parsed ? parsed.normalized : null;
   }
   if (typeof raw === 'object') {
-    for (const candidate of [raw.hash, raw.masterCodeHash, raw.pinHash, raw.value, raw.pbkdf2]) {
-      const extracted = extractPbkdf2Hash(candidate);
-      if (extracted) return extracted;
-    }
+    const parsedObj = parsePbkdf2Object(raw);
+    return parsedObj ? parsedObj.normalized : null;
   }
   return null;
 }
@@ -1040,7 +1217,7 @@ function readLocalAdminCredentialHash(): string | null {
   try {
     if (process.env.VERCEL || !fs.existsSync(ADMIN_CREDENTIAL_FILE)) return null;
     const parsed = JSON.parse(fs.readFileSync(ADMIN_CREDENTIAL_FILE, 'utf8'));
-    return extractPbkdf2Hash(parsed?.masterCodeHash || parsed?.hash || parsed);
+    return extractPbkdf2Hash(parsed);
   } catch {
     return null;
   }
@@ -1062,7 +1239,10 @@ function writeLocalAdminCredentialHash(newHash: string): boolean {
 
 function getEnvMasterCodeHash(): { hash: string; source: 'env_hash' | 'env_plain' } | null {
   const rawEnvHash = stripOuterQuotes(process.env.ADMIN_MASTER_CODE_HASH || process.env.ADMIN_PIN_HASH || '');
-  const extractedEnvHash = extractPbkdf2Hash(rawEnvHash);
+  const rawEnvSalt = stripOuterQuotes(process.env.ADMIN_MASTER_CODE_SALT || process.env.ADMIN_PIN_SALT || '');
+  const extractedEnvHash =
+    extractPbkdf2Hash(rawEnvHash) ||
+    (rawEnvHash && rawEnvSalt ? extractPbkdf2Hash({ hash: rawEnvHash, salt: rawEnvSalt }) : null);
   if (extractedEnvHash) {
     return { hash: extractedEnvHash, source: 'env_hash' };
   }
@@ -1105,18 +1285,21 @@ export async function resolveAdminCredentialRecord(options?: { bypassMemoryCache
     const { client: adminClient, isServiceRole } = getAdminSupabaseServerClient();
     if (adminClient) {
       if (isServiceRole) {
-        const { data: credRow, error: credErr } = await adminClient
+        const { data: credRows, error: credErr } = await adminClient
           .from('admin_credentials')
-          .select('hash')
-          .eq('id', 'master_code')
-          .maybeSingle();
+          .select('*')
+          .in('id', ['master_code', 'admin_master_code', 'default'])
+          .limit(3);
 
         if (credErr && credErr.code !== 'PGRST116' && credErr.code !== 'PGRST205' && credErr.code !== '42P01') {
           dbReadFailed = true;
           console.warn('[Admin Auth Notice] Supabase admin_credentials read error:', credErr.message);
         }
 
-        const foundCred = extractPbkdf2Hash(credRow?.hash);
+        const credRow = Array.isArray(credRows)
+          ? credRows.find((r: any) => extractPbkdf2Hash(r)) || null
+          : null;
+        const foundCred = extractPbkdf2Hash(credRow);
         if (foundCred) {
           runtimeAdminPinHash = foundCred;
           runtimeAdminPinLoadedAt = Date.now();
@@ -1192,15 +1375,29 @@ export async function saveAdminMasterCodeHash(newHash: string): Promise<boolean>
     const { client: adminClient, isServiceRole } = getAdminSupabaseServerClient();
     if (adminClient && isServiceRole) {
       try {
+        const parsedHash = parsePbkdf2String(validHash);
+        const nowIso = new Date().toISOString();
         const { error: credUpsertErr } = await adminClient
           .from('admin_credentials')
           .upsert([{
             id: 'master_code',
             hash: validHash,
-            updated_at: new Date().toISOString()
+            updated_at: nowIso
           }], { onConflict: 'id' });
         if (!credUpsertErr) {
           dbSaved = true;
+        } else if (parsedHash?.salt) {
+          const { error: saltRetryErr } = await adminClient
+            .from('admin_credentials')
+            .upsert([{
+              id: 'master_code',
+              hash: validHash,
+              salt: parsedHash.salt,
+              updated_at: nowIso
+            }], { onConflict: 'id' });
+          if (!saltRetryErr) {
+            dbSaved = true;
+          }
         }
       } catch {}
 

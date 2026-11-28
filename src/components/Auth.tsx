@@ -62,6 +62,11 @@ export default function Auth() {
   const [step, setStep] = useState<AuthStep>(() => {
     if (isPasswordRecoveryMode) return 'customer_recovery_reset';
     if (authRecoveryError) return 'customer_forgot_password';
+    try {
+      const saved = localStorage.getItem('nuvvo_auth_role');
+      if (saved === 'Admin') return 'admin_phone';
+      if (saved === 'Franchise') return 'partner_phone';
+    } catch {}
     return 'customer_login';
   });
 
@@ -385,7 +390,7 @@ export default function Auth() {
     setSuccessMsg('');
 
     const targetPhone = normalizeAdminPhoneDigits(adminPhoneNumber);
-    if (!targetPhone || targetPhone.length < 10) {
+    if (!targetPhone || targetPhone.length !== 10) {
       setErrorMsg('Please enter a valid 10-digit administrator mobile number.');
       return;
     }
@@ -1184,7 +1189,7 @@ export default function Auth() {
                       id="admin-master-pin"
                       name="admin-master-code"
                       type={showAdminMasterCode ? 'text' : 'password'}
-                      autoComplete="off"
+                      autoComplete="new-password"
                       maxLength={32}
                       required
                       disabled={isLoading}
