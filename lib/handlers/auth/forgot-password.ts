@@ -17,6 +17,7 @@ import {
   recordCustomerAuthFailure,
   findLocalCustomerByUsername,
   getAppRedirectOrigin,
+  CANONICAL_PRODUCTION_URL,
   fallbackUsernamesRegistry,
   resolveCustomerEmailFromSupabaseAuth
 } from "../../auth-utils.js";
@@ -154,10 +155,11 @@ export default async function handler(req: any, res: any) {
     }
 
     const publicSupabase = createFreshPublicSupabaseServerClient();
-    const baseOrigin = getAppRedirectOrigin(req, redirectTo);
-    const targetRedirect = `${baseOrigin.replace(/\/+$/, "")}/?type=recovery`;
+    const fixedProductionOrigin = CANONICAL_PRODUCTION_URL.replace(/\/+$/, "");
+    const targetRedirect = `${fixedProductionOrigin}/?type=recovery`;
 
-    // 1. Primary path: Supabase Auth built-in resetPasswordForEmail
+    // 1. Primary path: Supabase Auth built-in resetPasswordForEmail with explicit production recovery route
+    //    (Never omits redirectTo so recovery never relies on Supabase's mutable Site URL)
     let primaryError: any = null;
     try {
       const { error } = await publicSupabase.auth.resetPasswordForEmail(resolvedEmail, {
@@ -165,9 +167,11 @@ export default async function handler(req: any, res: any) {
       });
       primaryError = error;
 
-      // Retry without custom query/redirect if Supabase rejected the redirect URL format
+      // If query-string matching is blocked on an exact allowlist entry, retry with the fixed production root URL (still explicit)
       if (primaryError && String(primaryError.message || "").toLowerCase().includes("redirect")) {
-        const retryRes = await publicSupabase.auth.resetPasswordForEmail(resolvedEmail);
+        const retryRes = await publicSupabase.auth.resetPasswordForEmail(resolvedEmail, {
+          redirectTo: fixedProductionOrigin
+        });
         primaryError = retryRes.error;
       }
     } catch (sdkErr: any) {

@@ -4730,7 +4730,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           identifier: cleanIdentifier,
-          redirectTo: getClientAppOrigin()
+          redirectTo: redirectOrigin
         })
       });
       const data = await resp.json().catch(() => null);

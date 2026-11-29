@@ -58,5 +58,5 @@ export function getClientAppOrigin(): string {
 }
 
 export function getClientRecoveryRedirectUrl(): string {
-  return `${getClientAppOrigin()}/?type=recovery`;
+  return `${CANONICAL_PRODUCTION_URL}/?type=recovery`;
 }
