@@ -6,9 +6,9 @@
  * Inspects Supabase Auth and SMTP email delivery readiness and diagnostics.
  */
 
-import { sendJsonResponse } from "../../auth-utils";
-import { isSmtpConfigured, loadSmtpConfig, testSmtpConnection } from "../../email-service";
-import { getPublicSupabaseKey, getSupabaseUrl } from "../../../src/utils/supabase/server";
+import { sendJsonResponse } from "../../auth-utils.js";
+import { isSmtpConfigured, loadSmtpConfig, testSmtpConnection } from "../../email-service.js";
+import { getPublicSupabaseKey, getSupabaseUrl } from "../../../src/utils/supabase/server.js";
 
 export default async function handler(req: any, res: any) {
   // CORS headers

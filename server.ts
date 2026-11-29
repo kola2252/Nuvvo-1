@@ -4,35 +4,35 @@ import fs from "fs";
 import path from "path";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
-import { FOOD_CATALOG, RESTAURANTS } from "./src/data/catalog";
-import { CHIRALA_TOP13_FOOD_ITEMS } from "./src/data/chiralaPartners";
+import { FOOD_CATALOG, RESTAURANTS } from "./src/data/catalog.js";
+import { CHIRALA_TOP13_FOOD_ITEMS } from "./src/data/chiralaPartners.js";
 import { 
   getAdminSupabaseServerClient, 
   getPublicSupabaseServerClient, 
   createUserScopedSupabaseClient,
   createServerClient,
   checkServerSupabaseDiagnostics
-} from "./src/utils/supabase/server";
-import debugOtpHandler from "./lib/handlers/auth/debug-otp";
-import sendEmailOtpHandler from "./lib/handlers/auth/send-email-otp";
-import verifyEmailOtpHandler from "./lib/handlers/auth/verify-email-otp";
-import verifyDbOtpHandler from "./lib/handlers/auth/verify-db-otp";
-import setupProfileHandler from "./lib/handlers/auth/setup-profile";
-import customerRegisterHandler from "./lib/handlers/auth/customer-register";
-import customerLoginHandler from "./lib/handlers/auth/customer-login";
-import customerProfileHandler from "./lib/handlers/auth/customer-profile";
-import forgotPasswordHandler from "./lib/handlers/auth/forgot-password";
-import resendVerificationHandler from "./lib/handlers/auth/resend-verification";
-import resetPasswordHandler from "./lib/handlers/auth/reset-password";
-import changePasswordHandler from "./lib/handlers/auth/change-password";
-import deleteAccountHandler from "./lib/handlers/auth/delete-account";
-import adminCheckPhoneHandler from "./lib/handlers/auth/admin-check-phone";
-import adminVerifyPinHandler from "./lib/handlers/auth/admin-verify-pin";
-import adminUpdatePinHandler from "./lib/handlers/auth/admin-update-pin";
-import emailDiagnosticsHandler from "./lib/handlers/auth/email-diagnostics";
-import adminVerifyHandler from "./lib/handlers/admin/verify";
-import verifyEmailHandler from "./lib/handlers/verify-email";
-import verifySmtpHandler from "./lib/handlers/verify-smtp";
+} from "./src/utils/supabase/server.js";
+import debugOtpHandler from "./lib/handlers/auth/debug-otp.js";
+import sendEmailOtpHandler from "./lib/handlers/auth/send-email-otp.js";
+import verifyEmailOtpHandler from "./lib/handlers/auth/verify-email-otp.js";
+import verifyDbOtpHandler from "./lib/handlers/auth/verify-db-otp.js";
+import setupProfileHandler from "./lib/handlers/auth/setup-profile.js";
+import customerRegisterHandler from "./lib/handlers/auth/customer-register.js";
+import customerLoginHandler from "./lib/handlers/auth/customer-login.js";
+import customerProfileHandler from "./lib/handlers/auth/customer-profile.js";
+import forgotPasswordHandler from "./lib/handlers/auth/forgot-password.js";
+import resendVerificationHandler from "./lib/handlers/auth/resend-verification.js";
+import resetPasswordHandler from "./lib/handlers/auth/reset-password.js";
+import changePasswordHandler from "./lib/handlers/auth/change-password.js";
+import deleteAccountHandler from "./lib/handlers/auth/delete-account.js";
+import adminCheckPhoneHandler from "./lib/handlers/auth/admin-check-phone.js";
+import adminVerifyPinHandler from "./lib/handlers/auth/admin-verify-pin.js";
+import adminUpdatePinHandler from "./lib/handlers/auth/admin-update-pin.js";
+import emailDiagnosticsHandler from "./lib/handlers/auth/email-diagnostics.js";
+import adminVerifyHandler from "./lib/handlers/admin/verify.js";
+import verifyEmailHandler from "./lib/handlers/verify-email.js";
+import verifySmtpHandler from "./lib/handlers/verify-smtp.js";
 import { 
   AUTHORIZED_ADMIN_PHONE,
   SESSION_SECRET,
@@ -47,7 +47,7 @@ import {
   resolveCallerIdentity,
   isOrderOwnedByCaller,
   resolveCanonicalAppUrl
-} from "./lib/auth-utils";
+} from "./lib/auth-utils.js";
 import { 
   sendOrderConfirmationWhatsApp,
   dispatchOrderWhatsAppNotifications,
@@ -66,18 +66,18 @@ import {
   getCustomerWhatsAppConsent,
   parseValidWhatsAppPhone,
   FIXED_ADMIN_WHATSAPP_E164
-} from "./src/utils/whatsappService";
+} from "./src/utils/whatsappService.js";
 import {
   getPhonePeConfigStatus,
   createPhonePePaymentRequest,
   verifyPhonePePaymentStatus,
   verifyPhonePeCallbackChecksum
-} from "./src/utils/phonepe";
+} from "./src/utils/phonepe.js";
 import {
   apiInterceptorMiddleware,
   getApiTelemetrySummary
-} from "./src/middleware/apiMiddleware";
-import { getRecentEmailLogs } from "./src/services/supabaseEmailLogs";
+} from "./src/middleware/apiMiddleware.js";
+import { getRecentEmailLogs } from "./src/services/supabaseEmailLogs.js";
 
 dotenv.config();
 
@@ -1337,7 +1337,7 @@ Current User Query: ${message}`;
         }
       }
 
-      const { sendOrderConfirmationEmail } = await import("./lib/email-service");
+      const { sendOrderConfirmationEmail } = await import("./lib/email-service.js");
       const result = await sendOrderConfirmationEmail({
         ...payload,
         appBaseUrl: resolveCanonicalAppUrl(req)

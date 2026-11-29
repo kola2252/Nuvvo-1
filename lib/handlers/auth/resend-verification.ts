@@ -16,8 +16,8 @@ import {
   getAppRedirectOrigin,
   fallbackUsernamesRegistry,
   resolveCustomerEmailFromSupabaseAuth
-} from "../../auth-utils";
-import { getAdminSupabaseServerClient, createFreshPublicSupabaseServerClient } from "../../../src/utils/supabase/server";
+} from "../../auth-utils.js";
+import { getAdminSupabaseServerClient, createFreshPublicSupabaseServerClient } from "../../../src/utils/supabase/server.js";
 
 export default async function handler(req: any, res: any) {
   if (req.method === "OPTIONS") {

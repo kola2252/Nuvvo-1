@@ -18,8 +18,8 @@ import {
   findLocalCustomerAccountByEmail,
   findLocalCustomerAccountById,
   deleteLocalCustomerRecords
-} from "../../auth-utils";
-import { getAdminSupabaseServerClient, getPublicSupabaseServerClient } from "../../../src/utils/supabase/server";
+} from "../../auth-utils.js";
+import { getAdminSupabaseServerClient, getPublicSupabaseServerClient } from "../../../src/utils/supabase/server.js";
 
 export default async function handler(req: any, res: any) {
   // Handle CORS preflight

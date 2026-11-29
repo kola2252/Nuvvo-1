@@ -1,28 +1,28 @@
-import dishesHandler from "../lib/handlers/dishes";
-import streamHandler from "../lib/handlers/catalog-stream";
-import sendOtpHandler from "../lib/handlers/auth/send-otp";
-import verifyOtpHandler from "../lib/handlers/auth/verify-otp";
-import verifyRoleHandler from "../lib/handlers/auth/verify-role";
-import debugOtpHandler from "../lib/handlers/auth/debug-otp";
-import sendEmailOtpHandler from "../lib/handlers/auth/send-email-otp";
-import verifyEmailOtpHandler from "../lib/handlers/auth/verify-email-otp";
-import verifyDbOtpHandler from "../lib/handlers/auth/verify-db-otp";
-import setupProfileHandler from "../lib/handlers/auth/setup-profile";
-import customerRegisterHandler from "../lib/handlers/auth/customer-register";
-import customerLoginHandler from "../lib/handlers/auth/customer-login";
-import customerProfileHandler from "../lib/handlers/auth/customer-profile";
-import forgotPasswordHandler from "../lib/handlers/auth/forgot-password";
-import resendVerificationHandler from "../lib/handlers/auth/resend-verification";
-import resetPasswordHandler from "../lib/handlers/auth/reset-password";
-import changePasswordHandler from "../lib/handlers/auth/change-password";
-import deleteAccountHandler from "../lib/handlers/auth/delete-account";
-import adminCheckPhoneHandler from "../lib/handlers/auth/admin-check-phone";
-import adminVerifyPinHandler from "../lib/handlers/auth/admin-verify-pin";
-import adminUpdatePinHandler from "../lib/handlers/auth/admin-update-pin";
-import emailDiagnosticsHandler from "../lib/handlers/auth/email-diagnostics";
-import adminVerifyHandler from "../lib/handlers/admin/verify";
-import verifyEmailHandler from "../lib/handlers/verify-email";
-import verifySmtpHandler from "../lib/handlers/verify-smtp";
+import dishesHandler from "../lib/handlers/dishes.js";
+import streamHandler from "../lib/handlers/catalog-stream.js";
+import sendOtpHandler from "../lib/handlers/auth/send-otp.js";
+import verifyOtpHandler from "../lib/handlers/auth/verify-otp.js";
+import verifyRoleHandler from "../lib/handlers/auth/verify-role.js";
+import debugOtpHandler from "../lib/handlers/auth/debug-otp.js";
+import sendEmailOtpHandler from "../lib/handlers/auth/send-email-otp.js";
+import verifyEmailOtpHandler from "../lib/handlers/auth/verify-email-otp.js";
+import verifyDbOtpHandler from "../lib/handlers/auth/verify-db-otp.js";
+import setupProfileHandler from "../lib/handlers/auth/setup-profile.js";
+import customerRegisterHandler from "../lib/handlers/auth/customer-register.js";
+import customerLoginHandler from "../lib/handlers/auth/customer-login.js";
+import customerProfileHandler from "../lib/handlers/auth/customer-profile.js";
+import forgotPasswordHandler from "../lib/handlers/auth/forgot-password.js";
+import resendVerificationHandler from "../lib/handlers/auth/resend-verification.js";
+import resetPasswordHandler from "../lib/handlers/auth/reset-password.js";
+import changePasswordHandler from "../lib/handlers/auth/change-password.js";
+import deleteAccountHandler from "../lib/handlers/auth/delete-account.js";
+import adminCheckPhoneHandler from "../lib/handlers/auth/admin-check-phone.js";
+import adminVerifyPinHandler from "../lib/handlers/auth/admin-verify-pin.js";
+import adminUpdatePinHandler from "../lib/handlers/auth/admin-update-pin.js";
+import emailDiagnosticsHandler from "../lib/handlers/auth/email-diagnostics.js";
+import adminVerifyHandler from "../lib/handlers/admin/verify.js";
+import verifyEmailHandler from "../lib/handlers/verify-email.js";
+import verifySmtpHandler from "../lib/handlers/verify-smtp.js";
 
 /**
  * Resolves the true request path and preserves real query params while removing
@@ -187,7 +187,7 @@ export default async function handler(req: any, res: any) {
       return await verifyRoleHandler(req, res);
     }
 
-    const { default: app } = await import("../server");
+    const { default: app } = await import("../server.js");
     return app(req, res);
   } catch (err: any) {
     console.error("[API Gateway Error]:", err?.message || err);

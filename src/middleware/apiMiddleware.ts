@@ -11,7 +11,7 @@
  */
 
 import type { Request, Response, NextFunction } from 'express';
-import { getAdminSupabaseServerClient } from '../utils/supabase/server';
+import { getAdminSupabaseServerClient } from '../utils/supabase/server.js';
 
 export const FIVE_MINUTE_CACHE_TTL_MS = 5 * 60 * 1000; // 300,000 ms (5 minutes)
 

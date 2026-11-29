@@ -6,4 +6,4 @@
  * Re-exports the Supabase OTP persistence and validation utilities.
  */
 
-export * from "../../../utils/supabase/otp";
+export * from "../../../utils/supabase/otp.js";

@@ -17,13 +17,13 @@ import {
   upsertLocalCustomerAccount,
   upsertLocalCustomerProfileIndex,
   resolveCallerIdentity
-} from "../../auth-utils";
+} from "../../auth-utils.js";
 import {
   getAdminSupabaseServerClient,
   getPublicSupabaseServerClient,
   createUserScopedSupabaseClient
-} from "../../../src/utils/supabase/server";
-import { parseValidWhatsAppPhone, saveCustomerWhatsAppConsent } from "../../../src/lib/whatsapp";
+} from "../../../src/utils/supabase/server.js";
+import { parseValidWhatsAppPhone, saveCustomerWhatsAppConsent } from "../../../src/lib/whatsapp.js";
 
 function extractBearerToken(req: any): string {
   const authHeader = req.headers?.authorization || req.headers?.Authorization;

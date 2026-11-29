@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Restaurant, FoodItem } from '../types.ts';
-import { VegIndicator } from '../types.ts';
+import type { Restaurant, FoodItem } from '../types.js';
+import { VegIndicator } from '../types.js';
 
 // Unsplash high quality food and hotel images mapping
 const IMAGES = {

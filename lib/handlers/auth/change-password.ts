@@ -25,11 +25,11 @@ import {
   upsertLocalCustomerAccount,
   verifyPassword,
   verifySignedSessionJwt
-} from "../../auth-utils";
+} from "../../auth-utils.js";
 import {
   getPublicSupabaseServerClient,
   getSupabaseUrl
-} from "../../../src/utils/supabase/server";
+} from "../../../src/utils/supabase/server.js";
 
 export default async function handler(req: any, res: any) {
   if (req.method === "OPTIONS") {

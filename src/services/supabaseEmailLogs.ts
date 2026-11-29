@@ -12,7 +12,7 @@
  * circuit-breaker protection (PGRST205 tolerance), and an in-memory buffer for instant inspection.
  */
 
-import { supabase } from '../utils/supabase/client';
+import { supabase } from '../utils/supabase/client.js';
 
 export type EmailOtpFlow = 'signInWithOtp' | 'verifyOtp';
 export type EmailOtpStatus = 'initiated' | 'sent' | 'verified' | 'failed' | 'rate_limited' | 'expired';

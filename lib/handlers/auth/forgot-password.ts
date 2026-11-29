@@ -19,9 +19,9 @@ import {
   getAppRedirectOrigin,
   fallbackUsernamesRegistry,
   resolveCustomerEmailFromSupabaseAuth
-} from "../../auth-utils";
-import { isSmtpConfigured, sendPasswordRecoveryEmail } from "../../email-service";
-import { getAdminSupabaseServerClient, createFreshPublicSupabaseServerClient } from "../../../src/utils/supabase/server";
+} from "../../auth-utils.js";
+import { isSmtpConfigured, sendPasswordRecoveryEmail } from "../../email-service.js";
+import { getAdminSupabaseServerClient, createFreshPublicSupabaseServerClient } from "../../../src/utils/supabase/server.js";
 
 export default async function handler(req: any, res: any) {
   if (req.method === "OPTIONS") {

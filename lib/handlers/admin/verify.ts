@@ -16,7 +16,7 @@ import {
   sendJsonResponse,
   verifyAdminMasterCode,
   createSignedSessionJwt
-} from "../../auth-utils";
+} from "../../auth-utils.js";
 
 export default async function handler(req: any, res: any) {
   if (req.method === 'OPTIONS') {

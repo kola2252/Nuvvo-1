@@ -20,9 +20,9 @@ import {
   findLocalCustomerAccountByUsername,
   upsertLocalCustomerAccount,
   upsertLocalCustomerProfileIndex
-} from "../../auth-utils";
-import { getAdminSupabaseServerClient } from "../../../src/utils/supabase/server";
-import { parseValidWhatsAppPhone, saveCustomerWhatsAppConsent } from "../../../src/lib/whatsapp";
+} from "../../auth-utils.js";
+import { getAdminSupabaseServerClient } from "../../../src/utils/supabase/server.js";
+import { parseValidWhatsAppPhone, saveCustomerWhatsAppConsent } from "../../../src/lib/whatsapp.js";
 
 export default async function handler(req: any, res: any) {
   // Handle CORS preflight

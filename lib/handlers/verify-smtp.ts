@@ -10,8 +10,8 @@
  */
 
 import nodemailer from "nodemailer";
-import { parseRequestBody, sendJsonResponse, resolveCallerIdentity } from "../auth-utils";
-import { loadSmtpConfig, saveSmtpConfig } from "../email-service";
+import { parseRequestBody, sendJsonResponse, resolveCallerIdentity } from "../auth-utils.js";
+import { loadSmtpConfig, saveSmtpConfig } from "../email-service.js";
 
 export default async function handler(req: any, res: any) {
   // CORS Preflight handling

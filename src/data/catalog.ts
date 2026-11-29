@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { FoodItem, Restaurant, Review } from '../types.ts';
-import { VegIndicator } from '../types.ts';
+import type { FoodItem, Restaurant, Review } from '../types.js';
+import { VegIndicator } from '../types.js';
 
 // Curated list of mock restaurants
 export const RESTAURANTS: Restaurant[] = [

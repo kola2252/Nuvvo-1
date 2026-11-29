@@ -16,9 +16,9 @@ import {
   recordEmailOtpVerifyAttempt,
   fallbackCustomerAccounts,
   upsertLocalCustomerProfileIndex
-} from "../../auth-utils";
-import { getPublicSupabaseServerClient, getAdminSupabaseServerClient } from "../../../src/utils/supabase/server";
-import { logEmailOtpAttempt } from "../../../src/services/supabaseEmailLogs";
+} from "../../auth-utils.js";
+import { getPublicSupabaseServerClient, getAdminSupabaseServerClient } from "../../../src/utils/supabase/server.js";
+import { logEmailOtpAttempt } from "../../../src/services/supabaseEmailLogs.js";
 
 export default async function handler(req: any, res: any) {
   // Handle CORS preflight
@@ -129,7 +129,7 @@ export default async function handler(req: any, res: any) {
     // 3. Verify against Supabase user_otps database table
     if (!isVerified && !isExpired) {
       try {
-        const { validateUserOtp } = await import("../../../utils/supabase/otp");
+        const { validateUserOtp } = await import("../../../utils/supabase/otp.js");
         const dbCheck = await validateUserOtp({
           identifier: cleanEmail,
           otp: inputCode,

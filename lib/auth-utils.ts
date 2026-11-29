@@ -10,7 +10,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
-import { getPublicSupabaseServerClient, getAdminSupabaseServerClient } from "../src/utils/supabase/server";
+import { getPublicSupabaseServerClient, getAdminSupabaseServerClient } from "../src/utils/supabase/server.js";
 
 export const AUTHORIZED_ADMIN_PHONE = normalizePhone(process.env.ADMIN_PHONE || '9063692135') || '9063692135';
 export const SESSION_SECRET = process.env.SESSION_SECRET || process.env.JWT_SECRET || process.env.SUPABASE_SECRET_KEY || 'nuvvo_production_secure_secret_chirala_2026';

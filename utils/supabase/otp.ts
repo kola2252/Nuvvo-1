@@ -9,7 +9,7 @@
  * Provides validation against database entries with automatic fallback.
  */
 
-import { getAdminSupabaseServerClient, getPublicSupabaseServerClient } from "./server";
+import { getAdminSupabaseServerClient, getPublicSupabaseServerClient } from "./server.js";
 import crypto from "crypto";
 
 export interface UserOtpRecord {

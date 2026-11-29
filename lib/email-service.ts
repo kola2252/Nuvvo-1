@@ -7,7 +7,7 @@
  */
 
 import nodemailer from "nodemailer";
-import { resolveCanonicalAppUrl } from "./auth-utils";
+import { resolveCanonicalAppUrl } from "./auth-utils.js";
 import fs from "fs";
 import path from "path";
 
