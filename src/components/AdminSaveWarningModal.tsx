@@ -25,7 +25,8 @@ export const AdminSaveWarningModal: React.FC = () => {
 
   if (!adminSaveConfirmation) return null;
 
-  const { title, description, itemType = 'System Record' } = adminSaveConfirmation;
+  const { title, description, itemType = 'System Record', actionVariant = 'save', confirmLabel } = adminSaveConfirmation;
+  const isDeleteAction = actionVariant === 'delete';
 
   return (
     <div 
@@ -39,20 +40,28 @@ export const AdminSaveWarningModal: React.FC = () => {
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.92, y: 15 }}
         transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-        className="w-full max-w-md bg-white dark:bg-zinc-900 border-2 border-amber-500/80 dark:border-amber-500/70 rounded-3xl shadow-2xl shadow-amber-500/20 overflow-hidden text-zinc-900 dark:text-zinc-100"
+        className={`w-full max-w-md bg-white dark:bg-zinc-900 border-2 ${
+          isDeleteAction
+            ? 'border-rose-500/80 dark:border-rose-500/70 shadow-rose-500/20'
+            : 'border-amber-500/80 dark:border-amber-500/70 shadow-amber-500/20'
+        } rounded-3xl shadow-2xl overflow-hidden text-zinc-900 dark:text-zinc-100`}
       >
         {/* Warning Accent Banner */}
-        <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-red-500 p-3.5 text-white flex items-center justify-between shadow-sm">
+        <div className={`${
+          isDeleteAction
+            ? 'bg-gradient-to-r from-rose-600 via-red-600 to-rose-700'
+            : 'bg-gradient-to-r from-amber-500 via-orange-500 to-red-500'
+        } p-3.5 text-white flex items-center justify-between shadow-sm`}>
           <div className="flex items-center gap-2">
             <span className="p-1.5 bg-black/20 rounded-xl">
               <ShieldAlert className="w-5 h-5 text-amber-100 animate-pulse" />
             </span>
             <div>
               <span className="text-[10px] font-black uppercase tracking-wider block leading-tight">
-                Admin / Super Admin Warning
+                {isDeleteAction ? 'Delete Confirmation Dialog' : 'Admin / Super Admin Warning'}
               </span>
               <span className="text-[9px] text-amber-100 font-medium leading-none block">
-                అడ్మిన్ సెక్యూరిటీ భద్రతా హెచ్చరిక
+                {isDeleteAction ? 'శాశ్వత తొలగింపు నిర్ధారణ హెచ్చరిక' : 'అడ్మిన్ సెక్యూరిటీ భద్రతా హెచ్చరిక'}
               </span>
             </div>
           </div>
@@ -69,33 +78,47 @@ export const AdminSaveWarningModal: React.FC = () => {
         {/* Modal Body */}
         <div className="p-5 space-y-4">
           {/* Pulsing Warning Callout */}
-          <div className="flex items-start gap-3 p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/60 rounded-2xl">
-            <div className="p-2 bg-amber-500 text-white rounded-xl shrink-0 mt-0.5 shadow-sm">
+          <div className={`flex items-start gap-3 p-3.5 rounded-2xl border ${
+            isDeleteAction
+              ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800/60'
+              : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800/60'
+          }`}>
+            <div className={`p-2 text-white rounded-xl shrink-0 mt-0.5 shadow-sm ${isDeleteAction ? 'bg-rose-600' : 'bg-amber-500'}`}>
               <AlertTriangle className="w-5 h-5" />
             </div>
             <div className="text-xs">
-              <h4 id="admin-warning-title" className="font-extrabold text-amber-900 dark:text-amber-200 text-sm">
-                Confirm Save Request
+              <h4 id="admin-warning-title" className={`font-extrabold text-sm ${
+                isDeleteAction ? 'text-rose-900 dark:text-rose-200' : 'text-amber-900 dark:text-amber-200'
+              }`}>
+                {isDeleteAction ? 'Confirm Delete Action' : 'Confirm Save Request'}
               </h4>
-              <p className="text-[11px] text-amber-800 dark:text-amber-300/90 mt-0.5 leading-relaxed font-medium">
-                మీరు లైవ్ సిస్టమ్‌లో డేటాను సేవ్ చేయబోతున్నారు. సేవ్ చేసిన వెంటనే ఇది సర్వర్‌లో మరియు కస్టమర్లకు లైవ్‌గా మారుతుంది.
+              <p className={`text-[11px] mt-0.5 leading-relaxed font-medium ${
+                isDeleteAction ? 'text-rose-800 dark:text-rose-300/90' : 'text-amber-800 dark:text-amber-300/90'
+              }`}>
+                {isDeleteAction
+                  ? 'You are about to permanently remove or clear live system records. Please verify carefully before confirming deletion.'
+                  : 'మీరు లైవ్ సిస్టమ్‌లో డేటాను సేవ్ చేయబోతున్నారు. సేవ్ చేసిన వెంటనే ఇది సర్వర్‌లో మరియు కస్టమర్లకు లైవ్‌గా మారుతుంది.'}
               </p>
             </div>
           </div>
 
-          {/* Details of what is being saved */}
+          {/* Details of what is being saved or deleted */}
           <div className="p-3.5 bg-slate-50 dark:bg-zinc-800/70 border border-slate-200 dark:border-zinc-700/80 rounded-2xl space-y-2">
             <div className="flex items-center justify-between text-[10px]">
-              <span className="font-mono uppercase font-black px-2 py-0.5 rounded-md bg-orange-100 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800/50">
+              <span className={`font-mono uppercase font-black px-2 py-0.5 rounded-md border ${
+                isDeleteAction
+                  ? 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/50'
+                  : 'bg-orange-100 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-800/50'
+              }`}>
                 {itemType}
               </span>
               <span className="text-zinc-400 dark:text-zinc-500 flex items-center gap-1 font-medium text-[9.5px]">
-                <Clock className="w-3 h-3" /> Ready to commit
+                <Clock className="w-3 h-3" /> {isDeleteAction ? 'Awaiting delete confirmation' : 'Ready to commit'}
               </span>
             </div>
             <div>
               <p className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase tracking-wider">
-                Target Item / Setting:
+                {isDeleteAction ? 'Target Item to Delete:' : 'Target Item / Setting:'}
               </p>
               <h5 className="text-sm font-black text-zinc-900 dark:text-white mt-0.5">
                 {title}
@@ -139,17 +162,21 @@ export const AdminSaveWarningModal: React.FC = () => {
               type="button"
               onClick={confirmAdminSave}
               disabled={isSavingConfirmedAction}
-              className="flex-1 py-3 px-3 rounded-2xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-black text-xs shadow-md shadow-orange-500/25 transition active:scale-95 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-75"
+              className={`flex-1 py-3 px-3 rounded-2xl text-white font-black text-xs shadow-md transition active:scale-95 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-75 ${
+                isDeleteAction
+                  ? 'bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 shadow-rose-500/25'
+                  : 'bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 shadow-orange-500/25'
+              }`}
             >
               {isSavingConfirmedAction ? (
                 <>
                   <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>Saving Live...</span>
+                  <span>{isDeleteAction ? 'Deleting...' : 'Saving Live...'}</span>
                 </>
               ) : (
                 <>
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>✓ Confirm & Save (సేవ్ చేయి)</span>
+                  <span>{confirmLabel || (isDeleteAction ? 'Confirm Delete' : '✓ Confirm & Save (సేవ్ చేయి)')}</span>
                 </>
               )}
             </button>

@@ -4,18 +4,20 @@
  * 
  * Component: AdminEmailTool
  * 
- * Production Admin Email Tool for verifying SMTP connectivity, configuring
- * credentials (such as Google 16-character App Passwords), dispatching real test emails,
- * and displaying live server responses and socket protocol logs.
+ * Production Admin Email & Receipt Dispatcher for configuring Admin SMTP
+ * credentials (Google 16-character App Password), verifying SMTP handshake,
+ * and sending itemized order receipts from the Admin's email to Client emails.
  */
 
-import React, { useState, useEffect } from 'react';
-import { 
-  Mail, Send, CheckCircle2, AlertTriangle, RefreshCw, 
-  Server, ShieldCheck, Copy, Check, ChevronDown, ChevronUp, 
-  Terminal, X, KeyRound, Eye, EyeOff, ExternalLink, HelpCircle, Save
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Mail, Send, CheckCircle2, AlertTriangle, RefreshCw,
+  Server, ShieldCheck, Copy, Check, ChevronDown, ChevronUp,
+  Terminal, X, KeyRound, Eye, EyeOff, ExternalLink, Save, Receipt, UserCheck
 } from 'lucide-react';
-import { getStoredAuthToken } from '../config/authConfig';
+import { getStoredAuthToken, isAdminRole } from '../config/authConfig';
+import { getActiveAuthToken } from '../utils/supabase/client';
+import { useApp } from '../context/AppContext';
 
 interface SmtpLogEntry {
   timestamp: string;
@@ -34,22 +36,21 @@ interface SmtpTransportInfo {
   fromAddress: string;
 }
 
-interface SmtpDeliveryInfo {
-  dispatched: boolean;
-  messageId: string;
-  recipient: string;
-  accepted?: string[];
-  rejected?: string[];
-  response?: string;
-}
-
 interface ApiResponse {
   success: boolean;
-  status: 'verified' | 'unconfigured' | 'connection_failed' | 'send_failed' | 'server_error';
+  status?: 'verified' | 'unconfigured' | 'connection_failed' | 'send_failed' | 'server_error';
   message?: string;
   error?: string;
+  messageId?: string;
   transport?: SmtpTransportInfo;
-  delivery?: SmtpDeliveryInfo;
+  delivery?: {
+    dispatched: boolean;
+    messageId: string;
+    recipient: string;
+    accepted?: string[];
+    rejected?: string[];
+    response?: string;
+  };
   details?: {
     errorMessage?: string;
     errorCode?: string;
@@ -64,8 +65,24 @@ interface ApiResponse {
   logs?: SmtpLogEntry[];
 }
 
+function extractEmailAddress(raw?: string | null): string {
+  if (!raw) return '';
+  const match = raw.match(/<([^>]+)>/);
+  const candidate = (match ? match[1] : raw).trim();
+  return candidate.includes('@') ? candidate : '';
+}
+
 export function AdminEmailTool() {
-  const [recipientEmail, setRecipientEmail] = useState<string>('arjungorrepato@gmail.com');
+  const { orders, user, isAdmin } = useApp();
+  const canUseAdminEmailTool = Boolean(isAdmin && isAdminRole(user?.role));
+
+  const [adminSenderEmail, setAdminSenderEmail] = useState<string>('officialnuvvo@gmail.com');
+  const [clientEmail, setClientEmail] = useState<string>('');
+  const [selectedOrderId, setSelectedOrderId] = useState<string>('');
+  const [receiptCustomerName, setReceiptCustomerName] = useState<string>('');
+  const [receiptAmount, setReceiptAmount] = useState<string>('');
+  const [receiptNotes, setReceiptNotes] = useState<string>('');
+
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [activeAction, setActiveAction] = useState<'send' | 'verify' | 'save' | null>(null);
   const [notification, setNotification] = useState<{
@@ -90,14 +107,16 @@ export function AdminEmailTool() {
   const [smtpPort, setSmtpPort] = useState<string>('465');
   const [showPassword, setShowPassword] = useState<boolean>(false);
 
+  const recentOrders = useMemo(() => (orders || []).slice(0, 25), [orders]);
+
   // Check initial SMTP connectivity and configuration on mount
   useEffect(() => {
     let mounted = true;
     const fetchInitialStatus = async () => {
       try {
-        const token = getStoredAuthToken();
+        const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
         const res = await fetch('/api/verify-smtp?send=false', {
-          headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
         });
         const data: ApiResponse & { details?: any } = await res.json().catch(() => null);
         if (mounted && data) {
@@ -106,13 +125,18 @@ export function AdminEmailTool() {
             setTransportInfo(resolvedTransport);
             if (resolvedTransport.host) setSmtpHost(resolvedTransport.host);
             if (resolvedTransport.port) setSmtpPort(String(resolvedTransport.port));
+            const fromAddr = extractEmailAddress(resolvedTransport.fromAddress);
+            if (fromAddr) {
+              setAdminSenderEmail(fromAddr);
+              setSmtpUser(fromAddr);
+            }
           }
           if (Array.isArray(data.logs)) {
             setLogs(data.logs);
           }
         }
-      } catch (err) {
-        // Initial passive check
+      } catch {
+        // Passive initial check
       }
     };
     fetchInitialStatus();
@@ -121,25 +145,164 @@ export function AdminEmailTool() {
     };
   }, []);
 
-  const handleTriggerTest = async (sendEmail: boolean = true) => {
-    if (sendEmail && !recipientEmail.trim()) {
+  const handleSelectOrder = (orderId: string) => {
+    setSelectedOrderId(orderId);
+    const found = recentOrders.find(o => o.id === orderId);
+    if (found) {
+      if (found.customerEmail && found.customerEmail.includes('@')) {
+        setClientEmail(found.customerEmail);
+      }
+      setReceiptCustomerName(found.customerName || '');
+      setReceiptAmount(String(found.finalAmount || found.subtotal || ''));
+    }
+  };
+
+  const handleSendClientReceipt = async () => {
+    if (!canUseAdminEmailTool) {
       setNotification({
         type: 'error',
-        title: 'Recipient Required',
-        message: 'Please provide a valid recipient email address to send the test message.',
+        title: 'Admin Access Required',
+        message: 'Only authorized administrators can dispatch customer receipts.',
+        timestamp: new Date().toLocaleTimeString()
+      });
+      return;
+    }
+
+    const cleanAdminEmail = adminSenderEmail.trim();
+    const cleanClientEmail = clientEmail.trim();
+
+    if (!cleanAdminEmail || !cleanAdminEmail.includes('@')) {
+      setNotification({
+        type: 'error',
+        title: 'Admin Sender Email Required',
+        message: 'Please enter a valid Admin sender email address.',
+        timestamp: new Date().toLocaleTimeString()
+      });
+      return;
+    }
+
+    if (!cleanClientEmail || !cleanClientEmail.includes('@')) {
+      setNotification({
+        type: 'error',
+        title: 'Client Email Required',
+        message: 'Please enter a valid Client / Customer email address to send the receipt.',
         timestamp: new Date().toLocaleTimeString()
       });
       return;
     }
 
     setIsLoading(true);
-    setActiveAction(sendEmail ? 'send' : 'verify');
+    setActiveAction('send');
+    setNotification(null);
+
+    try {
+      const token = (await getActiveAuthToken()) || getStoredAuthToken() || '';
+      const matchedOrder = selectedOrderId
+        ? recentOrders.find(o => o.id === selectedOrderId)
+        : undefined;
+
+      const parsedAmount = Number(receiptAmount || matchedOrder?.finalAmount || matchedOrder?.subtotal || 0);
+      const orderItems = matchedOrder?.items?.length
+        ? matchedOrder.items.map(it => ({
+            name: it.foodItem?.name || 'Order Item',
+            quantity: Number(it.quantity || 1),
+            price: Number(it.foodItem?.price || 0),
+            isVeg: it.foodItem?.vegIndicator === 'veg',
+            restaurantName: matchedOrder.restaurantName || 'Nuvvo Partner Kitchen'
+          }))
+        : [
+            {
+              name: receiptNotes.trim() || 'Nuvvo Order Receipt',
+              quantity: 1,
+              price: parsedAmount > 0 ? parsedAmount : 0,
+              isVeg: true,
+              restaurantName: 'Nuvvo Food Delivery'
+            }
+          ];
+
+      const addr = matchedOrder?.address;
+      const deliveryAddress = {
+        flatNo: addr?.flatNo || addr?.houseNumber || '',
+        area: addr?.area || addr?.streetName || addr?.locality || '',
+        landmark: addr?.landmark || '',
+        city: addr?.city || 'Chirala',
+        fullAddress: addr?.fullAddress || [addr?.flatNo || addr?.houseNumber, addr?.area || addr?.streetName || addr?.locality, addr?.city].filter(Boolean).join(', ')
+      };
+
+      const res = await fetch('/api/email/order-confirmation', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          orderId: matchedOrder?.id || `RCPT-${Date.now().toString().slice(-6)}`,
+          customerId: matchedOrder?.customerId || '',
+          customerName: receiptCustomerName.trim() || matchedOrder?.customerName || 'Valued Customer',
+          customerEmail: cleanClientEmail,
+          senderEmail: cleanAdminEmail,
+          items: orderItems,
+          subtotal: Number(matchedOrder?.subtotal || parsedAmount),
+          discount: Number(matchedOrder?.discount || 0),
+          deliveryFee: Number(matchedOrder?.deliveryFee || 0),
+          packagingFee: Number(matchedOrder?.packagingFee || 0),
+          tax: Number(matchedOrder?.tax || 0),
+          tip: Number(matchedOrder?.tip || 0),
+          finalAmount: parsedAmount,
+          paymentMethod: matchedOrder?.paymentMethod || 'UPI / Online',
+          paymentStatus: matchedOrder?.paymentStatus || 'Confirmed',
+          deliveryAddress,
+          deliveryInstructions: receiptNotes.trim() || matchedOrder?.deliveryInstructions || matchedOrder?.instructions || '',
+          date: matchedOrder?.date || new Date().toISOString(),
+          eta: matchedOrder?.eta || 25
+        })
+      });
+
+      const data: ApiResponse = await res.json().catch(() => ({
+        success: false,
+        error: `Server responded with status HTTP ${res.status}`
+      }));
+
+      if (data.success) {
+        setNotification({
+          type: 'success',
+          title: 'Receipt Sent to Client Email!',
+          message: `Order receipt sent from ${cleanAdminEmail} to client ${cleanClientEmail}.`,
+          messageId: data.messageId,
+          details: 'Itemized HTML receipt dispatched via configured SMTP relay.',
+          timestamp: new Date().toLocaleTimeString()
+        });
+      } else {
+        setNotification({
+          type: data.status === 'unconfigured' ? 'warning' : 'error',
+          title: 'Receipt Dispatch Failed',
+          message: data.error || data.message || 'Unable to send receipt to client email.',
+          details: 'Ensure SMTP credentials are configured in "Configure Credentials".',
+          timestamp: new Date().toLocaleTimeString()
+        });
+      }
+    } catch (err: any) {
+      setNotification({
+        type: 'error',
+        title: 'Receipt Send Error',
+        message: `Failed to contact /api/email/order-confirmation: ${err?.message || err}`,
+        timestamp: new Date().toLocaleTimeString()
+      });
+    } finally {
+      setIsLoading(false);
+      setActiveAction(null);
+    }
+  };
+
+  const handleVerifyHandshake = async () => {
+    setIsLoading(true);
+    setActiveAction('verify');
     setNotification(null);
 
     try {
       const payload: Record<string, any> = {
-        to: recipientEmail.trim(),
-        send: sendEmail
+        to: clientEmail.trim() || adminSenderEmail.trim(),
+        send: false
       };
 
       if (smtpPass.trim()) {
@@ -149,12 +312,12 @@ export function AdminEmailTool() {
         payload.port = Number(smtpPort.trim());
       }
 
-      const token = getStoredAuthToken();
+      const token = (await getActiveAuthToken()) || getStoredAuthToken() || '';
       const res = await fetch('/api/verify-smtp', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
         body: JSON.stringify(payload)
       });
@@ -176,18 +339,17 @@ export function AdminEmailTool() {
       if (data.success) {
         setNotification({
           type: 'success',
-          title: sendEmail ? 'Test Email Sent Successfully!' : 'SMTP Connection Verified!',
-          message: data.message || (sendEmail ? `Message delivered to ${recipientEmail}` : 'SMTP connection and authentication established.'),
-          messageId: data.delivery?.messageId,
-          details: data.delivery?.response || '250 OK (Accepted for delivery)',
+          title: 'SMTP Connection Verified!',
+          message: data.message || 'Admin SMTP handshake and authentication established.',
+          details: 'Ready to dispatch itemized client receipts & password recovery emails.',
           timestamp: new Date().toLocaleTimeString()
         });
       } else {
         const isUnconfigured = data.status === 'unconfigured';
         setNotification({
           type: isUnconfigured ? 'warning' : 'error',
-          title: isUnconfigured ? 'SMTP Credentials Unconfigured' : 'SMTP Delivery Failed',
-          message: data.error || data.message || 'Unable to complete SMTP verification test.',
+          title: isUnconfigured ? 'SMTP Credentials Unconfigured' : 'SMTP Handshake Failed',
+          message: data.error || data.message || 'Unable to verify SMTP handshake.',
           details: data.details?.errorMessage || data.details?.recommendation || data.details?.instructions,
           code: data.details?.errorCode || (isUnconfigured ? 'UNCONFIGURED' : 'SMTP_ERROR'),
           timestamp: new Date().toLocaleTimeString()
@@ -214,7 +376,7 @@ export function AdminEmailTool() {
       setNotification({
         type: 'error',
         title: 'Credentials Incomplete',
-        message: 'Please enter both the Sender Username/Email and the 16-character App Password.',
+        message: 'Please enter both the Admin Sender Email and the 16-character App Password.',
         timestamp: new Date().toLocaleTimeString()
       });
       return;
@@ -225,22 +387,23 @@ export function AdminEmailTool() {
     setNotification(null);
 
     try {
+      const cleanUser = smtpUser.trim();
       const payload = {
-        user: smtpUser.trim(),
+        user: cleanUser,
         pass: smtpPass.trim(),
         host: smtpHost.trim() || 'smtp.gmail.com',
         port: Number(smtpPort.trim()) || 465,
-        to: recipientEmail.trim(),
-        send: true,
+        to: clientEmail.trim() || cleanUser,
+        send: Boolean(clientEmail.trim()),
         save: true
       };
 
-      const token = getStoredAuthToken();
+      const token = (await getActiveAuthToken()) || getStoredAuthToken() || '';
       const res = await fetch('/api/verify-smtp', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
         body: JSON.stringify(payload)
       });
@@ -256,10 +419,11 @@ export function AdminEmailTool() {
       }
 
       if (data?.success) {
+        setAdminSenderEmail(cleanUser);
         setNotification({
           type: 'success',
-          title: 'SMTP Connected & Saved Successfully!',
-          message: `App Password verified and saved. A test email was dispatched to ${recipientEmail}. Real customer OTP emails will now deliver reliably.`,
+          title: 'Admin SMTP Connected & Saved!',
+          message: `App Password verified for ${cleanUser}. Order receipts can now be sent directly to client emails.`,
           messageId: data.delivery?.messageId,
           details: data.delivery?.response || '250 OK',
           timestamp: new Date().toLocaleTimeString()
@@ -308,12 +472,12 @@ export function AdminEmailTool() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-zinc-800">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-indigo-500 via-purple-600 to-pink-500 flex items-center justify-center text-white shadow-sm shrink-0">
-            <Mail className="w-5 h-5" />
+            <Receipt className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h4 className="text-base font-black text-zinc-900 dark:text-zinc-100">
-                Admin Email Tool
+                Admin Receipt &amp; Client Email Tool
               </h4>
               <span className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${
                 isConfigured
@@ -324,7 +488,7 @@ export function AdminEmailTool() {
               </span>
             </div>
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              Verify server-side SMTP connectivity &amp; dispatch real test emails to customer inboxes
+              Send itemized order receipts from Admin email directly to Client email
             </p>
           </div>
         </div>
@@ -358,15 +522,15 @@ export function AdminEmailTool() {
             <div className="space-y-1">
               <h5 className="text-xs font-black text-indigo-900 dark:text-indigo-200 uppercase tracking-wider flex items-center gap-1.5">
                 <KeyRound className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                Google SMTP App Password Setup (officialnuvvo@gmail.com)
+                Google SMTP App Password Setup ({smtpUser || 'officialnuvvo@gmail.com'})
               </h5>
               <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                Google blocks regular Gmail login passwords for automated mailers. You must generate a free <strong>16-character App Password</strong> from Google.
+                Google blocks regular Gmail login passwords for automated mailers. Generate a free <strong>16-character App Password</strong> from Google.
               </p>
             </div>
-            <a 
-              href="https://myaccount.google.com/apppasswords" 
-              target="_blank" 
+            <a
+              href="https://myaccount.google.com/apppasswords"
+              target="_blank"
               rel="noreferrer"
               className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 bg-white dark:bg-zinc-800 px-3 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800 shrink-0"
             >
@@ -378,12 +542,15 @@ export function AdminEmailTool() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div>
               <label className="block text-[11px] font-bold text-zinc-700 dark:text-zinc-300 mb-1">
-                Sender Gmail Address
+                Admin Sender Gmail Address
               </label>
               <input
                 type="email"
                 value={smtpUser}
-                onChange={(e) => setSmtpUser(e.target.value)}
+                onChange={(e) => {
+                  setSmtpUser(e.target.value);
+                  setAdminSenderEmail(e.target.value);
+                }}
                 placeholder="officialnuvvo@gmail.com"
                 required
                 className="w-full px-3 py-2 bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-mono text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -447,8 +614,8 @@ export function AdminEmailTool() {
             </p>
             <ol className="list-decimal pl-4 space-y-0.5 leading-relaxed">
               <li>Open Google Account &rarr; Security &rarr; Enable 2-Step Verification (2-Step Verification తప్పనిసరిగా ON లో ఉండాలి).</li>
-              <li>Go to <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer" className="text-indigo-600 dark:text-indigo-400 underline font-bold">Google App Passwords</a>, create app name "NUVVO", and copy the 16-character code (e.g. <code className="bg-slate-100 dark:bg-zinc-800 px-1 rounded">abcd efgh ijkl mnop</code>).</li>
-              <li>Paste the 16-character code here and click <strong>"Save &amp; Test SMTP"</strong>. Also paste the same code in Supabase Dashboard &rarr; Authentication &rarr; SMTP Settings &rarr; Password.</li>
+              <li>Go to <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer" className="text-indigo-600 dark:text-indigo-400 underline font-bold">Google App Passwords</a>, create app name "NUVVO", and copy the 16-character code.</li>
+              <li>Paste the 16-character code here and click <strong>"Save &amp; Test SMTP"</strong>.</li>
             </ol>
           </div>
 
@@ -481,51 +648,128 @@ export function AdminEmailTool() {
         </form>
       )}
 
-      {/* Recipient Input & Action Trigger */}
+      {/* Admin Sender -> Client Receipt Dispatch Form */}
       <div className="space-y-3">
-        <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300">
-          Test Recipient Email
-          <span className="text-[10px] font-normal text-zinc-500 dark:text-zinc-400 ml-2">
-            (The email inbox where the test message will be delivered)
-          </span>
-        </label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1">
+              Admin Sender Email (From)
+            </label>
+            <div className="relative">
+              <UserCheck className="w-4 h-4 text-indigo-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="email"
+                value={adminSenderEmail}
+                onChange={(e) => setAdminSenderEmail(e.target.value)}
+                placeholder="officialnuvvo@gmail.com"
+                disabled={isLoading}
+                className="w-full pl-10 pr-4 py-2.5 bg-slate-50 dark:bg-zinc-800/70 border border-slate-200 dark:border-zinc-700 rounded-xl text-sm font-mono text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+              />
+            </div>
+          </div>
 
-        <div className="flex flex-col sm:flex-row gap-2.5">
-          <div className="relative flex-1">
-            <Mail className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="email"
-              value={recipientEmail}
-              onChange={(e) => setRecipientEmail(e.target.value)}
-              placeholder="e.g. arjungorrepato@gmail.com"
+          <div>
+            <label className="block text-xs font-bold text-zinc-700 dark:text-zinc-300 mb-1">
+              Client / Customer Email (To)
+            </label>
+            <div className="relative">
+              <Mail className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="email"
+                value={clientEmail}
+                onChange={(e) => setClientEmail(e.target.value)}
+                placeholder="customer@example.com"
+                disabled={isLoading}
+                className="w-full pl-10 pr-4 py-2.5 bg-slate-50 dark:bg-zinc-800/70 border border-slate-200 dark:border-zinc-700 rounded-xl text-sm font-medium text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Optional Order Selector & Receipt Summary Overrides */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label className="block text-[10.5px] font-bold text-zinc-500 dark:text-zinc-400 mb-1">
+              Select Recent Order (Optional)
+            </label>
+            <select
+              value={selectedOrderId}
+              onChange={(e) => handleSelectOrder(e.target.value)}
               disabled={isLoading}
-              className="w-full pl-10 pr-4 py-2.5 bg-slate-50 dark:bg-zinc-800/70 border border-slate-200 dark:border-zinc-700 rounded-xl text-sm font-medium text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-zinc-800/70 border border-slate-200 dark:border-zinc-700 rounded-xl text-xs font-semibold text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              <option value="">-- Custom / Manual Receipt --</option>
+              {recentOrders.map(ord => (
+                <option key={ord.id} value={ord.id}>
+                  #{ord.id.replace('order_', '').slice(-6).toUpperCase()} • {ord.customerName} (₹{ord.finalAmount || ord.subtotal || 0}){ord.customerEmail ? ` • ${ord.customerEmail}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[10.5px] font-bold text-zinc-500 dark:text-zinc-400 mb-1">
+              Client Name
+            </label>
+            <input
+              type="text"
+              value={receiptCustomerName}
+              onChange={(e) => setReceiptCustomerName(e.target.value)}
+              placeholder="Customer Name"
+              disabled={isLoading}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-zinc-800/70 border border-slate-200 dark:border-zinc-700 rounded-xl text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
+
+          <div>
+            <label className="block text-[10.5px] font-bold text-zinc-500 dark:text-zinc-400 mb-1">
+              Receipt Amount (₹)
+            </label>
+            <input
+              type="number"
+              min="0"
+              value={receiptAmount}
+              onChange={(e) => setReceiptAmount(e.target.value)}
+              placeholder="e.g. 250"
+              disabled={isLoading}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-zinc-800/70 border border-slate-200 dark:border-zinc-700 rounded-xl text-xs font-mono font-bold text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          <input
+            type="text"
+            value={receiptNotes}
+            onChange={(e) => setReceiptNotes(e.target.value)}
+            placeholder="Optional receipt note / item description (e.g. Nuvvo Order Invoice)"
+            disabled={isLoading}
+            className="flex-1 px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-800/70 border border-slate-200 dark:border-zinc-700 rounded-xl text-xs font-medium text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition"
+          />
 
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => handleTriggerTest(true)}
-              disabled={isLoading || !recipientEmail.trim()}
+              onClick={handleSendClientReceipt}
+              disabled={isLoading || !clientEmail.trim() || !adminSenderEmail.trim()}
               className="flex-1 sm:flex-none px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-2 cursor-pointer"
             >
               {isLoading && activeAction === 'send' ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>Sending Test...</span>
+                  <span>Sending Receipt...</span>
                 </>
               ) : (
                 <>
                   <Send className="w-4 h-4" />
-                  <span>Send Test Email</span>
+                  <span>Send Receipt to Client</span>
                 </>
               )}
             </button>
 
             <button
               type="button"
-              onClick={() => handleTriggerTest(false)}
+              onClick={handleVerifyHandshake}
               disabled={isLoading}
               className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 active:scale-95 disabled:opacity-50 text-zinc-700 dark:text-zinc-200 font-bold text-xs rounded-xl border border-slate-200 dark:border-zinc-700 transition flex items-center justify-center gap-1.5 cursor-pointer"
               title="Test SMTP handshake and login authentication without transmitting an email"
@@ -654,11 +898,11 @@ export function AdminEmailTool() {
           <div className="p-3 font-mono text-[11px] leading-relaxed max-h-64 overflow-y-auto space-y-1 scrollbar-thin">
             {logs.length === 0 ? (
               <div className="text-zinc-500 py-3 text-center italic">
-                No logs recorded yet. Click "Send Test Email" to initiate and stream server-side verification events.
+                No logs recorded yet. Click "Verify Handshake" to inspect SMTP protocol logs.
               </div>
             ) : (
               logs.map((log, idx) => {
-                const color = 
+                const color =
                   log.level === 'error' ? 'text-rose-400' :
                   log.level === 'warn' ? 'text-amber-400' :
                   log.type === 'auth' ? 'text-purple-300' :
@@ -692,4 +936,4 @@ export function AdminEmailTool() {
   );
 }
 
-export default AdminEmailTool;
+export default React.memo(AdminEmailTool);

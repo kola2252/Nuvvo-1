@@ -18,6 +18,42 @@ export interface AppSettingRecord<T = any> {
   updated_by?: string;
 }
 
+export interface SettingsSyncStatus {
+  state: 'idle' | 'saving' | 'saved' | 'local_only' | 'error';
+  lastKey?: string;
+  lastSyncedAt?: string;
+  supabaseSynced?: boolean;
+  missingTable?: boolean;
+  message?: string;
+}
+
+type SyncListener = (status: SettingsSyncStatus) => void;
+const syncListeners = new Set<SyncListener>();
+let currentSyncStatus: SettingsSyncStatus = { state: 'idle' };
+
+function emitSyncStatus(next: SettingsSyncStatus) {
+  currentSyncStatus = next;
+  syncListeners.forEach((listener) => {
+    try {
+      listener(next);
+    } catch {}
+  });
+}
+
+export function getSettingsSyncStatus(): SettingsSyncStatus {
+  return currentSyncStatus;
+}
+
+export function subscribeSettingsSyncStatus(listener: SyncListener): () => void {
+  syncListeners.add(listener);
+  try {
+    listener(currentSyncStatus);
+  } catch {}
+  return () => {
+    syncListeners.delete(listener);
+  };
+}
+
 /**
  * Fetches an application setting by key from Supabase `app_settings` table
  * with in-flight deduplication and 5-minute stale-time caching.
@@ -74,14 +110,21 @@ export async function saveAppSettingToSupabase<T = any>(
   value: T,
   description?: string,
   updatedBy?: string
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; supabaseSynced: boolean; missingTable?: boolean; error?: string }> {
+  const nowIso = new Date().toISOString();
   const payload = {
     key,
     value,
     description: description || `Configuration for ${key}`,
-    updated_at: new Date().toISOString(),
+    updated_at: nowIso,
     updated_by: updatedBy || 'admin'
   };
+
+  emitSyncStatus({
+    state: 'saving',
+    lastKey: key,
+    message: 'Saving settings to Supabase...'
+  });
 
   try {
     // 1. Attempt direct Supabase upsert
@@ -107,7 +150,16 @@ export async function saveAppSettingToSupabase<T = any>(
         });
       } catch {}
 
-      return { success: true };
+      emitSyncStatus({
+        state: 'saved',
+        lastKey: key,
+        lastSyncedAt: nowIso,
+        supabaseSynced: true,
+        missingTable: false,
+        message: 'Auto-saved to Supabase'
+      });
+
+      return { success: true, supabaseSynced: true, missingTable: false };
     }
 
     console.warn(`[AppSettings] Direct Supabase upsert notice:`, error.message);
@@ -127,15 +179,52 @@ export async function saveAppSettingToSupabase<T = any>(
       body: JSON.stringify(payload)
     });
 
-    const json = await res.json();
+    const json = await res.json().catch(() => ({}));
     if (res.ok && json.success) {
       tanstackQueryClient.setQueryData(QUERY_KEYS.APP_SETTING(key), value);
       invalidateAppSetting(key);
       queryClient.setQueryData(['app_setting', key], value);
-      return { success: true };
+
+      const supabaseSynced = Boolean(json.supabaseSynced);
+      const missingTable = Boolean(json.missingTable);
+
+      emitSyncStatus({
+        state: supabaseSynced ? 'saved' : 'local_only',
+        lastKey: key,
+        lastSyncedAt: nowIso,
+        supabaseSynced,
+        missingTable,
+        message: supabaseSynced
+          ? 'Auto-saved to Supabase'
+          : missingTable
+          ? 'Saved on server — create public.app_settings in Supabase SQL Editor for cloud table sync'
+          : (json.notice || 'Saved on server')
+      });
+
+      return {
+        success: true,
+        supabaseSynced,
+        missingTable,
+        error: json.supabaseError
+      };
     }
-    return { success: false, error: json.error || 'Server rejected setting update' };
+
+    const errMsg = json.error || 'Server rejected setting update';
+    emitSyncStatus({
+      state: 'error',
+      lastKey: key,
+      supabaseSynced: false,
+      message: errMsg
+    });
+    return { success: false, supabaseSynced: false, error: errMsg };
   } catch (serverErr: any) {
-    return { success: false, error: serverErr?.message || 'Network exception saving setting' };
+    const errMsg = serverErr?.message || 'Network exception saving setting';
+    emitSyncStatus({
+      state: 'error',
+      lastKey: key,
+      supabaseSynced: false,
+      message: errMsg
+    });
+    return { success: false, supabaseSynced: false, error: errMsg };
   }
 }

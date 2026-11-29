@@ -4,6 +4,7 @@
  */
 
 import { supabase, getActiveAuthToken } from '../utils/supabase/client';
+import { getStoredAuthToken } from '../config/authConfig';
 import { Order, OrderStatus } from '../types';
 import { tanstackQueryClient, STALE_TIMES, QUERY_KEYS, invalidateOrders } from '../utils/tanstackQuery';
 
@@ -247,9 +248,13 @@ export async function fetchAllOrdersFromSupabase(force: boolean = false): Promis
   error: any | null;
   fromSupabase: boolean;
 }> {
-  const token = await getActiveAuthToken();
+  const token = (await getActiveAuthToken()) || getStoredAuthToken();
   if (!token) {
     return { data: [], error: null, fromSupabase: false };
+  }
+
+  if (force) {
+    await tanstackQueryClient.invalidateQueries({ queryKey: QUERY_KEYS.ALL_ORDERS });
   }
 
   return tanstackQueryClient.fetchQuery({
@@ -257,7 +262,8 @@ export async function fetchAllOrdersFromSupabase(force: boolean = false): Promis
     staleTime: force ? 0 : STALE_TIMES.ALL_ORDERS,
     queryFn: async () => {
       try {
-        const resp = await fetch('/api/orders?nocache=true', {
+        const resp = await fetch(`/api/orders?nocache=true${force ? `&_t=${Date.now()}` : ''}`, {
+          cache: force ? 'no-store' : 'default',
           headers: {
             Authorization: `Bearer ${token}`
           }

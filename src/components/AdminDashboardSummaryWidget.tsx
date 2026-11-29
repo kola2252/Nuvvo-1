@@ -12,8 +12,11 @@ import {
 } from 'lucide-react';
 import { supabase } from '../utils/supabase/client';
 import { fetchAllOrdersFromSupabase } from '../services/supabaseOrders';
+import { getAppSettingFromSupabase, saveAppSettingToSupabase } from '../services/supabaseSettings';
 import { Order } from '../types';
 import { useApp } from '../context/AppContext';
+
+const DASHBOARD_ZERO_BASELINE_KEY = 'nuvvo_dashboard_zero_baseline_at';
 
 export interface DailySummary {
   dateKey: string; // YYYY-MM-DD
@@ -41,10 +44,19 @@ export interface ChartItem {
 type TimeGrouping = 'daily_7' | 'daily_14' | 'hourly_today';
 type MetricView = 'revenue' | 'orders' | 'combined';
 
-export default function AdminDashboardSummaryWidget() {
-  const { orders: localContextOrders, seedSampleOrders } = useApp();
+function AdminDashboardSummaryWidget() {
+  const { orders: localContextOrders, seedSampleOrders, user } = useApp();
   
   const [supabaseOrders, setSupabaseOrders] = useState<Order[]>([]);
+  const [hasSyncedSupabase, setHasSyncedSupabase] = useState<boolean>(false);
+  const [zeroBaselineAt, setZeroBaselineAt] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      return window.localStorage.getItem(DASHBOARD_ZERO_BASELINE_KEY);
+    } catch {
+      return null;
+    }
+  });
   const [loading, setLoading] = useState<boolean>(true);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -64,32 +76,63 @@ export default function AdminDashboardSummaryWidget() {
 
   // Fetch orders directly from Supabase public.orders table
   const fetchLiveSupabaseMetrics = async (isManualRefresh: boolean = false) => {
-    if (isManualRefresh) setLoading(true);
+    if (isManualRefresh) {
+      setLoading(true);
+      setActiveTooltip(null);
+      const resetIso = new Date().toISOString();
+      setZeroBaselineAt(resetIso);
+      setSupabaseOrders([]);
+      try {
+        window.localStorage.setItem(DASHBOARD_ZERO_BASELINE_KEY, resetIso);
+      } catch {}
+      saveAppSettingToSupabase(
+        DASHBOARD_ZERO_BASELINE_KEY,
+        resetIso,
+        'Timestamp baseline for zeroed Revenue & Orders Dashboard view',
+        user?.phone || user?.name || 'admin'
+      ).catch(() => {});
+    }
+
     try {
       const result = await fetchAllOrdersFromSupabase(isManualRefresh);
       if (result.data && Array.isArray(result.data)) {
         setSupabaseOrders(result.data);
+        setHasSyncedSupabase(true);
         setLastSyncedAt(new Date());
         setErrorMsg(null);
-      } else if (localContextOrders && localContextOrders.length > 0) {
-        // Fallback to in-memory orders if table query had transient issue
-        setSupabaseOrders(localContextOrders);
+      } else {
         setLastSyncedAt(new Date());
+        setErrorMsg(result.error ? String(result.error?.message || result.error) : null);
       }
     } catch (err: any) {
       console.warn('Dashboard Supabase fetch notice:', err);
-      if (localContextOrders && localContextOrders.length > 0) {
-        setSupabaseOrders(localContextOrders);
-      }
-      setErrorMsg(err?.message || 'Using cached order metrics');
+      setLastSyncedAt(new Date());
+      setErrorMsg(err?.message || 'Unable to sync live metrics');
     } finally {
       setLoading(false);
     }
   };
 
-  // Initial load and Realtime Supabase changes listener
+  // Initial load, persisted baseline sync, and Realtime Supabase changes listener
   useEffect(() => {
-    fetchLiveSupabaseMetrics();
+    let mounted = true;
+    (async () => {
+      try {
+        const remoteBaseline = await getAppSettingFromSupabase<string>(DASHBOARD_ZERO_BASELINE_KEY);
+        if (mounted && typeof remoteBaseline === 'string' && remoteBaseline.trim()) {
+          setZeroBaselineAt(prev => {
+            if (!prev) return remoteBaseline;
+            return new Date(remoteBaseline).getTime() > new Date(prev).getTime() ? remoteBaseline : prev;
+          });
+          try {
+            window.localStorage.setItem(DASHBOARD_ZERO_BASELINE_KEY, remoteBaseline);
+          } catch {}
+        }
+      } catch {}
+      if (mounted) {
+        await fetchLiveSupabaseMetrics(false);
+      }
+    })();
 
     // Listen to real-time changes on Supabase 'orders' table
     const ordersChannel = supabase
@@ -104,17 +147,39 @@ export default function AdminDashboardSummaryWidget() {
       .subscribe();
 
     return () => {
+      mounted = false;
       supabase.removeChannel(ordersChannel);
     };
   }, []);
 
-  // Use Supabase orders first, or fallback to context orders
-  const activeOrders = useMemo(() => {
-    if (supabaseOrders && supabaseOrders.length > 0) {
-      return supabaseOrders;
+  // Keep zeroBaselineAt synced immediately if Clear All Stats resets localContextOrders while mounted
+  useEffect(() => {
+    if (localContextOrders.length === 0 && typeof window !== 'undefined') {
+      try {
+        const storedBaseline = window.localStorage.getItem(DASHBOARD_ZERO_BASELINE_KEY);
+        if (storedBaseline && storedBaseline !== zeroBaselineAt) {
+          setZeroBaselineAt(storedBaseline);
+          setActiveTooltip(null);
+        }
+      } catch {}
     }
-    return localContextOrders || [];
-  }, [supabaseOrders, localContextOrders]);
+  }, [localContextOrders.length, zeroBaselineAt]);
+
+  // Use authoritative Supabase orders once synced, filtered after zeroBaselineAt when set
+  const activeOrders = useMemo(() => {
+    const baseList = hasSyncedSupabase
+      ? supabaseOrders
+      : (supabaseOrders && supabaseOrders.length > 0 ? supabaseOrders : (localContextOrders || []));
+
+    if (!zeroBaselineAt) return baseList;
+    const cutoffMs = new Date(zeroBaselineAt).getTime();
+    if (Number.isNaN(cutoffMs)) return baseList;
+
+    return baseList.filter((ord) => {
+      const ordTime = new Date(ord.date || (ord as any).created_at || 0).getTime();
+      return !Number.isNaN(ordTime) && ordTime > cutoffMs;
+    });
+  }, [hasSyncedSupabase, supabaseOrders, localContextOrders, zeroBaselineAt]);
 
   // Total summary calculations
   const totalRevenue = useMemo(() => {
@@ -552,10 +617,15 @@ export default function AdminDashboardSummaryWidget() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {lastSyncedAt && (
-            <span className="text-[10.5px] font-mono text-zinc-400 hidden md:inline">
+            <span className="text-[10.5px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
               Synced: {lastSyncedAt.toLocaleTimeString()}
+            </span>
+          )}
+          {errorMsg && (
+            <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400">
+              ({errorMsg})
             </span>
           )}
           <button
@@ -724,7 +794,20 @@ export default function AdminDashboardSummaryWidget() {
             </p>
             <button
               type="button"
-              onClick={() => seedSampleOrders && seedSampleOrders()}
+              onClick={() => {
+                setZeroBaselineAt(null);
+                setHasSyncedSupabase(false);
+                try {
+                  window.localStorage.removeItem(DASHBOARD_ZERO_BASELINE_KEY);
+                } catch {}
+                saveAppSettingToSupabase(
+                  DASHBOARD_ZERO_BASELINE_KEY,
+                  '',
+                  'Timestamp baseline for zeroed Revenue & Orders Dashboard view',
+                  user?.phone || user?.name || 'admin'
+                ).catch(() => {});
+                seedSampleOrders && seedSampleOrders();
+              }}
               className="px-4 py-2 bg-orange-500 hover:bg-orange-600 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer inline-flex items-center gap-1.5"
             >
               <Sparkles className="w-3.5 h-3.5" />
@@ -793,3 +876,5 @@ export default function AdminDashboardSummaryWidget() {
     </div>
   );
 }
+
+export default React.memo(AdminDashboardSummaryWidget);

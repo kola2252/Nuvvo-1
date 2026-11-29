@@ -58,7 +58,8 @@ export default function SuperAdminPanel() {
     // Designated Admin and Permissions
     designatedAdmins, toggleAdminPermission, addDesignatedAdmin, deleteDesignatedAdmin,
     setCurrentPage,
-    referralSettings, updateReferralSettings, resetAllReferralPoints, resetUserReferralPoints, adjustUserReferralPoints
+    referralSettings, updateReferralSettings, resetAllReferralPoints, resetUserReferralPoints, adjustUserReferralPoints,
+    requestAdminSaveConfirmation
   } = useApp();
 
   // Strict Super Admin Access: role verified securely on server
@@ -6652,9 +6653,14 @@ export default function SuperAdminPanel() {
                         <button
                           type="button"
                           onClick={() => {
-                            if (window.confirm("Are you sure you want to remove all recent system logs? This is irreversible.")) {
-                              clearLogs();
-                            }
+                            requestAdminSaveConfirmation({
+                              title: 'Remove All Audit Logs',
+                              itemType: 'System Audit Trail',
+                              description: 'Are you sure you want to remove all recent system audit logs? This clears audit history without affecting orders or customer accounts.',
+                              onConfirm: () => {
+                                clearLogs();
+                              }
+                            });
                           }}
                           className="px-2.5 py-1 text-[9px] uppercase font-black bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/20 dark:hover:bg-rose-900/40 text-red-650 dark:text-red-405 rounded-lg cursor-pointer transition flex items-center gap-1 border border-rose-200/40 dark:border-rose-900/30"
                         >

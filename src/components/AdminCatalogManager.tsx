@@ -16,42 +16,83 @@ import {
   AlertCircle
 } from 'lucide-react';
 import LazyImage from './LazyImage';
-import { FoodItem } from '../types';
+import { FoodItem, Restaurant } from '../types';
+import { Lock } from 'lucide-react';
+import { isSuperAdminRole, hasActiveSuperAdminJwtSession } from '../config/authConfig';
 
-export default function AdminCatalogManager() {
+function AdminCatalogManager() {
   const { 
     foodCatalog, 
     addFoodItem, 
     updateFoodItem, 
-    deleteFoodItem, 
+    deleteFoodItem,
+    deleteRestaurant,
     seedDishesToSupabase,
     restaurants,
-    foodLoading
+    foodLoading,
+    user,
+    isSuperAdmin,
+    requestAdminSaveConfirmation
   } = useApp();
+
+  const canSuperAdminDelete = Boolean(
+    (isSuperAdmin && isSuperAdminRole(user?.role)) ||
+    hasActiveSuperAdminJwtSession()
+  );
 
   const [activeTab, setActiveTab] = useState<'dishes' | 'restaurants' | 'hotels'>('dishes');
   const [searchTerm, setSearchTerm] = useState('');
   const [isSeeding, setIsSeeding] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [isDeleting, setIsDeleting] = useState<boolean>(false);
 
-  const handleDeleteDish = async (dishId: string, dishName: string) => {
-    setIsDeleting(true);
-    setFeedback(null);
-    try {
-      const res = await deleteFoodItem(dishId);
-      if (res.success) {
-        setFeedback({ type: 'success', message: `Dish "${dishName}" removed successfully!` });
-        setConfirmDeleteId(null);
-      } else {
-        setFeedback({ type: 'error', message: res.error || 'Failed to remove dish' });
-      }
-    } catch (e: any) {
-      setFeedback({ type: 'error', message: e?.message || 'Error deleting dish' });
-    } finally {
-      setIsDeleting(false);
+  const handleDeleteDish = (dish: FoodItem) => {
+    if (!canSuperAdminDelete) {
+      setFeedback({ type: 'error', message: 'Access Denied: Only an authorized Super Admin role can delete dishes.' });
+      return;
     }
+    requestAdminSaveConfirmation({
+      title: `Permanently Delete Dish: "${dish.name}"`,
+      itemType: 'Dish Deletion (Super Admin Only)',
+      actionVariant: 'delete',
+      confirmLabel: 'Delete Dish',
+      description: `Are you sure you want to permanently delete "${dish.name}" (₹${dish.price}) from the catalog?`,
+      onConfirm: async () => {
+        setFeedback(null);
+        try {
+          const res = await deleteFoodItem(dish.id);
+          if (res.success) {
+            setFeedback({ type: 'success', message: `Dish "${dish.name}" removed successfully!` });
+          } else {
+            setFeedback({ type: 'error', message: res.error || 'Failed to remove dish' });
+          }
+        } catch (e: any) {
+          setFeedback({ type: 'error', message: e?.message || 'Error deleting dish' });
+        }
+      }
+    });
+  };
+
+  const handleDeleteRestaurant = (rest: Restaurant) => {
+    if (!canSuperAdminDelete) {
+      setFeedback({ type: 'error', message: 'Access Denied: Only an authorized Super Admin role can delete restaurants.' });
+      return;
+    }
+    requestAdminSaveConfirmation({
+      title: `Permanently Delete Restaurant: "${rest.name}"`,
+      itemType: 'Restaurant Deletion (Super Admin Only)',
+      actionVariant: 'delete',
+      confirmLabel: 'Delete Restaurant',
+      description: `Are you sure you want to permanently remove "${rest.name}" from active partner restaurants?`,
+      onConfirm: async () => {
+        setFeedback(null);
+        const res = await deleteRestaurant(rest.id);
+        if (res?.success) {
+          setFeedback({ type: 'success', message: `Restaurant "${rest.name}" removed successfully!` });
+        } else {
+          setFeedback({ type: 'error', message: res?.error || 'Failed to remove restaurant' });
+        }
+      }
+    });
   };
 
   // Form modal state for dishes
@@ -416,33 +457,23 @@ export default function AdminCatalogManager() {
                     <Edit3 className="w-3.5 h-3.5" />
                   </button>
 
-                  {confirmDeleteId === dish.id ? (
-                    <div className="flex items-center gap-1 animate-in fade-in duration-150">
-                      <button
-                        onClick={() => handleDeleteDish(dish.id, dish.name)}
-                        disabled={isDeleting}
-                        className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black rounded-lg shadow-xs cursor-pointer flex items-center gap-1"
-                      >
-                        {isDeleting ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
-                        <span>Delete</span>
-                      </button>
-                      <button
-                        onClick={() => setConfirmDeleteId(null)}
-                        disabled={isDeleting}
-                        className="px-1.5 py-1 bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 dark:hover:bg-zinc-600 text-zinc-700 dark:text-zinc-200 text-[10px] font-bold rounded-lg cursor-pointer"
-                        title="Cancel"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </div>
-                  ) : (
+                  {canSuperAdminDelete ? (
                     <button
-                      onClick={() => setConfirmDeleteId(dish.id)}
+                      type="button"
+                      onClick={() => handleDeleteDish(dish)}
                       className="p-1.5 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-zinc-700 rounded-lg cursor-pointer transition-colors"
-                      title="Delete dish"
+                      title="Delete dish (Super Admin)"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
+                  ) : (
+                    <span
+                      className="px-2 py-1 text-[9.5px] font-bold text-zinc-400 bg-slate-100 dark:bg-zinc-800 rounded-lg inline-flex items-center gap-1"
+                      title="Only Super Admin can delete dishes"
+                    >
+                      <Lock className="w-3 h-3" />
+                      <span>Locked</span>
+                    </span>
                   )}
                 </div>
               </div>
@@ -473,11 +504,31 @@ export default function AdminCatalogManager() {
                 </div>
               </div>
 
-              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                rest.isOpen !== false ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-300'
-              }`}>
-                {rest.isOpen !== false ? 'Open' : 'Closed'}
-              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                  rest.isOpen !== false ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                }`}>
+                  {rest.isOpen !== false ? 'Open' : 'Closed'}
+                </span>
+                {canSuperAdminDelete ? (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteRestaurant(rest)}
+                    className="p-1.5 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-zinc-700 rounded-lg cursor-pointer transition-colors"
+                    title="Delete restaurant (Super Admin)"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                ) : (
+                  <span
+                    className="px-2 py-1 text-[9.5px] font-bold text-zinc-400 bg-slate-100 dark:bg-zinc-800 rounded-lg inline-flex items-center gap-1"
+                    title="Only Super Admin can delete restaurants"
+                  >
+                    <Lock className="w-3 h-3" />
+                    <span>Locked</span>
+                  </span>
+                )}
+              </div>
             </div>
           ))}
         </div>
@@ -485,3 +536,5 @@ export default function AdminCatalogManager() {
     </div>
   );
 }
+
+export default React.memo(AdminCatalogManager);

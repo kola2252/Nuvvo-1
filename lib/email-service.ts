@@ -385,6 +385,7 @@ export interface OrderEmailPayload {
   date?: string;
   eta?: number;
   appBaseUrl?: string;
+  senderEmail?: string;
 }
 
 /**
@@ -410,7 +411,8 @@ export async function sendOrderConfirmationEmail(payload: OrderEmailPayload): Pr
     deliveryInstructions,
     date = new Date().toISOString(),
     eta = 25,
-    appBaseUrl
+    appBaseUrl,
+    senderEmail: requestedSenderEmail
   } = payload;
   const resolvedBaseUrl = resolveCanonicalAppUrl(undefined, appBaseUrl);
   const trackingLink = `${resolvedBaseUrl}/?orderId=${encodeURIComponent(orderId)}&track=true`;
@@ -435,7 +437,11 @@ export async function sendOrderConfirmationEmail(payload: OrderEmailPayload): Pr
   }
 
   const cfg = loadSmtpConfig();
-  const senderEmail = cfg.from || cfg.user || "orders@nuvvo.delivery";
+  const cleanRequestedSender =
+    requestedSenderEmail && requestedSenderEmail.includes("@")
+      ? requestedSenderEmail.trim()
+      : "";
+  const senderEmail = cleanRequestedSender || cfg.from || cfg.user || "orders@nuvvo.delivery";
   const displayOrderId = orderId.startsWith("order_") ? orderId.replace("order_", "#").toUpperCase() : `#${orderId.toUpperCase()}`;
   const formattedDate = new Date(date).toLocaleString("en-IN", {
     dateStyle: "medium",
@@ -615,6 +621,7 @@ export async function sendOrderConfirmationEmail(payload: OrderEmailPayload): Pr
 
   const mailOptions = {
     from: senderEmail.includes("<") ? senderEmail : `"Nuvvo Food Delivery" <${senderEmail}>`,
+    ...(cleanRequestedSender ? { replyTo: cleanRequestedSender } : {}),
     to: customerEmail,
     subject: `Order Confirmed: ${displayOrderId} - ₹${finalAmount.toFixed(2)} (ETA ~${eta} mins)`,
     text: `Hello ${customerName},\n\nYour order ${displayOrderId} has been confirmed!\nTotal Paid: ₹${finalAmount.toFixed(2)}\nPayment Method: ${paymentMethod} (${paymentStatus})\nDelivery Address: ${addressLine}\n\nEstimated Delivery Time: ~${eta} mins.\n\nThank you for choosing Nuvvo!`,

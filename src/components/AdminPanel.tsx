@@ -19,11 +19,13 @@ import { VegIndicator, FranchiseApplication, Banner } from '../types';
 import SuperAdminGuard from './SuperAdminGuard';
 import AdminCatalogManager from './AdminCatalogManager';
 import AdminDashboardSummaryWidget from './AdminDashboardSummaryWidget';
-import { isAdminRole, getStoredAuthToken } from '../config/authConfig';
+import { isAdminRole, isSuperAdminRole, hasActiveSuperAdminJwtSession, getStoredAuthToken } from '../config/authConfig';
+import { getActiveAuthToken } from '../utils/supabase/client';
 import { downloadOrdersWordDocument } from '../utils/exportOrdersWord';
 import { fetchWithCache } from '../utils/apiCache';
 import AdminEmailTool from './AdminEmailTool';
 import AdminWhatsAppSettings from './AdminWhatsAppSettings';
+import AdminSettings from './AdminSettings';
 import OrderStatusFilter, { OrderLifecycleFilter, matchesOrderStatusFilter, getOrderLifecycleBadge } from './OrderStatusFilter';
 
 export default function AdminPanel() {
@@ -32,7 +34,7 @@ export default function AdminPanel() {
     clearAllCoupons, resetDefaultCoupons, clearStats, seedSampleOrders,
     banners, addBanner, updateBanner, deleteBanner, clearAllBanners, resetDefaultBanners, enableBanner,
     addFoodItem, updateFoodItem, deleteFoodItem, foodLoading, foodError, supabaseConnected, seedDishesToSupabase, refetchFoodCatalog,
-    franchiseApplications, deliveryPartner, deliveryPartners, user, updateFranchiseStatus,
+    franchiseApplications, deliveryPartner, deliveryPartners, addDeliveryPartner, removeDeliveryPartner, toggleDeliveryPartnerAvailability, updateRiderStatus, adminUpdateDeliveryPartner, user, updateFranchiseStatus,
     restaurants, registerNewRestaurantRequest, approveRestaurant, isAdmin, isSuperAdmin, setCurrentPage,
     updateOrderPaymentStatus, storePaymentSettings, updateStorePaymentSettings,
     logs, clearLogs,
@@ -41,6 +43,12 @@ export default function AdminPanel() {
     toggleCouponActive,
     supportTickets, fetchSupportTickets, updateSupportTicket
   } = useApp();
+
+  const canManageAdminSettings = Boolean(isAdmin && isAdminRole(user?.role));
+  const canSuperAdminDelete = Boolean(
+    (isSuperAdmin && isSuperAdminRole(user?.role)) ||
+    hasActiveSuperAdminJwtSession()
+  );
 
   const [activeTab, setActiveTab] = useState<'settings' | 'whatsapp' | 'analytics' | 'catalog' | 'payments' | 'coupons' | 'franchise'>(() => {
     try {
@@ -63,7 +71,6 @@ export default function AdminPanel() {
   }, [user?.id]);
 
   const [paymentFormError, setPaymentFormError] = useState<string | null>(null);
-  const [diagnosticResult, setDiagnosticResult] = useState<any>(null);
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderLifecycleFilter>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'pending' | 'initiated' | 'awaiting_confirmation' | 'confirmed' | 'failed'>('all');
 
@@ -134,24 +141,57 @@ export default function AdminPanel() {
   const [ticketDeskNotice, setTicketDeskNotice] = useState<string | null>(null);
 
   const handleResetSingleSetting = (
-    label: string, 
-    defaultValueText: string, 
+    label: string,
+    defaultValueText: string,
     applyFn: () => void
   ) => {
-    if (window.confirm(`Reset "${label}" to its default value (${defaultValueText})?\n\nNote: This restores only this individual setting and does not reset other settings or delete records.`)) {
-      applyFn();
-      setSettingResetNotice(`"${label}" was successfully reset to its default value (${defaultValueText}).`);
-      setTimeout(() => setSettingResetNotice(null), 4500);
+    if (!canManageAdminSettings) {
+      setSettingResetNotice('Access Denied: Only authorized Admin can reset or delete settings.');
+      setTimeout(() => setSettingResetNotice(null), 4000);
+      return;
     }
+    requestAdminSaveConfirmation({
+      title: `Reset "${label}" Setting`,
+      itemType: 'Admin Settings Reset',
+      description: `Reset "${label}" to its default value (${defaultValueText})? This restores only this individual setting without deleting orders or customer records.`,
+      onConfirm: () => {
+        applyFn();
+        setSettingResetNotice(`"${label}" was successfully reset to its default value (${defaultValueText}).`);
+        setTimeout(() => setSettingResetNotice(null), 4500);
+      }
+    });
   };
 
   const handleClearApplicationLogs = () => {
-    if (window.confirm("Are you sure you want to remove all application activity audit logs?\n\n• This clears temporary in-app audit history.\n• This does NOT delete any real customer orders, receipts, payments, or catalog dishes.")) {
-      clearLogs();
-      setLogNotice("Application activity audit logs have been successfully cleared.");
-      setTimeout(() => setLogNotice(null), 4500);
+    if (!canManageAdminSettings) {
+      setLogNotice('Access Denied: Only authorized Admin can remove application audit logs.');
+      setTimeout(() => setLogNotice(null), 4000);
+      return;
     }
+    requestAdminSaveConfirmation({
+      title: 'Remove Application Audit Logs',
+      itemType: 'Activity Audit Trail',
+      actionVariant: 'delete',
+      confirmLabel: 'Remove Logs',
+      description: 'Remove all application activity audit logs? This clears temporary in-app audit history without affecting customer orders, receipts, payments, or dishes.',
+      onConfirm: () => {
+        clearLogs();
+        setLogNotice('Application activity audit logs have been successfully cleared.');
+        setTimeout(() => setLogNotice(null), 4500);
+      }
+    });
   };
+
+  // Fleet Rating & Delivery Boys Admin Control State
+  const [showAddRiderForm, setShowAddRiderForm] = useState(false);
+  const [newRiderName, setNewRiderName] = useState('');
+  const [newRiderPhone, setNewRiderPhone] = useState('');
+  const [newRiderBike, setNewRiderBike] = useState('');
+  const [newRiderVehicle, setNewRiderVehicle] = useState<'Bike' | 'Scooter' | 'Cycle' | 'Auto' | 'Other'>('Bike');
+  const [editingRiderId, setEditingRiderId] = useState<string | null>(null);
+  const [riderEditRating, setRiderEditRating] = useState<string>('5.0');
+  const [riderEditTags, setRiderEditTags] = useState<string>('');
+  const [riderControlNotice, setRiderControlNotice] = useState<string | null>(null);
 
   // WhatsApp Cloud API Diagnostic State & Automated Failed Notification Alert Counter
   const [whatsappStatus, setWhatsappStatus] = useState<any>(null);
@@ -161,6 +201,7 @@ export default function AdminPanel() {
   // PhonePe Gateway Diagnostic State
   const [phonepeStatus, setPhonepeStatus] = useState<any>(null);
   const [phonepeStatusLoading, setPhonepeStatusLoading] = useState<boolean>(false);
+  const [statusLastRefreshedAt, setStatusLastRefreshedAt] = useState<Date | null>(null);
 
   // Word Document (.doc) Export State
   const [wordExportDate, setWordExportDate] = useState<string>(() => {
@@ -171,12 +212,14 @@ export default function AdminPanel() {
   const fetchPhonePeStatus = async (force: boolean = false) => {
     setPhonepeStatusLoading(true);
     try {
+      const url = force ? `/api/payment/phonepe/status?_t=${Date.now()}` : '/api/payment/phonepe/status';
       const data = await fetchWithCache(
-        '/api/payment/phonepe/status',
-        undefined,
-        { staleTime: 30_000, force }
+        url,
+        force ? { cache: 'no-store' } : undefined,
+        { staleTime: force ? 0 : 30_000, force }
       );
       setPhonepeStatus(data);
+      if (force) setStatusLastRefreshedAt(new Date());
     } catch (err: any) {
       setPhonepeStatus({ isConfigured: false, error: err?.message || 'Failed to fetch status' });
     } finally {
@@ -184,20 +227,26 @@ export default function AdminPanel() {
     }
   };
 
-  const fetchWhatsappStatus = async (force: boolean = false) => {
+  const fetchWhatsappStatus = async (force: boolean = false, forceTemplates: boolean = false) => {
     setWhatsappStatusLoading(true);
     try {
-      const token = getStoredAuthToken();
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const queryParts: string[] = [];
+      if (forceTemplates) queryParts.push('refresh=true');
+      if (force) queryParts.push(`_t=${Date.now()}`);
+      const endpoint = `/api/admin/whatsapp/status${queryParts.length ? `?${queryParts.join('&')}` : ''}`;
       const data = await fetchWithCache(
-        '/api/admin/whatsapp/status',
+        endpoint,
         {
+          cache: force ? 'no-store' : 'default',
           headers: {
             'Authorization': `Bearer ${token}`
           }
         },
-        { staleTime: 30_000, force }
+        { staleTime: force ? 0 : 30_000, force }
       );
       setWhatsappStatus(data);
+      if (force) setStatusLastRefreshedAt(new Date());
     } catch (err: any) {
       setWhatsappStatus({ isConfigured: false, error: err?.message || 'Failed to fetch status' });
     } finally {
@@ -207,20 +256,22 @@ export default function AdminPanel() {
 
   useEffect(() => {
     if (activeTab === 'settings' || activeTab === 'payments' || activeTab === 'whatsapp') {
-      fetchWhatsappStatus(activeTab === 'whatsapp');
-      fetchPhonePeStatus();
+      fetchWhatsappStatus(activeTab === 'whatsapp', false);
+      fetchPhonePeStatus(false);
     }
   }, [activeTab]);
 
-  // Automated 30s background polling so recently failed WhatsApp notifications surface immediately
+  // Passive 60s visibility-aware background polling for failed WhatsApp notification badge
   useEffect(() => {
-    if (!isAdmin || !isAdminRole(user?.role)) return;
-    fetchWhatsappStatus(true);
+    if (!canManageAdminSettings) return;
+    fetchWhatsappStatus(false, false);
     const intervalId = setInterval(() => {
-      fetchWhatsappStatus(true);
-    }, 30_000);
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        fetchWhatsappStatus(true, false);
+      }
+    }, 60_000);
     return () => clearInterval(intervalId);
-  }, [isAdmin, user?.role]);
+  }, [canManageAdminSettings]);
 
   const recentFailedWhatsappCount = Number(
     whatsappStatus?.summaryCounts?.recentFailed24h ??
@@ -248,20 +299,24 @@ export default function AdminPanel() {
   }, [storePaymentSettings]);
 
   useEffect(() => {
-    const cleanUpi = (adminPhonePeUpiId || 'arjun.gorrepati@axl').trim().toLowerCase();
-    const cleanMerchant = (adminMerchantName || 'Nuvvo Foods').replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 25);
-    const amt = (Math.max(1, Number(testAmount) || 250)).toFixed(2);
-    const testUri = `upi://pay?pa=${cleanUpi}&pn=${encodeURIComponent(cleanMerchant)}&am=${amt}&cu=INR&tn=${encodeURIComponent('Test Bill')}&tr=TEST${Date.now()}`;
-    
-    QRCode.toDataURL(testUri, {
-      width: 512,
-      margin: 2,
-      errorCorrectionLevel: 'H',
-      color: { dark: '#000000', light: '#ffffff' }
-    })
-      .then(url => setTestQrUrl(url))
-      .catch(err => console.error(err));
-  }, [adminPhonePeUpiId, adminMerchantName, testAmount]);
+    if (activeTab !== 'payments') return;
+    const timer = setTimeout(() => {
+      const cleanUpi = (adminPhonePeUpiId || 'arjun.gorrepati@axl').trim().toLowerCase();
+      const cleanMerchant = (adminMerchantName || 'Nuvvo Foods').replace(/[^a-zA-Z0-9 ]/g, '').trim().slice(0, 25);
+      const amt = (Math.max(1, Number(testAmount) || 250)).toFixed(2);
+      const testUri = `upi://pay?pa=${cleanUpi}&pn=${encodeURIComponent(cleanMerchant)}&am=${amt}&cu=INR&tn=${encodeURIComponent('Test Bill')}&tr=TEST${Date.now()}`;
+
+      QRCode.toDataURL(testUri, {
+        width: 512,
+        margin: 2,
+        errorCorrectionLevel: 'H',
+        color: { dark: '#000000', light: '#ffffff' }
+      })
+        .then(url => setTestQrUrl(url))
+        .catch(err => console.error(err));
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [activeTab, adminPhonePeUpiId, adminMerchantName, testAmount]);
 
   // Admin Master Code Change States
   const [currentPinInput, setCurrentPinInput] = useState('');
@@ -567,34 +622,6 @@ export default function AdminPanel() {
     });
   };
 
-  const [diagnosticRunning, setDiagnosticRunning] = useState(false);
-
-  const runSupabaseDiagnostic = async () => {
-    setDiagnosticRunning(true);
-    console.log('[SUPABASE DIAGNOSTIC] Initiating server-side Supabase client verification...');
-    try {
-      const token = getStoredAuthToken();
-      const res = await fetch('/api/admin/diagnostics/supabase', {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
-      const data = await res.json();
-      setDiagnosticResult(data);
-      console.log('[SUPABASE DIAGNOSTIC STATUS]:', data);
-      if (data.success && data.databaseAccess) {
-        console.log('✅ Supabase server client successfully initialized using SERVICE_ROLE_KEY and accessing database.');
-      } else {
-        console.warn('⚠️ Supabase server client diagnostic warning/failure:', data.message || data.error);
-      }
-    } catch (err: any) {
-      setDiagnosticResult({ success: false, error: err?.message || String(err) });
-      console.error('[SUPABASE DIAGNOSTIC ERROR] Network/server exception:', err);
-    } finally {
-      setDiagnosticRunning(false);
-    }
-  };
-
   // Strict Admin authorization check: role verified securely by server
   if (!isAdmin || !isAdminRole(user?.role)) {
     return (
@@ -651,17 +678,6 @@ export default function AdminPanel() {
               <span className="underline font-extrabold">Intervene</span>
             </button>
           )}
-          {/* Hidden diagnostic button to verify server-side Supabase client using SERVICE_ROLE_KEY */}
-          <button
-            onClick={runSupabaseDiagnostic}
-            disabled={diagnosticRunning}
-            title="Run Server Supabase Client Diagnostics (Logs to console)"
-            aria-label="Run Server Supabase Client Diagnostics"
-            id="supabase-diagnostic-hidden-btn"
-            className="w-4 h-4 opacity-0 hover:opacity-100 focus:opacity-100 transition-opacity p-0 bg-transparent text-zinc-400 hover:text-orange-500 cursor-pointer"
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-          </button>
           <span className="text-xs bg-orange-500/10 text-orange-600 px-3 py-1 rounded-full font-bold whitespace-nowrap">Terminal Live</span>
         </div>
       </div>
@@ -810,6 +826,9 @@ export default function AdminPanel() {
             {/* Live Supabase Revenue & Orders Dashboard Widget with D3 Bar Chart */}
             <AdminDashboardSummaryWidget />
 
+            {/* Admin Settings: Super Admin Dish & Restaurant Deletion Governance */}
+            <AdminSettings />
+
             {/* Change Master Code Management */}
             <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4">
               <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-zinc-800">
@@ -901,49 +920,9 @@ export default function AdminPanel() {
               </form>
             </div>
 
-            {/* Server Supabase & Service Role Key Diagnostics */}
-            <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
-                    <Shield className="w-4 h-4 text-orange-500" />
-                    Supabase Database & Server Diagnostics
-                  </h4>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                    Verifies that the server-side Supabase client is initialized using the elevated SERVICE_ROLE_KEY.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={runSupabaseDiagnostic}
-                  disabled={diagnosticRunning}
-                  className="px-4 py-2 bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-sm active:scale-95 shrink-0"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${diagnosticRunning ? 'animate-spin' : ''}`} />
-                  <span>{diagnosticRunning ? 'Verifying...' : 'Run Diagnostics'}</span>
-                </button>
-              </div>
-
-              {diagnosticResult && (
-                <div className={`p-4 rounded-2xl text-xs font-mono space-y-1.5 border ${
-                  diagnosticResult.databaseAccess
-                    ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800'
-                    : 'bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800'
-                }`}>
-                  <div className="flex items-center gap-2 font-bold font-sans">
-                    {diagnosticResult.databaseAccess ? '✅ Connection Verified' : '⚠️ Diagnostic Alert'}
-                  </div>
-                  <div>• Service Role Configured: <span className="font-bold">{diagnosticResult.isServiceRoleConfigured ? 'YES' : 'NO'}</span></div>
-                  <div>• Database Read/Write Access: <span className="font-bold">{diagnosticResult.databaseAccess ? 'HEALTHY' : 'UNREACHABLE'}</span></div>
-                  {diagnosticResult.message && <div>• Details: {diagnosticResult.message}</div>}
-                  {diagnosticResult.error && <div>• Notice: {diagnosticResult.error}</div>}
-                </div>
-              )}
-            </div>
-
             {/* Cloud Services & Integration Health (WhatsApp Cloud API & PhonePe) */}
             <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-3">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-zinc-800">
+              <div className="flex items-center justify-between gap-2 flex-wrap pb-2 border-b border-slate-100 dark:border-zinc-800">
                 <div className="flex items-center gap-2">
                   <Smartphone className="w-4 h-4 text-emerald-500" />
                   <div>
@@ -956,17 +935,22 @@ export default function AdminPanel() {
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
+                  {statusLastRefreshedAt && (
+                    <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
+                      Updated {statusLastRefreshedAt.toLocaleTimeString()}
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
-                      fetchWhatsappStatus();
-                      fetchPhonePeStatus();
+                      fetchWhatsappStatus(true, true);
+                      fetchPhonePeStatus(true);
                     }}
                     disabled={whatsappStatusLoading || phonepeStatusLoading}
-                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 rounded-xl text-[10px] font-bold transition flex items-center gap-1 cursor-pointer"
+                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 disabled:opacity-50 text-zinc-700 dark:text-zinc-300 rounded-xl text-[10px] font-bold transition flex items-center gap-1 cursor-pointer active:scale-95"
                   >
-                    <RefreshCw className={`w-3 h-3 ${whatsappStatusLoading || phonepeStatusLoading ? 'animate-spin' : ''}`} />
-                    <span>Refresh Status</span>
+                    <RefreshCw className={`w-3 h-3 ${whatsappStatusLoading || phonepeStatusLoading ? 'animate-spin text-emerald-500' : ''}`} />
+                    <span>{whatsappStatusLoading || phonepeStatusLoading ? 'Refreshing...' : 'Refresh Status'}</span>
                   </button>
                 </div>
               </div>
@@ -1551,9 +1535,10 @@ export default function AdminPanel() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    disabled={!canManageAdminSettings}
                     onClick={handleClearApplicationLogs}
-                    className="px-3.5 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/40 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95"
-                    title="Remove application audit logs without affecting orders, receipts, or customers"
+                    className="px-3.5 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/40 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+                    title={canManageAdminSettings ? "Remove application audit logs without affecting orders, receipts, or customers" : "Admin access required"}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Remove Logs</span>
@@ -1674,7 +1659,7 @@ export default function AdminPanel() {
               })()}
             </div>
 
-            {/* DELIVERY BOYS RATING & FLEET PERFORMANCE SECTION */}
+            {/* DELIVERY BOYS RATING & FLEET PERFORMANCE SECTION (ADMIN CONTROLLED) */}
             <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-zinc-800">
                 <div className="flex items-center gap-2.5">
@@ -1682,44 +1667,140 @@ export default function AdminPanel() {
                     <Bike className="w-5 h-5" />
                   </div>
                   <div>
-                    <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-50 flex items-center gap-1.5">
-                      <span>Delivery Boys Rating & Fleet Performance Tracker</span>
+                    <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-50 flex items-center gap-1.5 flex-wrap">
+                      <span>Delivery Boys Rating &amp; Fleet Performance Tracker</span>
                       <span className="text-[9px] bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 font-bold px-2 py-0.5 rounded-full uppercase">
-                        Live Ratings
+                        Admin Control
                       </span>
                     </h4>
                     <p className="text-[10.5px] text-zinc-400">
-                      Customer ratings, compliment tags, and delivery performance metrics
+                      Admin controls for rider availability, ratings, compliments, and fleet management
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2.5 flex-wrap">
                   <span className="text-xs font-bold text-zinc-500">
                     Total Fleet: <span className="font-mono text-zinc-900 dark:text-zinc-100">{deliveryPartners?.length || 0} Riders</span>
                   </span>
+                  {canManageAdminSettings && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAddRiderForm(prev => !prev)}
+                      className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-[11px] font-bold transition flex items-center gap-1 cursor-pointer shadow-2xs active:scale-95"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{showAddRiderForm ? 'Close Form' : 'Add Delivery Boy'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {riderControlNotice && (
+                <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-2xl text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-between">
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    {riderControlNotice}
+                  </span>
+                  <button type="button" onClick={() => setRiderControlNotice(null)} className="text-emerald-700 dark:text-emerald-400 cursor-pointer">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {canManageAdminSettings && showAddRiderForm && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!newRiderName.trim() || !newRiderPhone.trim()) return;
+                    addDeliveryPartner(
+                      newRiderName.trim(),
+                      newRiderPhone.trim(),
+                      0,
+                      newRiderBike.trim() || 'AP 39 TB 0000',
+                      newRiderPhone.trim(),
+                      'Chirala Local Hub',
+                      newRiderVehicle,
+                      undefined,
+                      undefined,
+                      undefined,
+                      true
+                    );
+                    setRiderControlNotice(`Added delivery partner "${newRiderName.trim()}" to the fleet.`);
+                    setTimeout(() => setRiderControlNotice(null), 4000);
+                    setNewRiderName('');
+                    setNewRiderPhone('');
+                    setNewRiderBike('');
+                    setShowAddRiderForm(false);
+                  }}
+                  className="p-4 bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 rounded-2xl grid grid-cols-1 sm:grid-cols-5 gap-2.5 text-xs"
+                >
+                  <input
+                    type="text"
+                    placeholder="Rider Name"
+                    value={newRiderName}
+                    onChange={e => setNewRiderName(e.target.value)}
+                    required
+                    className="px-3 py-2 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl font-semibold"
+                  />
+                  <input
+                    type="tel"
+                    placeholder="Mobile Number"
+                    value={newRiderPhone}
+                    onChange={e => setNewRiderPhone(e.target.value)}
+                    required
+                    className="px-3 py-2 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl font-mono"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Bike No (e.g. AP 39 AB 1234)"
+                    value={newRiderBike}
+                    onChange={e => setNewRiderBike(e.target.value)}
+                    className="px-3 py-2 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl font-mono"
+                  />
+                  <select
+                    value={newRiderVehicle}
+                    onChange={e => setNewRiderVehicle(e.target.value as any)}
+                    className="px-3 py-2 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl font-semibold"
+                  >
+                    <option value="Bike">Bike</option>
+                    <option value="Scooter">Scooter</option>
+                    <option value="Cycle">Cycle</option>
+                    <option value="Auto">Auto</option>
+                    <option value="Other">Other</option>
+                  </select>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-black rounded-xl cursor-pointer transition"
+                  >
+                    Save Rider
+                  </button>
+                </form>
+              )}
 
               {(!deliveryPartners || deliveryPartners.length === 0) ? (
                 <div className="p-8 text-center bg-slate-50 dark:bg-zinc-800/40 rounded-2xl border border-dashed border-slate-200 dark:border-zinc-700">
                   <Bike className="w-8 h-8 text-zinc-300 dark:text-zinc-600 mx-auto mb-2" />
                   <p className="text-xs font-bold text-zinc-700 dark:text-zinc-300">No Delivery Partners Registered Yet</p>
-                  <p className="text-[11px] text-zinc-400 mt-0.5">Delivery boys can register via the rider portal or be onboarded by admin.</p>
+                  <p className="text-[11px] text-zinc-400 mt-0.5">Use "Add Delivery Boy" above or accept rider registrations to manage fleet ratings here.</p>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {deliveryPartners.map((rider) => {
                     const riderOrders = orders.filter(o => o.deliveryPartner?.id === rider.id || o.deliveryPartner?.phone === rider.phone);
                     const ratedRiderOrders = riderOrders.filter(o => typeof o.deliveryPartnerRating === 'number');
-                    const avgRating = ratedRiderOrders.length > 0
+                    const avgRating = typeof rider.rating === 'number'
+                      ? Number(rider.rating.toFixed(1))
+                      : ratedRiderOrders.length > 0
                       ? Number((ratedRiderOrders.reduce((acc, o) => acc + (o.deliveryPartnerRating || 0), 0) / ratedRiderOrders.length).toFixed(1))
-                      : (rider.rating || 5.0);
+                      : 5.0;
 
                     const tags = Array.from(new Set([
                       ...(rider.recentCompliments || []),
                       ...ratedRiderOrders.flatMap(o => o.deliveryPartnerRatingTags || [])
-                    ])).slice(0, 5);
+                    ])).slice(0, 6);
+
+                    const isEditingThisRider = editingRiderId === rider.id;
 
                     return (
                       <div
@@ -1737,6 +1818,8 @@ export default function AdminPanel() {
                                 <span className={`text-[8.5px] px-1.5 py-0.5 rounded-full font-bold uppercase ${
                                   rider.status === 'Available'
                                     ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                    : rider.status === 'Suspended'
+                                    ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/40 dark:text-rose-300'
                                     : 'bg-zinc-200 text-zinc-700 dark:bg-zinc-700 dark:text-zinc-300'
                                 }`}>
                                   {rider.status || 'Active'}
@@ -1757,7 +1840,7 @@ export default function AdminPanel() {
                               <span className="text-[10px] text-zinc-400">/ 5</span>
                             </div>
                             <div className="text-[9.5px] text-zinc-400">
-                              {ratedRiderOrders.length > 0 ? `${ratedRiderOrders.length} reviews` : 'Initial Rating'}
+                              {ratedRiderOrders.length > 0 ? `${ratedRiderOrders.length} reviews` : 'Admin Rating'}
                             </div>
                           </div>
                         </div>
@@ -1785,6 +1868,124 @@ export default function AdminPanel() {
                           <span>Total Delivered: <b className="text-zinc-700 dark:text-zinc-200 font-mono">{riderOrders.filter(o => o.status === 'delivered').length}</b></span>
                           <span>Earned: <b className="text-emerald-600 font-mono">₹{rider.currentBalance || 0}</b></span>
                         </div>
+
+                        {/* Admin Fleet Control Bar */}
+                        {canManageAdminSettings && (
+                          <div className="pt-2 border-t border-slate-200/70 dark:border-zinc-700/70 space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-1.5">
+                                <select
+                                  aria-label={`Status for ${rider.name}`}
+                                  value={rider.status || 'Available'}
+                                  onChange={async (e) => {
+                                    const nextStatus = e.target.value as any;
+                                    const res = await adminUpdateDeliveryPartner(rider.id, { status: nextStatus });
+                                    if (res.success) {
+                                      setRiderControlNotice(`Updated ${rider.name} status to ${nextStatus}.`);
+                                      setTimeout(() => setRiderControlNotice(null), 3500);
+                                    }
+                                  }}
+                                  className="px-2 py-1 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-lg text-[10.5px] font-bold text-zinc-800 dark:text-zinc-200 cursor-pointer"
+                                >
+                                  <option value="Available">Available</option>
+                                  <option value="Busy">Busy</option>
+                                  <option value="Offline">Offline</option>
+                                  <option value="Suspended">Suspended</option>
+                                </select>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isEditingThisRider) {
+                                      setEditingRiderId(null);
+                                    } else {
+                                      setEditingRiderId(rider.id);
+                                      setRiderEditRating(String(avgRating));
+                                      setRiderEditTags((rider.recentCompliments || []).join(', '));
+                                    }
+                                  }}
+                                  className="px-2 py-1 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-lg text-[10px] font-bold transition flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Edit className="w-3 h-3" />
+                                  <span>{isEditingThisRider ? 'Cancel' : 'Edit Rating'}</span>
+                                </button>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  requestAdminSaveConfirmation({
+                                    title: `Remove Rider: ${rider.name}`,
+                                    itemType: 'Fleet Control (రైడర్ తొలగింపు)',
+                                    actionVariant: 'delete',
+                                    confirmLabel: 'Remove Rider',
+                                    description: `Are you sure you want to remove delivery partner "${rider.name}" (+91 ${rider.phone}) from the active fleet?`,
+                                    onConfirm: () => {
+                                      removeDeliveryPartner(rider.id);
+                                      setRiderControlNotice(`Removed rider "${rider.name}" from fleet.`);
+                                      setTimeout(() => setRiderControlNotice(null), 3500);
+                                    }
+                                  });
+                                }}
+                                className="px-2 py-1 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/40 rounded-lg text-[10px] font-bold transition flex items-center gap-1 cursor-pointer"
+                                title="Remove rider from fleet (Admin Only)"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Remove</span>
+                              </button>
+                            </div>
+
+                            {isEditingThisRider && (
+                              <div className="p-2.5 bg-white dark:bg-zinc-900 rounded-xl border border-amber-200 dark:border-amber-900/40 space-y-2 text-[11px]">
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                  <div>
+                                    <label className="block text-[9.5px] font-bold text-zinc-500 mb-0.5">Rating (1.0 - 5.0)</label>
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      max="5"
+                                      step="0.1"
+                                      value={riderEditRating}
+                                      onChange={e => setRiderEditRating(e.target.value)}
+                                      className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-lg font-mono font-bold"
+                                    />
+                                  </div>
+                                  <div className="sm:col-span-2">
+                                    <label className="block text-[9.5px] font-bold text-zinc-500 mb-0.5">Compliment Tags (comma-separated)</label>
+                                    <input
+                                      type="text"
+                                      value={riderEditTags}
+                                      onChange={e => setRiderEditTags(e.target.value)}
+                                      placeholder="Fast Delivery, Polite, Careful Handling"
+                                      className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-lg"
+                                    />
+                                  </div>
+                                </div>
+                                <div className="flex items-center justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const parsedRating = Math.min(5, Math.max(1, Number(riderEditRating) || 5));
+                                      const parsedTags = riderEditTags.split(',').map(t => t.trim()).filter(Boolean);
+                                      const res = await adminUpdateDeliveryPartner(rider.id, {
+                                        rating: parsedRating,
+                                        recentCompliments: parsedTags
+                                      });
+                                      if (res.success) {
+                                        setEditingRiderId(null);
+                                        setRiderControlNotice(`Saved Admin rating (${parsedRating.toFixed(1)}★) & compliments for ${rider.name}.`);
+                                        setTimeout(() => setRiderControlNotice(null), 4000);
+                                      }
+                                    }}
+                                    className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[10.5px] font-bold cursor-pointer"
+                                  >
+                                    Save Rating Control
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -1843,18 +2044,26 @@ export default function AdminPanel() {
                 ) : (
                   <button
                     type="button"
+                    disabled={!canManageAdminSettings}
                     onClick={() => {
+                      if (!canManageAdminSettings) {
+                        setSettingResetNotice('Access Denied: Only authorized Admin can clear territory stats.');
+                        setTimeout(() => setSettingResetNotice(null), 4000);
+                        return;
+                      }
                       requestAdminSaveConfirmation({
                         title: 'Clear Territory Statistics',
                         itemType: 'Analytics Reset (గణాంకాలు రీసెట్)',
+                        actionVariant: 'delete',
+                        confirmLabel: 'Clear Stats',
                         description: 'Are you sure you want to clear all territory sales stats and order history? All metrics will reset to ₹0.',
                         onConfirm: () => {
                           clearStats();
                         }
                       });
                     }}
-                    className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
-                    title="Clear All Stats & Orders"
+                    className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+                    title={canManageAdminSettings ? "Clear All Stats & Orders" : "Admin access required"}
                   >
                     <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                     <span>Clear All Stats</span>
@@ -2764,10 +2973,17 @@ export default function AdminPanel() {
                           <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-zinc-800">
                             <button
                               type="button"
+                              disabled={!canSuperAdminDelete}
                               onClick={() => {
+                                if (!canSuperAdminDelete) {
+                                  setCatalogFeedback({ text: 'Access Denied: Only an authorized Super Admin role can delete dishes.', type: 'error' });
+                                  return;
+                                }
                                 requestAdminSaveConfirmation({
                                   title: `Permanently Delete Dish: "${item.name}"`,
-                                  itemType: 'Dish Removal (వంటకం శాశ్వత తొలగింపు)',
+                                  itemType: 'Dish Removal (Super Admin Only)',
+                                  actionVariant: 'delete',
+                                  confirmLabel: 'Delete Dish',
                                   description: `Are you sure you want to permanently delete "${item.name}" (ID: ${item.id}) from Supabase food_items and active menu?`,
                                   onConfirm: async () => {
                                     const res = await deleteFoodItem(item.id);
@@ -2780,10 +2996,11 @@ export default function AdminPanel() {
                                   }
                                 });
                               }}
-                              className="bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/30 dark:text-rose-400 border border-rose-200 dark:border-rose-800 font-bold text-[10px] px-3 py-1.5 rounded-lg uppercase tracking-wider transition cursor-pointer flex items-center gap-1"
+                              className="bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/30 dark:text-rose-400 border border-rose-200 dark:border-rose-800 font-bold text-[10px] px-3 py-1.5 rounded-lg uppercase tracking-wider transition cursor-pointer flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+                              title={canSuperAdminDelete ? 'Permanently delete dish (Super Admin)' : 'Only Super Admin can delete dishes'}
                             >
                               <Trash2 className="w-3 h-3" />
-                              <span>Delete Dish</span>
+                              <span>{canSuperAdminDelete ? 'Delete Dish' : 'Super Admin Only'}</span>
                             </button>
 
                             <div className="flex items-center gap-1.5">
@@ -3492,18 +3709,26 @@ export default function AdminPanel() {
                 ) : (
                   <button
                     type="button"
+                    disabled={!canManageAdminSettings}
                     onClick={() => {
+                      if (!canManageAdminSettings) {
+                        setSettingResetNotice('Access Denied: Only authorized Admin can clear promotional coupons.');
+                        setTimeout(() => setSettingResetNotice(null), 4000);
+                        return;
+                      }
                       requestAdminSaveConfirmation({
                         title: 'Clear Promotional Coupons',
                         itemType: 'Coupons Reset (కూపన్లు తొలగింపు)',
+                        actionVariant: 'delete',
+                        confirmLabel: 'Clear Promo Codes',
                         description: 'Are you sure you want to clear all active promotional coupon codes? Users will not be able to apply promo codes until new ones are created.',
                         onConfirm: () => {
                           clearAllCoupons();
                         }
                       });
                     }}
-                    className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
-                    title="Clear All Promo Voucher Codes"
+                    className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+                    title={canManageAdminSettings ? "Clear All Promo Voucher Codes" : "Admin access required"}
                   >
                     <Trash2 className="w-3.5 h-3.5 text-rose-500" />
                     <span>Clear All Promo Codes</span>
@@ -3683,11 +3908,26 @@ export default function AdminPanel() {
                           </button>
                           <button 
                             type="button"
+                            disabled={!canManageAdminSettings}
                             onClick={() => {
-                              removeCoupon(item.code);
+                              if (!canManageAdminSettings) {
+                                setSettingResetNotice('Access Denied: Only authorized Admin can delete coupon codes.');
+                                setTimeout(() => setSettingResetNotice(null), 4000);
+                                return;
+                              }
+                              requestAdminSaveConfirmation({
+                                title: `Delete Promo Code: ${item.code}`,
+                                itemType: 'Coupon Deletion (కూపన్ తొలగింపు)',
+                                actionVariant: 'delete',
+                                confirmLabel: 'Delete Coupon',
+                                description: `Are you sure you want to permanently remove promo code "${item.code}"?`,
+                                onConfirm: () => {
+                                  removeCoupon(item.code);
+                                }
+                              });
                             }}
-                            className="text-xs bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 px-2.5 py-1.5 rounded-xl font-bold transition flex items-center gap-1 shrink-0 cursor-pointer active:scale-95"
-                            title={`Clear promo code ${item.code}`}
+                            className="text-xs bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 px-2.5 py-1.5 rounded-xl font-bold transition flex items-center gap-1 shrink-0 cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+                            title={canManageAdminSettings ? `Clear promo code ${item.code}` : "Admin access required"}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span>Clear</span>
@@ -3746,17 +3986,26 @@ export default function AdminPanel() {
                   ) : (
                     <button
                       type="button"
+                      disabled={!canManageAdminSettings}
                       onClick={() => {
+                        if (!canManageAdminSettings) {
+                          setSettingResetNotice('Access Denied: Only authorized Admin can clear promotional banners.');
+                          setTimeout(() => setSettingResetNotice(null), 4000);
+                          return;
+                        }
                         requestAdminSaveConfirmation({
                           title: 'Clear Promotional Banners',
                           itemType: 'Carousel Banners Reset (బ్యానర్లు తొలగింపు)',
+                          actionVariant: 'delete',
+                          confirmLabel: 'Clear Banners',
                           description: 'Are you sure you want to clear all promotional carousel banners? The home screen will have no banner carousel.',
                           onConfirm: () => {
                             clearAllBanners();
                           }
                         });
                       }}
-                      className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      title={canManageAdminSettings ? "Clear All Promotional Banners" : "Admin access required"}
                     >
                       <Trash2 className="w-3 h-3" />
                       <span>Clear All Banners</span>
@@ -3889,7 +4138,7 @@ export default function AdminPanel() {
                         type="button"
                         onClick={() => {
                           if (!bannerForm.title?.trim() || !bannerForm.image?.trim()) {
-                            alert('Please provide a banner title and image URL');
+                            setBannerNotice('Please provide both a banner title and an image URL.');
                             return;
                           }
                           if (editingBanner) {
@@ -4010,11 +4259,26 @@ export default function AdminPanel() {
                         </button>
                         <button
                           type="button"
+                          disabled={!canManageAdminSettings}
                           onClick={() => {
-                            deleteBanner(b.id);
+                            if (!canManageAdminSettings) {
+                              setSettingResetNotice('Access Denied: Only authorized Admin can delete promotional banners.');
+                              setTimeout(() => setSettingResetNotice(null), 4000);
+                              return;
+                            }
+                            requestAdminSaveConfirmation({
+                              title: `Delete Promo Banner: ${b.title}`,
+                              itemType: 'Banner Deletion (బ్యానర్ తొలగింపు)',
+                              actionVariant: 'delete',
+                              confirmLabel: 'Delete Banner',
+                              description: `Are you sure you want to remove banner "${b.title}" from the home carousel?`,
+                              onConfirm: () => {
+                                deleteBanner(b.id);
+                              }
+                            });
                           }}
-                          className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition cursor-pointer"
-                          title="Clear this promo banner"
+                          className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                          title={canManageAdminSettings ? "Clear this promo banner" : "Admin access required"}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -4394,27 +4658,35 @@ export default function AdminPanel() {
                                   <button 
                                     type="button"
                                     disabled={franchiseProcessingId === app.id}
-                                    onClick={async () => {
+                                    onClick={() => {
                                       if (franchiseProcessingId) return;
-                                      if (!window.confirm(`Are you sure you want to reject the franchise application from "${app.fullName}"?`)) return;
-                                      setFranchiseProcessingId(app.id);
-                                      try {
-                                        await updateFranchiseStatus(app.id, 'Rejected');
-                                        setFranchiseNotice({
-                                          id: app.id,
-                                          msg: `Application for "${app.fullName}" has been marked as Rejected and saved to Supabase.`,
-                                          type: 'success'
-                                        });
-                                        setTimeout(() => setFranchiseNotice(null), 5000);
-                                      } catch (err: any) {
-                                        setFranchiseNotice({
-                                          id: app.id,
-                                          msg: `Failed to reject application: ${err?.message || 'Error'}`,
-                                          type: 'error'
-                                        });
-                                      } finally {
-                                        setFranchiseProcessingId(null);
-                                      }
+                                      requestAdminSaveConfirmation({
+                                        title: `Reject Franchise Application`,
+                                        itemType: 'Franchise Rejection (ఫ్రాంచైజ్ తిరస్కరణ)',
+                                        actionVariant: 'delete',
+                                        confirmLabel: 'Reject Application',
+                                        description: `Are you sure you want to reject the franchise application from "${app.fullName}"?`,
+                                        onConfirm: async () => {
+                                          setFranchiseProcessingId(app.id);
+                                          try {
+                                            await updateFranchiseStatus(app.id, 'Rejected');
+                                            setFranchiseNotice({
+                                              id: app.id,
+                                              msg: `Application for "${app.fullName}" has been marked as Rejected and saved to Supabase.`,
+                                              type: 'success'
+                                            });
+                                            setTimeout(() => setFranchiseNotice(null), 5000);
+                                          } catch (err: any) {
+                                            setFranchiseNotice({
+                                              id: app.id,
+                                              msg: `Failed to reject application: ${err?.message || 'Error'}`,
+                                              type: 'error'
+                                            });
+                                          } finally {
+                                            setFranchiseProcessingId(null);
+                                          }
+                                        }
+                                      });
                                     }}
                                     className="bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 disabled:opacity-50 text-rose-600 dark:text-rose-400 font-extrabold px-3 py-1.5 rounded-xl text-[9.5px] uppercase tracking-wide cursor-pointer transition flex items-center gap-1 active:scale-95"
                                     title="Reject this franchise application"
@@ -4625,7 +4897,9 @@ export default function AdminPanel() {
                     element.download = "Nuvvo_Regional_Commission_Report.txt";
                     document.body.appendChild(element);
                     element.click();
-                    alert("System Report finalized! Executing local device download: Nuvvo_Regional_Commission_Report.txt");
+                    document.body.removeChild(element);
+                    setSettingResetNotice('System Report downloaded: Nuvvo_Regional_Commission_Report.txt');
+                    setTimeout(() => setSettingResetNotice(null), 4000);
                   }}
                   className="bg-zinc-800 hover:bg-zinc-900 text-white font-extrabold py-2.5 rounded-xl uppercase flex items-center justify-center gap-1.5 cursor-pointer"
                 >
@@ -4716,7 +4990,15 @@ export default function AdminPanel() {
             <div className="grid grid-cols-2 gap-2 text-[10px]">
               <button 
                 onClick={() => {
-                  alert("Executing digital draft download: Nuvvo_Franchise_Operator_Agreement.pdf");
+                  const agreementText = `MEMORANDUM OF UNDERSTANDING & COMMISSION DEED\nDATED: ${new Date().toLocaleDateString()}\nOnboarding Fee Incentive: ₹${onboardingInc}\nCourier Recruitment Reward: ₹${courierInc}\nPlatform Royalty: ${revShare}%\n`;
+                  const blob = new Blob([agreementText], { type: 'text/plain' });
+                  const link = document.createElement('a');
+                  link.href = URL.createObjectURL(blob);
+                  link.download = 'Nuvvo_Franchise_Operator_Agreement.txt';
+                  document.body.appendChild(link);
+                  link.click();
+                  document.body.removeChild(link);
+                  setShowAgreement(false);
                 }}
                 className="bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold py-2.5 rounded-xl uppercase flex items-center justify-center gap-1 cursor-pointer"
               >

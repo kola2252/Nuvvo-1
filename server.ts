@@ -284,6 +284,30 @@ function requireAdminAuth(req: express.Request, res: express.Response, next: exp
   next();
 }
 
+// Middleware to strictly enforce Super Admin privileges for destructive catalog deletions (Dishes & Restaurants)
+function requireSuperAdminAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const authHeader = req.headers.authorization;
+  const token = authHeader && authHeader.startsWith('Bearer ')
+    ? authHeader.substring(7).trim()
+    : (req.body?.adminToken || req.query?.adminToken || '');
+
+  if (!token) {
+    return res.status(401).json({ success: false, error: "Unauthorized: Active Super Admin authorization required." });
+  }
+
+  const verified = verifySignedSessionToken(token);
+  if (!verified.valid) {
+    return res.status(401).json({ success: false, error: "Unauthorized: Invalid or expired administrator session." });
+  }
+
+  if (verified.role !== 'super_admin') {
+    return res.status(403).json({ success: false, error: "Forbidden: Only a Super Admin role is permitted to delete dishes or restaurants." });
+  }
+
+  (req as any).user = { phone: verified.phone, role: verified.role };
+  next();
+}
+
 // --- STORE OPERATIONS CONFIGURATION (NON-DESTRUCTIVE DEFAULTS PRESERVING CHIRALA BASELINE) ---
 const STORE_OPS_FILE = path.join(process.cwd(), '.server_store_operations.json');
 const DEFAULT_STORE_OPERATIONS = {
@@ -1340,6 +1364,7 @@ Current User Query: ${message}`;
       const { sendOrderConfirmationEmail } = await import("./lib/email-service.js");
       const result = await sendOrderConfirmationEmail({
         ...payload,
+        senderEmail: caller.isAdmin && typeof payload.senderEmail === "string" ? payload.senderEmail.trim() : undefined,
         appBaseUrl: resolveCanonicalAppUrl(req)
       });
       return res.status(200).json(result);
@@ -1749,7 +1774,7 @@ Current User Query: ${message}`;
     res.json({ success: true, restaurant: serverRestaurants[index] });
   });
 
-  app.delete("/api/admin/restaurants/:id", requireAdminAuth, (req, res) => {
+  app.delete("/api/admin/restaurants/:id", requireSuperAdminAuth, (req, res) => {
     const { id } = req.params;
     serverRestaurants = serverRestaurants.filter((r: any) => String(r.id) !== String(id));
     broadcastCatalogSSE('restaurant_deleted', { id });
@@ -1793,7 +1818,7 @@ Current User Query: ${message}`;
     res.json({ success: true, hotel: serverHotels[index] });
   });
 
-  app.delete("/api/admin/hotels/:id", requireAdminAuth, (req, res) => {
+  app.delete("/api/admin/hotels/:id", requireSuperAdminAuth, (req, res) => {
     const { id } = req.params;
     serverHotels = serverHotels.filter((h) => String(h.id) !== String(id));
     broadcastCatalogSSE('hotel_deleted', { id });
@@ -3742,12 +3767,12 @@ Current User Query: ${message}`;
     });
   };
 
-  app.delete("/api/admin/dishes/:id", requireAdminAuth, async (req, res) => {
+  app.delete("/api/admin/dishes/:id", requireSuperAdminAuth, async (req, res) => {
     const { id } = req.params;
     await handleDishDelete(id, res);
   });
 
-  app.delete("/api/dishes/:id", requireAdminAuth, async (req, res) => {
+  app.delete("/api/dishes/:id", requireSuperAdminAuth, async (req, res) => {
     const { id } = req.params;
     await handleDishDelete(id, res);
   });
