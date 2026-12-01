@@ -2639,6 +2639,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     loadOrdersFromSupabase();
 
+    const applyOrderMutation = (eventType: 'INSERT' | 'UPDATE' | 'DELETE', mutOrder: Order) => {
+      if (!isMounted || !mutOrder) return;
+      if (!isVisibleToCurrentUser(mutOrder)) return;
+      setOrders(prev => {
+        let next: Order[];
+        if (eventType === 'INSERT') {
+          if (prev.some(o => String(o.id) === String(mutOrder.id))) {
+            next = prev.map(o => String(o.id) === String(mutOrder.id) ? { ...o, ...mutOrder } : o);
+          } else {
+            next = [mutOrder, ...prev];
+          }
+        } else if (eventType === 'UPDATE') {
+          next = prev.map(o => String(o.id) === String(mutOrder.id) ? { ...o, ...mutOrder } : o);
+        } else {
+          next = prev.filter(o => String(o.id) !== String(mutOrder.id));
+        }
+        if (activeUserId) setUserScopedItem(activeUserId, 'orders', next);
+        return next;
+      });
+    };
+
     // Listen for Realtime Postgres Changes on orders table
     const ordersChannel = supabase
       .channel(`nuvvo_orders_db_feed_${activeUserId || 'anon'}`)
@@ -2648,58 +2669,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         (payload) => {
           if (!isMounted) return;
           if (payload.eventType === 'INSERT' && payload.new) {
-            const newOrd = mapSupabaseRowToOrder(payload.new);
-            if (!isVisibleToCurrentUser(newOrd)) return;
-            setOrders(prev => {
-              const next = prev.some(o => String(o.id) === String(newOrd.id))
-                ? prev.map(o => String(o.id) === String(newOrd.id) ? { ...o, ...newOrd } : o)
-                : [newOrd, ...prev];
-              if (activeUserId) setUserScopedItem(activeUserId, 'orders', next);
-              return next;
-            });
+            applyOrderMutation('INSERT', mapSupabaseRowToOrder(payload.new));
           } else if (payload.eventType === 'UPDATE' && payload.new) {
-            const updatedOrd = mapSupabaseRowToOrder(payload.new);
-            if (!isVisibleToCurrentUser(updatedOrd)) return;
-            setOrders(prev => {
-              const next = prev.map(o => String(o.id) === String(updatedOrd.id) ? { ...o, ...updatedOrd } : o);
-              if (activeUserId) setUserScopedItem(activeUserId, 'orders', next);
-              return next;
-            });
+            applyOrderMutation('UPDATE', mapSupabaseRowToOrder(payload.new));
           }
         }
       )
+      .subscribe();
+
+    // Listen on matching LIVE_ORDERS_CHANNEL for immediate broadcast order mutations
+    const liveOrdersBroadcastChannel = supabase
+      .channel(LIVE_ORDERS_CHANNEL)
       .on(
         'broadcast',
         { event: 'order_mutation' },
         ({ payload }) => {
           if (!isMounted || !payload?.order) return;
-          const { eventType, order: mutOrder } = payload;
-          if (!isVisibleToCurrentUser(mutOrder)) return;
-          setOrders(prev => {
-            let next: Order[];
-            if (eventType === 'INSERT') {
-              if (prev.some(o => String(o.id) === String(mutOrder.id))) {
-                next = prev.map(o => String(o.id) === String(mutOrder.id) ? { ...o, ...mutOrder } : o);
-              } else {
-                next = [mutOrder, ...prev];
-              }
-            } else if (eventType === 'UPDATE') {
-              next = prev.map(o => String(o.id) === String(mutOrder.id) ? { ...o, ...mutOrder } : o);
-            } else {
-              next = prev.filter(o => String(o.id) !== String(mutOrder.id));
-            }
-            if (activeUserId) setUserScopedItem(activeUserId, 'orders', next);
-            return next;
-          });
+          applyOrderMutation(payload.eventType, payload.order);
         }
       )
       .subscribe();
 
+    const handleWindowFocusRefresh = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        loadOrdersFromSupabase();
+      }
+    };
+    window.addEventListener('focus', handleWindowFocusRefresh);
+    document.addEventListener('visibilitychange', handleWindowFocusRefresh);
+
     return () => {
       isMounted = false;
+      window.removeEventListener('focus', handleWindowFocusRefresh);
+      document.removeEventListener('visibilitychange', handleWindowFocusRefresh);
       supabase.removeChannel(ordersChannel);
+      supabase.removeChannel(liveOrdersBroadcastChannel);
     };
-  }, [user?.id, user?.phone, isAdmin, isSuperAdmin]);
+  }, [user?.id, user?.phone, isAdmin, isSuperAdmin, currentPage]);
 
   // Add Food Item: Persist to Supabase public.food_items with strict Admin/SuperAdmin guard
   const addFoodItem = async (item: Omit<FoodItem, 'id'>): Promise<{ success: boolean; data?: FoodItem; error?: string }> => {
@@ -5566,7 +5572,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const resolvedOrderId = paymentDetailsObj?.orderId || orderId;
     const firstRestId = cart[0]?.foodItem?.restaurantId;
-    const resolvedRestaurantName = restaurantsList.find(r => r.id === firstRestId)?.name || 'Nuvvo Kitchen Partner';
+    const resolvedRestaurantName =
+      restaurantsList.find(r => r.id === firstRestId)?.name ||
+      (cart[0]?.foodItem as any)?.restaurantName ||
+      'Nuvvo Kitchen Partner';
     const resolvedCustomerEmail = checkoutWhatsapp?.customerEmail || user.email || (user as any).customerEmail || '';
     const resolvedCustomerWhatsapp = (checkoutWhatsapp?.customerWhatsappNumber || user.whatsappNumber || '').trim();
     const resolvedWhatsappOptIn = checkoutWhatsapp?.whatsappOptIn !== undefined
@@ -5677,10 +5686,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setPointsToRedeem(0);
 
-    setOrders(prev => [newOrder, ...prev]);
+    setOrders(prev => {
+      const next = [newOrder, ...prev.filter(o => String(o.id) !== String(newOrder.id))];
+      setUserScopedItem(user.id, 'orders', next);
+      return next;
+    });
     saveOrderToSupabase(newOrder).then(res => {
       if (res.success) {
         console.log('[Supabase] Checkout order successfully stored in database:', newOrder.id);
+        if (res.order) {
+          const syncedOrder = { ...newOrder, ...res.order };
+          setOrders(prev => {
+            const next = prev.map(o => String(o.id) === String(newOrder.id) ? syncedOrder : o);
+            setUserScopedItem(user.id, 'orders', next);
+            return next;
+          });
+          setActiveTrackingOrder(curr => (curr && String(curr.id) === String(newOrder.id) ? syncedOrder : curr));
+        }
       } else {
         console.warn('[Supabase] Checkout order storage notice:', res.error);
       }

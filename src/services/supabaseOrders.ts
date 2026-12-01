@@ -306,7 +306,7 @@ export async function fetchAllOrdersFromSupabase(force: boolean = false): Promis
  * Saves placed order to authenticated backend (/api/orders which enforces ownership,
  * Supabase persistence, and automatic WhatsApp Cloud API dispatch) with RLS-scoped sync fallback.
  */
-export async function saveOrderToSupabase(order: Order): Promise<{ success: boolean; error?: string; whatsappNotification?: any }> {
+export async function saveOrderToSupabase(order: Order): Promise<{ success: boolean; error?: string; whatsappNotification?: any; order?: Order }> {
   try {
     const token = await getActiveAuthToken();
     const basePayload = buildSupabaseOrderPayload(order);
@@ -376,15 +376,20 @@ export async function saveOrderToSupabase(order: Order): Promise<{ success: bool
       };
     }
 
+    const syncedOrder = backendResJson?.order
+      ? mapSupabaseRowToOrder({ ...backendResJson.order, items: order.items })
+      : order;
+
     // 3. Broadcast mutation event over real-time channel
-    broadcastOrderMutation('INSERT', order).catch(() => {});
+    broadcastOrderMutation('INSERT', syncedOrder).catch(() => {});
 
     // Invalidate TanStack Query orders cache
     invalidateOrders();
 
     return {
       success: Boolean(backendResJson?.success ?? true),
-      whatsappNotification: backendResJson?.whatsappNotification
+      whatsappNotification: backendResJson?.whatsappNotification,
+      order: syncedOrder
     };
   } catch (err: any) {
     console.warn('[Supabase Orders] saveOrderToSupabase exception notice:', err?.message || err);

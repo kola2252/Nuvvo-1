@@ -17,6 +17,7 @@ import {
 import { OrderStatus } from '../types';
 import { APIProvider, Map, AdvancedMarker, Pin, InfoWindow, MapControl, ControlPosition, useMap, useMapsLibrary } from '@vis.gl/react-google-maps';
 import WhatsAppOrderConfirmation from './WhatsAppOrderConfirmation';
+import NuvvoBookingSenderButton from './NuvvoBookingSenderButton';
 import { getClientAppOrigin } from '../utils/appUrl';
 
 // Stable GPS Seed coordinates for Chirala area (Center: 15.8246, 80.3533)
@@ -1370,6 +1371,53 @@ export default function TrackingScreen() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* ORDER CONFIRMATION SUMMARY & NUVVO BOOKING SENDER (WHATSAPP CLICK-TO-CHAT) */}
+        {activeTrackingOrder && (
+          <div
+            id="tracking-order-confirmation-card"
+            data-testid="order-confirmation-card"
+            className="bg-white dark:bg-zinc-900 border border-emerald-200/80 dark:border-emerald-900/50 rounded-3xl p-4 sm:p-5 shadow-sm space-y-3.5"
+          >
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                      Order Placed &amp; Confirmed
+                    </span>
+                    <span className="text-[10.5px] font-mono font-bold text-zinc-500 dark:text-zinc-400">
+                      #{activeTrackingOrder.id}
+                    </span>
+                  </div>
+                  <h3 className="text-xs sm:text-sm font-black text-zinc-900 dark:text-zinc-50 mt-1 truncate">
+                    {activeTrackingOrder.restaurantName || restaurantName} • ₹{activeTrackingOrder.finalAmount ?? activeTrackingOrder.subtotal ?? 0}
+                  </h3>
+                  <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    {activeTrackingOrder.items.length} {activeTrackingOrder.items.length === 1 ? 'item' : 'items'} • {activeTrackingOrder.paymentMethod || 'UPI'} • Saved to your Order History
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setCurrentPage('orders')}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 font-bold text-[11px] transition cursor-pointer shrink-0"
+              >
+                Order History →
+              </button>
+            </div>
+
+            <NuvvoBookingSenderButton
+              order={activeTrackingOrder}
+              restaurants={restaurants}
+              customerFallback={user ? { name: user.name, phone: user.phone } : undefined}
+            />
+          </div>
+        )}
 
         {/* FREE WHATSAPP ORDER CONFIRMATION CARD (CLICK-TO-CHAT) */}
         {activeTrackingOrder && (

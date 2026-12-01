@@ -11,12 +11,35 @@ import {
   Sparkles, Filter, ChevronRight
 } from 'lucide-react';
 import { supabase } from '../utils/supabase/client';
-import { fetchAllOrdersFromSupabase } from '../services/supabaseOrders';
+import { fetchAllOrdersFromSupabase, LIVE_ORDERS_CHANNEL } from '../services/supabaseOrders';
 import { getAppSettingFromSupabase, saveAppSettingToSupabase } from '../services/supabaseSettings';
 import { Order } from '../types';
 import { useApp } from '../context/AppContext';
 
 const DASHBOARD_ZERO_BASELINE_KEY = 'nuvvo_dashboard_zero_baseline_at';
+
+function toSafeNonNegativeNumber(val: unknown): number {
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function toSafeOrderDate(val: unknown): Date | null {
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? null : val;
+  }
+  if (typeof val === 'number' || (typeof val === 'string' && val.trim().length > 0)) {
+    const parsed = new Date(val);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  return null;
+}
+
+function toIsoDateKey(d: Date): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
 
 export interface DailySummary {
   dateKey: string; // YYYY-MM-DD
@@ -73,9 +96,10 @@ function AdminDashboardSummaryWidget() {
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(580);
 
   // Fetch orders directly from Supabase public.orders table
-  const fetchLiveSupabaseMetrics = async (isManualRefresh: boolean = false) => {
+  const fetchLiveSupabaseMetrics = async (isManualRefresh: boolean = false, forceNetwork: boolean = false) => {
     if (isManualRefresh) {
       setLoading(true);
       setActiveTooltip(null);
@@ -94,7 +118,7 @@ function AdminDashboardSummaryWidget() {
     }
 
     try {
-      const result = await fetchAllOrdersFromSupabase(isManualRefresh);
+      const result = await fetchAllOrdersFromSupabase(isManualRefresh || forceNetwork);
       if (result.data && Array.isArray(result.data)) {
         setSupabaseOrders(result.data);
         setHasSyncedSupabase(true);
@@ -141,7 +165,19 @@ function AdminDashboardSummaryWidget() {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'orders' },
         () => {
-          fetchLiveSupabaseMetrics(false);
+          fetchLiveSupabaseMetrics(false, true);
+        }
+      )
+      .subscribe();
+
+    // Listen to cross-tab broadcast mutations on LIVE_ORDERS_CHANNEL
+    const liveOrdersChannel = supabase
+      .channel(LIVE_ORDERS_CHANNEL)
+      .on(
+        'broadcast',
+        { event: 'order_mutation' },
+        () => {
+          fetchLiveSupabaseMetrics(false, true);
         }
       )
       .subscribe();
@@ -149,6 +185,7 @@ function AdminDashboardSummaryWidget() {
     return () => {
       mounted = false;
       supabase.removeChannel(ordersChannel);
+      supabase.removeChannel(liveOrdersChannel);
     };
   }, []);
 
@@ -165,26 +202,40 @@ function AdminDashboardSummaryWidget() {
     }
   }, [localContextOrders.length, zeroBaselineAt]);
 
-  // Use authoritative Supabase orders once synced, filtered after zeroBaselineAt when set
+  // Use authoritative Supabase orders once synced (merged with any newly placed local orders), filtered after zeroBaselineAt when set
   const activeOrders = useMemo(() => {
-    const baseList = hasSyncedSupabase
+    const map = new Map<string, Order>();
+    const primaryList = hasSyncedSupabase
       ? supabaseOrders
       : (supabaseOrders && supabaseOrders.length > 0 ? supabaseOrders : (localContextOrders || []));
 
+    for (const ord of primaryList) {
+      map.set(String(ord.id), ord);
+    }
+    if (Array.isArray(localContextOrders)) {
+      for (const localOrd of localContextOrders) {
+        if (!map.has(String(localOrd.id))) {
+          map.set(String(localOrd.id), localOrd);
+        }
+      }
+    }
+
+    const baseList = Array.from(map.values());
     if (!zeroBaselineAt) return baseList;
     const cutoffMs = new Date(zeroBaselineAt).getTime();
     if (Number.isNaN(cutoffMs)) return baseList;
 
     return baseList.filter((ord) => {
-      const ordTime = new Date(ord.date || (ord as any).created_at || 0).getTime();
-      return !Number.isNaN(ordTime) && ordTime > cutoffMs;
+      const parsedDate = toSafeOrderDate(ord.date || (ord as any).created_at);
+      if (!parsedDate) return false;
+      return parsedDate.getTime() > cutoffMs;
     });
   }, [hasSyncedSupabase, supabaseOrders, localContextOrders, zeroBaselineAt]);
 
   // Total summary calculations
   const totalRevenue = useMemo(() => {
     return activeOrders.reduce((sum, ord) => {
-      const amt = Number(ord.finalAmount || ord.subtotal || 0);
+      const amt = toSafeNonNegativeNumber(ord.finalAmount || ord.subtotal || 0);
       return sum + amt;
     }, 0);
   }, [activeOrders]);
@@ -203,16 +254,17 @@ function AdminDashboardSummaryWidget() {
     for (let i = daysCount - 1; i >= 0; i--) {
       const d = new Date(today);
       d.setDate(d.getDate() - i);
-      const key = d.toISOString().split('T')[0]; // YYYY-MM-DD
+      const key = toIsoDateKey(d); // YYYY-MM-DD
       daysMap.set(key, { revenue: 0, orderCount: 0 });
     }
 
     // Accumulate orders
     for (const ord of activeOrders) {
-      const orderDateStr = (ord.date || new Date().toISOString()).split('T')[0];
+      const parsedDate = toSafeOrderDate(ord.date || (ord as any).created_at) || new Date();
+      const orderDateStr = toIsoDateKey(parsedDate);
       if (daysMap.has(orderDateStr)) {
         const curr = daysMap.get(orderDateStr)!;
-        curr.revenue += Number(ord.finalAmount || ord.subtotal || 0);
+        curr.revenue += toSafeNonNegativeNumber(ord.finalAmount || ord.subtotal || 0);
         curr.orderCount += 1;
       }
     }
@@ -242,16 +294,16 @@ function AdminDashboardSummaryWidget() {
       hoursMap.set(h, { revenue: 0, orderCount: 0 });
     }
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = toIsoDateKey(new Date());
 
     for (const ord of activeOrders) {
-      const ordDate = new Date(ord.date || Date.now());
-      const ordDateStr = ordDate.toISOString().split('T')[0];
+      const ordDate = toSafeOrderDate(ord.date || (ord as any).created_at) || new Date();
+      const ordDateStr = toIsoDateKey(ordDate);
       // Filter for today
       if (ordDateStr === todayStr) {
         const hour = ordDate.getHours();
         const curr = hoursMap.get(hour) || { revenue: 0, orderCount: 0 };
-        curr.revenue += Number(ord.finalAmount || ord.subtotal || 0);
+        curr.revenue += toSafeNonNegativeNumber(ord.finalAmount || ord.subtotal || 0);
         curr.orderCount += 1;
         hoursMap.set(hour, curr);
       }
@@ -294,19 +346,58 @@ function AdminDashboardSummaryWidget() {
     }));
   }, [timeGrouping, dailyData, hourlyData]);
 
+  // Observe chart container width dynamically for Android WebView & responsive orientation changes
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      const nextWidth = el.clientWidth || 0;
+      if (nextWidth > 0) {
+        setContainerWidth(prev => (Math.abs(prev - nextWidth) > 2 ? nextWidth : prev));
+      }
+    };
+
+    measure();
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => measure());
+      observer.observe(el);
+    }
+    window.addEventListener('resize', measure);
+
+    return () => {
+      if (observer) observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
+
   // Render D3 Bar Chart
   useEffect(() => {
-    if (!svgRef.current || !containerRef.current) return;
+    const svgNode = svgRef.current;
+    const containerNode = containerRef.current;
+    if (!svgNode || !containerNode) return;
 
-    const svg = d3.select<SVGSVGElement, unknown>(svgRef.current);
+    const svg = d3.select<SVGSVGElement, unknown>(svgNode);
+    try {
+      const existingNodes = svg.selectAll('*') as any;
+      if (typeof existingNodes?.interrupt === 'function') {
+        existingNodes.interrupt();
+      }
+    } catch {}
     svg.selectAll('*').remove(); // Clear previous render
 
-    const containerWidth = containerRef.current.clientWidth || 580;
-    const width = Math.max(320, containerWidth);
+    const measuredWidth = containerNode.clientWidth || containerWidth || 580;
+    const width = Math.max(300, measuredWidth);
     const height = 260;
     const margin = { top: 25, right: 20, bottom: 45, left: 55 };
 
-    svg.attr('width', width).attr('height', height);
+    svg
+      .attr('width', width)
+      .attr('height', height)
+      .attr('viewBox', `0 0 ${width} ${height}`)
+      .attr('preserveAspectRatio', 'xMidYMid meet');
 
     // Defs for Gradients and Glows
     const defs = svg.append('defs');
@@ -342,8 +433,8 @@ function AdminDashboardSummaryWidget() {
     orderGradient.append('stop').attr('offset', '100%').attr('stop-color', '#1d4ed8'); // blue-700
 
     const g = svg.append('g').attr('transform', `translate(${margin.left},${margin.top})`);
-    const innerWidth = width - margin.left - margin.right;
-    const innerHeight = height - margin.top - margin.bottom;
+    const innerWidth = Math.max(120, width - margin.left - margin.right);
+    const innerHeight = Math.max(80, height - margin.top - margin.bottom);
 
     // Scales
     const xScale = d3.scaleBand()
@@ -354,14 +445,14 @@ function AdminDashboardSummaryWidget() {
     // Y Scale depending on metric view
     let maxVal: number = 10;
     if (metricView === 'revenue') {
-      const computedMax = d3.max(chartDataset, (d: ChartItem) => d.revenue);
-      maxVal = computedMax !== undefined && computedMax > 0 ? computedMax : 100;
+      const computedMax = d3.max(chartDataset, (d: ChartItem) => toSafeNonNegativeNumber(d.revenue));
+      maxVal = computedMax !== undefined && Number.isFinite(computedMax) && computedMax > 0 ? computedMax : 100;
     } else if (metricView === 'orders') {
-      const computedMax = d3.max(chartDataset, (d: ChartItem) => d.orderCount);
-      maxVal = computedMax !== undefined && computedMax > 0 ? computedMax : 10;
+      const computedMax = d3.max(chartDataset, (d: ChartItem) => toSafeNonNegativeNumber(d.orderCount));
+      maxVal = computedMax !== undefined && Number.isFinite(computedMax) && computedMax > 0 ? computedMax : 10;
     } else {
-      const computedMax = d3.max(chartDataset, (d: ChartItem) => d.revenue);
-      maxVal = computedMax !== undefined && computedMax > 0 ? computedMax : 100;
+      const computedMax = d3.max(chartDataset, (d: ChartItem) => toSafeNonNegativeNumber(d.revenue));
+      maxVal = computedMax !== undefined && Number.isFinite(computedMax) && computedMax > 0 ? computedMax : 100;
     }
 
     const yScale = d3.scaleLinear()
@@ -370,8 +461,11 @@ function AdminDashboardSummaryWidget() {
       .nice();
 
     // Secondary Y Scale for order count in combined view
-    const computedOrderMax = d3.max(chartDataset, (d: ChartItem) => d.orderCount);
-    const maxOrdersVal: number = computedOrderMax !== undefined && computedOrderMax > 0 ? computedOrderMax : 10;
+    const computedOrderMax = d3.max(chartDataset, (d: ChartItem) => toSafeNonNegativeNumber(d.orderCount));
+    const maxOrdersVal: number =
+      computedOrderMax !== undefined && Number.isFinite(computedOrderMax) && computedOrderMax > 0
+        ? computedOrderMax
+        : 10;
     const yOrderScale = d3.scaleLinear()
       .domain([0, maxOrdersVal * 1.25])
       .range([innerHeight, 0])
@@ -407,7 +501,7 @@ function AdminDashboardSummaryWidget() {
       .attr('font-size', chartDataset.length > 10 ? '9px' : '10.5px')
       .attr('font-weight', '600')
       .attr('opacity', 0.75)
-      .attr('transform', chartDataset.length > 10 ? 'rotate(-25)' : 'none')
+      .attr('transform', chartDataset.length > 10 ? 'rotate(-25)' : null)
       .style('text-anchor', chartDataset.length > 10 ? 'end' : 'middle');
 
     xAxisGroup.selectAll('line').attr('stroke-opacity', 0.2);
@@ -432,15 +526,69 @@ function AdminDashboardSummaryWidget() {
       .attr('font-weight', '600')
       .attr('opacity', 0.7);
 
+    // Helper for pointer/touch coordinates inside Android WebView and desktop browsers
+    const updateTooltipFromEvent = (event: any, d?: ChartItem) => {
+      if (!containerRef.current) return;
+      try {
+        const [x, y] = d3.pointer(event, containerRef.current);
+        const safeX = Number.isFinite(x) ? x : 20;
+        const safeY = Number.isFinite(y) ? y : 60;
+        if (d) {
+          setActiveTooltip({
+            x: safeX,
+            y: safeY,
+            title: d.label,
+            revenue: d.revenue,
+            orderCount: d.orderCount,
+            avgOrderValue: d.avgOrderValue
+          });
+        } else {
+          setActiveTooltip(prev => (prev ? { ...prev, x: safeX, y: safeY } : null));
+        }
+      } catch {}
+    };
+
+    // Safely animate D3 selections without crashing if d3-transition Selection prototype patching is unavailable in WebView/chunking
+    const applyWithSafeTransition = <TElement extends Element>(
+      selection: d3.Selection<TElement, ChartItem, SVGGElement, unknown>,
+      durationMs: number,
+      delayMs: number,
+      applyTargetAttrs: (target: any) => void
+    ) => {
+      const hasTransitionFn =
+        typeof d3.transition === 'function' &&
+        typeof (selection as any)?.transition === 'function';
+
+      if (hasTransitionFn) {
+        try {
+          let t = (selection as any).transition();
+          if (delayMs > 0 && typeof t.delay === 'function') {
+            t = t.delay(delayMs);
+          }
+          if (typeof t.duration === 'function') {
+            t = t.duration(durationMs);
+          }
+          if (typeof t.ease === 'function' && typeof d3.easeCubicOut === 'function') {
+            t = t.ease(d3.easeCubicOut);
+          }
+          applyTargetAttrs(t);
+          return;
+        } catch {
+          // Fall through to synchronous attribute application
+        }
+      }
+      applyTargetAttrs(selection);
+    };
+
     // Render Bars
-    const barWidth = xScale.bandwidth();
+    const barWidth = Math.max(4, xScale.bandwidth());
 
     if (metricView === 'combined') {
       // Dual Bars: Revenue Bar (Left) + Orders Bar (Right)
       const subBarWidth = Math.max(4, barWidth / 2 - 2);
 
       // Revenue Sub-bar
-      g.selectAll<SVGRectElement, ChartItem>('.bar-revenue')
+      const revenueBars = g.selectAll<SVGRectElement, ChartItem>('.bar-revenue')
         .data(chartDataset)
         .enter()
         .append('rect')
@@ -453,32 +601,33 @@ function AdminDashboardSummaryWidget() {
         .attr('fill', 'url(#revenue-bar-gradient)')
         .on('mouseenter', (event: MouseEvent, d: ChartItem) => {
           d3.select(event.currentTarget as SVGRectElement).attr('fill', 'url(#revenue-bar-hover)');
-          const [x, y] = d3.pointer(event, containerRef.current);
-          setActiveTooltip({
-            x,
-            y,
-            title: d.label,
-            revenue: d.revenue,
-            orderCount: d.orderCount,
-            avgOrderValue: d.avgOrderValue
-          });
+          updateTooltipFromEvent(event, d);
         })
         .on('mousemove', (event: MouseEvent) => {
-          const [x, y] = d3.pointer(event, containerRef.current);
-          setActiveTooltip(prev => prev ? { ...prev, x, y } : null);
+          updateTooltipFromEvent(event);
         })
         .on('mouseleave', (event: MouseEvent) => {
           d3.select(event.currentTarget as SVGRectElement).attr('fill', 'url(#revenue-bar-gradient)');
           setActiveTooltip(null);
         })
-        .transition()
-        .duration(650)
-        .ease(d3.easeCubicOut)
-        .attr('y', (d: ChartItem) => yScale(d.revenue))
-        .attr('height', (d: ChartItem) => Math.max(0, innerHeight - yScale(d.revenue)));
+        .on('click', (event: MouseEvent, d: ChartItem) => {
+          updateTooltipFromEvent(event, d);
+        });
+
+      applyWithSafeTransition(revenueBars, 650, 0, target => {
+        target
+          .attr('y', (d: ChartItem) => {
+            const val = yScale(toSafeNonNegativeNumber(d.revenue));
+            return Number.isFinite(val) ? val : innerHeight;
+          })
+          .attr('height', (d: ChartItem) => {
+            const val = yScale(toSafeNonNegativeNumber(d.revenue));
+            return Number.isFinite(val) ? Math.max(0, innerHeight - val) : 0;
+          });
+      });
 
       // Order Count Sub-bar
-      g.selectAll<SVGRectElement, ChartItem>('.bar-orders')
+      const orderBars = g.selectAll<SVGRectElement, ChartItem>('.bar-orders')
         .data(chartDataset)
         .enter()
         .append('rect')
@@ -490,28 +639,29 @@ function AdminDashboardSummaryWidget() {
         .attr('rx', 4)
         .attr('fill', 'url(#orders-bar-gradient)')
         .on('mouseenter', (event: MouseEvent, d: ChartItem) => {
-          const [x, y] = d3.pointer(event, containerRef.current);
-          setActiveTooltip({
-            x,
-            y,
-            title: d.label,
-            revenue: d.revenue,
-            orderCount: d.orderCount,
-            avgOrderValue: d.avgOrderValue
-          });
+          updateTooltipFromEvent(event, d);
         })
         .on('mousemove', (event: MouseEvent) => {
-          const [x, y] = d3.pointer(event, containerRef.current);
-          setActiveTooltip(prev => prev ? { ...prev, x, y } : null);
+          updateTooltipFromEvent(event);
         })
         .on('mouseleave', () => {
           setActiveTooltip(null);
         })
-        .transition()
-        .duration(650)
-        .ease(d3.easeCubicOut)
-        .attr('y', (d: ChartItem) => yOrderScale(d.orderCount))
-        .attr('height', (d: ChartItem) => Math.max(0, innerHeight - yOrderScale(d.orderCount)));
+        .on('click', (event: MouseEvent, d: ChartItem) => {
+          updateTooltipFromEvent(event, d);
+        });
+
+      applyWithSafeTransition(orderBars, 650, 0, target => {
+        target
+          .attr('y', (d: ChartItem) => {
+            const val = yOrderScale(toSafeNonNegativeNumber(d.orderCount));
+            return Number.isFinite(val) ? val : innerHeight;
+          })
+          .attr('height', (d: ChartItem) => {
+            const val = yOrderScale(toSafeNonNegativeNumber(d.orderCount));
+            return Number.isFinite(val) ? Math.max(0, innerHeight - val) : 0;
+          });
+      });
 
     } else {
       // Single Primary Bar (Revenue or Orders)
@@ -519,7 +669,7 @@ function AdminDashboardSummaryWidget() {
       const fillGradient = isRevenue ? 'url(#revenue-bar-gradient)' : 'url(#orders-bar-gradient)';
       const hoverFill = isRevenue ? 'url(#revenue-bar-hover)' : '#60a5fa';
 
-      g.selectAll<SVGRectElement, ChartItem>('.bar-primary')
+      const primaryBars = g.selectAll<SVGRectElement, ChartItem>('.bar-primary')
         .data(chartDataset)
         .enter()
         .append('rect')
@@ -532,67 +682,70 @@ function AdminDashboardSummaryWidget() {
         .attr('fill', fillGradient)
         .on('mouseenter', (event: MouseEvent, d: ChartItem) => {
           d3.select(event.currentTarget as SVGRectElement).attr('fill', hoverFill);
-          const [x, y] = d3.pointer(event, containerRef.current);
-          setActiveTooltip({
-            x,
-            y,
-            title: d.label,
-            revenue: d.revenue,
-            orderCount: d.orderCount,
-            avgOrderValue: d.avgOrderValue
-          });
+          updateTooltipFromEvent(event, d);
         })
         .on('mousemove', (event: MouseEvent) => {
-          const [x, y] = d3.pointer(event, containerRef.current);
-          setActiveTooltip(prev => prev ? { ...prev, x, y } : null);
+          updateTooltipFromEvent(event);
         })
         .on('mouseleave', (event: MouseEvent) => {
           d3.select(event.currentTarget as SVGRectElement).attr('fill', fillGradient);
           setActiveTooltip(null);
         })
-        .transition()
-        .duration(700)
-        .ease(d3.easeCubicOut)
-        .attr('y', (d: ChartItem) => yScale(isRevenue ? d.revenue : d.orderCount))
-        .attr('height', (d: ChartItem) => Math.max(0, innerHeight - yScale(isRevenue ? d.revenue : d.orderCount)));
+        .on('click', (event: MouseEvent, d: ChartItem) => {
+          updateTooltipFromEvent(event, d);
+        });
+
+      applyWithSafeTransition(primaryBars, 700, 0, target => {
+        target
+          .attr('y', (d: ChartItem) => {
+            const val = yScale(toSafeNonNegativeNumber(isRevenue ? d.revenue : d.orderCount));
+            return Number.isFinite(val) ? val : innerHeight;
+          })
+          .attr('height', (d: ChartItem) => {
+            const val = yScale(toSafeNonNegativeNumber(isRevenue ? d.revenue : d.orderCount));
+            return Number.isFinite(val) ? Math.max(0, innerHeight - val) : 0;
+          });
+      });
 
       // Value label on top of bar
-      g.selectAll<SVGTextElement, ChartItem>('.bar-label')
+      const barLabels = g.selectAll<SVGTextElement, ChartItem>('.bar-label')
         .data(chartDataset)
         .enter()
         .append('text')
         .attr('class', 'bar-label pointer-events-none')
         .attr('text-anchor', 'middle')
         .attr('x', (d: ChartItem) => (xScale(d.label) || 0) + barWidth / 2)
-        .attr('y', (d: ChartItem) => yScale(isRevenue ? d.revenue : d.orderCount) - 6)
+        .attr('y', (d: ChartItem) => {
+          const val = yScale(toSafeNonNegativeNumber(isRevenue ? d.revenue : d.orderCount));
+          return (Number.isFinite(val) ? val : innerHeight) - 6;
+        })
         .attr('fill', 'currentColor')
         .attr('opacity', 0)
         .attr('font-size', '9.5px')
         .attr('font-weight', '700')
         .text((d: ChartItem) => {
-          const val = isRevenue ? d.revenue : d.orderCount;
+          const val = toSafeNonNegativeNumber(isRevenue ? d.revenue : d.orderCount);
           if (val === 0) return '';
           if (isRevenue) {
             return val >= 1000 ? `₹${(val / 1000).toFixed(1)}k` : `₹${val}`;
           }
           return `${val}`;
-        })
-        .transition()
-        .delay(350)
-        .duration(400)
-        .attr('opacity', 0.85);
-    }
-  }, [chartDataset, metricView, timeGrouping]);
+        });
 
-  // Handle window resize dynamically
-  useEffect(() => {
-    const handleResize = () => {
-      // Force trigger re-render
-      setTimeGrouping(curr => curr);
+      applyWithSafeTransition(barLabels, 400, 350, target => {
+        target.attr('opacity', 0.85);
+      });
+    }
+
+    return () => {
+      try {
+        const activeNodes = d3.select(svgNode).selectAll('*') as any;
+        if (typeof activeNodes?.interrupt === 'function') {
+          activeNodes.interrupt();
+        }
+      } catch {}
     };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
+  }, [chartDataset, metricView, timeGrouping, containerWidth, loading, totalOrdersCount]);
 
   return (
     <div className="bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-5 transition-all text-zinc-900 dark:text-zinc-100">

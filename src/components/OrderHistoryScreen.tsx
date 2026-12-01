@@ -17,6 +17,7 @@ import { Order, OrderStatus } from '../types';
 import { fetchUserOrdersFromSupabase } from '../services/supabaseOrders';
 import { downloadOrderInvoice } from '../utils/orderInvoiceGenerator';
 import WhatsAppOrderConfirmation from './WhatsAppOrderConfirmation';
+import NuvvoBookingSenderButton from './NuvvoBookingSenderButton';
 import OrderStatusFilter, { OrderLifecycleFilter, matchesOrderStatusFilter } from './OrderStatusFilter';
 
 export type OrderSortOption = 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc';
@@ -25,6 +26,7 @@ function OrderHistoryScreen() {
   const { 
     user, 
     orders: localOrders, 
+    restaurants,
     setCurrentPage, 
     goBack, 
     reorderItems, 
@@ -1708,6 +1710,13 @@ function OrderHistoryScreen() {
                       </div>
                     </div>
                   </div>
+
+                  {/* Nuvvo Booking Sender (WhatsApp Click-to-Chat Reopen Option) */}
+                  <NuvvoBookingSenderButton
+                    order={selectedOrderForModal}
+                    restaurants={restaurants}
+                    customerFallback={user ? { name: user.name, phone: user.phone } : undefined}
+                  />
 
                 </div>
 
