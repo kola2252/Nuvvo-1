@@ -86,7 +86,7 @@ export async function getAppSettingFromSupabase<T = any>(key: string, defaultVal
           {
             headers: token ? { 'Authorization': `Bearer ${token}` } : {}
           },
-          { staleTime: STALE_TIMES.APP_SETTINGS, retry: 0 }
+          { staleTime: force ? 0 : STALE_TIMES.APP_SETTINGS, retry: 0 }
         );
 
         if (res && res.success && res.value !== undefined && res.value !== null) {

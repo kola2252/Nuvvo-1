@@ -3,10 +3,13 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { tanstackQueryClient } from './utils/tanstackQuery';
+import { initGlobalStabilityGuards } from './utils/stabilityMonitor';
 import ErrorBoundary from './components/ErrorBoundary';
 import App from './App.tsx';
 import { AppProvider } from './context/AppContext.tsx';
 import './index.css';
+
+initGlobalStabilityGuards();
 
 // Guard against sandboxed iframe modal exceptions
 if (typeof window !== 'undefined') {

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en" class="h-full w-full">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Nuvvo</title>
+    <meta name="description" content="Premium Swiggy-inspired full-stack food delivery ecosystem with live map tracking, secure roles, OTP login, and full admin panels." />
+    <meta property="og:title" content="Nuvvo" />
+    <meta property="og:description" content="Premium Swiggy-inspired full-stack food delivery ecosystem with live map tracking, secure roles, OTP login, and full admin panels." />
+    <style>
+      html, body, #root {
+        width: 100%;
+        min-height: 100%;
+        min-height: 100dvh;
+        margin: 0;
+        padding: 0;
+      }
+    </style>
+    <meta name="theme-color" content="#ea580c" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Nuvvo" />
+    <meta name="application-name" content="Nuvvo" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://images.unsplash.com" crossorigin />
+    <link rel="dns-prefetch" href="https://images.unsplash.com" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <script>
+      // Safe Storage Shim: Protects against sandboxed iframe SecurityError
+      (function() {
+        function createStorageShim() {
+          var store = {};
+          return {
+            getItem: function(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+            setItem: function(k, v) { store[k] = String(v); },
+            removeItem: function(k) { delete store[k]; },
+            clear: function() { store = {}; },
+            key: function(i) { return Object.keys(store)[i] || null; },
+            get length() { return Object.keys(store).length; }
+          };
+        }
+        try {
+          var k = '__nuvvo_t__';
+          window.localStorage.setItem(k, '1');
+          window.localStorage.removeItem(k);
+        } catch (e) {
+          try {
+            Object.defineProperty(window, 'localStorage', { value: createStorageShim(), configurable: true, writable: true });
+          } catch (err) {}
+        }
+        try {
+          var s = '__nuvvo_s__';
+          window.sessionStorage.setItem(s, '1');
+          window.sessionStorage.removeItem(s);
+        } catch (e) {
+          try {
+            Object.defineProperty(window, 'sessionStorage', { value: createStorageShim(), configurable: true, writable: true });
+          } catch (err) {}
+        }
+        try {
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistrations().then(function(regs) {
+              for (var i = 0; i < regs.length; i++) {
+                regs[i].unregister();
+              }
+            }).catch(function() {});
+          }
+          if ('caches' in window) {
+            caches.keys().then(function(names) {
+              for (var j = 0; j < names.length; j++) {
+                if (names[j].indexOf('workbox') !== -1 || names[j].indexOf('precache') !== -1) {
+                  caches.delete(names[j]);
+                }
+              }
+            }).catch(function() {});
+          }
+        } catch (swErr) {}
+        try {
+          if (window.localStorage.getItem('nuvvo_theme') === 'dark') {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+        } catch (themeErr) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

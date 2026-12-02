@@ -12,7 +12,7 @@ import {
   Briefcase, MapPin, Download, Send, Globe, Award, Ban, Phone, MessageSquare, FileText, X,
   Image as ImageIcon, Camera, RefreshCw, Trash2, AlertTriangle, Sparkles, Percent,
   QrCode, Copy, CheckCircle2, ShieldCheck, Shield, IndianRupee, ExternalLink, Smartphone, Star,
-  RotateCcw, KeyRound
+  RotateCcw, KeyRound, Volume2, VolumeX, BellRing, Navigation, Eye, XCircle, Truck
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { VegIndicator, FranchiseApplication, Banner } from '../types';
@@ -26,6 +26,14 @@ import { fetchWithCache } from '../utils/apiCache';
 import AdminEmailTool from './AdminEmailTool';
 import AdminWhatsAppSettings from './AdminWhatsAppSettings';
 import AdminSettings from './AdminSettings';
+import AdminMaintenancePanel from './AdminMaintenancePanel';
+import AdminReceiptManager from './AdminReceiptManager';
+import AdminOrderDetailsModal from './AdminOrderDetailsModal';
+import {
+  resolveOrderRestaurantLocation,
+  resolveOrderDistanceInfo,
+  buildGoogleMapsDirectionsUrl
+} from '../utils/orderLocationUtils';
 import OrderStatusFilter, { OrderLifecycleFilter, matchesOrderStatusFilter, getOrderLifecycleBadge } from './OrderStatusFilter';
 
 export default function AdminPanel() {
@@ -41,7 +49,12 @@ export default function AdminPanel() {
     requestAdminSaveConfirmation,
     storeOperationsConfig, updateStoreOperationsConfig,
     toggleCouponActive,
-    supportTickets, fetchSupportTickets, updateSupportTicket
+    supportTickets, fetchSupportTickets, updateSupportTicket,
+    changeOrderStatus, addAuditLog,
+    unreadAdminOrderCount, requestedAdminTab, setRequestedAdminTab,
+    focusedAdminOrderId, setFocusedAdminOrderId, markAdminOrderAlertRead,
+    adminOrderSoundEnabled, setAdminOrderSoundEnabled,
+    adminAudioBlocked, enableAdminOrderSound, testAdminOrderSound
   } = useApp();
 
   const canManageAdminSettings = Boolean(isAdmin && isAdminRole(user?.role));
@@ -49,6 +62,13 @@ export default function AdminPanel() {
     (isSuperAdmin && isSuperAdminRole(user?.role)) ||
     hasActiveSuperAdminJwtSession()
   );
+
+  const [selectedOrderForDetailsId, setSelectedOrderForDetailsId] = useState<string | null>(null);
+  const selectedOrderForDetails = useMemo(
+    () => orders.find(o => String(o.id) === String(selectedOrderForDetailsId)) || null,
+    [orders, selectedOrderForDetailsId]
+  );
+  const [soundTestFeedback, setSoundTestFeedback] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<'settings' | 'whatsapp' | 'analytics' | 'catalog' | 'payments' | 'coupons' | 'franchise'>(() => {
     try {
@@ -69,6 +89,22 @@ export default function AdminPanel() {
       }
     } catch {}
   }, [user?.id]);
+
+  useEffect(() => {
+    if (requestedAdminTab) {
+      setActiveTab(requestedAdminTab);
+      setRequestedAdminTab(null);
+    }
+  }, [requestedAdminTab, setRequestedAdminTab]);
+
+  useEffect(() => {
+    if (focusedAdminOrderId) {
+      setActiveTab('analytics');
+      setSelectedOrderForDetailsId(focusedAdminOrderId);
+      markAdminOrderAlertRead(focusedAdminOrderId);
+      setFocusedAdminOrderId(null);
+    }
+  }, [focusedAdminOrderId, markAdminOrderAlertRead, setFocusedAdminOrderId]);
 
   const [paymentFormError, setPaymentFormError] = useState<string | null>(null);
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderLifecycleFilter>('all');
@@ -678,6 +714,17 @@ export default function AdminPanel() {
               <span className="underline font-extrabold">Intervene</span>
             </button>
           )}
+          {unreadAdminOrderCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('analytics')}
+              data-testid="admin-header-unread-orders-badge"
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+            >
+              <BellRing className="w-3.5 h-3.5 shrink-0" />
+              <span>{unreadAdminOrderCount} New {unreadAdminOrderCount === 1 ? 'Order' : 'Orders'}</span>
+            </button>
+          )}
           <span className="text-xs bg-orange-500/10 text-orange-600 px-3 py-1 rounded-full font-bold whitespace-nowrap">Terminal Live</span>
         </div>
       </div>
@@ -761,6 +808,14 @@ export default function AdminPanel() {
               }`}
             >
               <span className="truncate">{tab.label}</span>
+              {tab.id === 'analytics' && unreadAdminOrderCount > 0 && (
+                <span
+                  aria-label={`${unreadAdminOrderCount} unread new food orders`}
+                  className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-black leading-none tabular-nums shrink-0"
+                >
+                  {unreadAdminOrderCount}
+                </span>
+              )}
               {tab.id === 'whatsapp' && recentFailedWhatsappCount > 0 && (
                 <span
                   aria-label={`${recentFailedWhatsappCount} failed WhatsApp notifications`}
@@ -828,6 +883,93 @@ export default function AdminPanel() {
 
             {/* Admin Settings: Super Admin Dish & Restaurant Deletion Governance */}
             <AdminSettings />
+
+            {/* Real-Time Order Alert Sound Settings (Admin Only) */}
+            <section
+              id="admin-notification-sound-settings"
+              data-testid="admin-sound-settings-card"
+              className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-3 text-left"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                    adminOrderSoundEnabled
+                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500'
+                  }`}>
+                    {adminOrderSoundEnabled ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-50">
+                      Real-Time Order Alert Sound
+                    </h4>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Play a notification chime for Admin/Super Admin when new food orders arrive.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="admin-sound-toggle-btn"
+                    onClick={() => {
+                      const next = !adminOrderSoundEnabled;
+                      setAdminOrderSoundEnabled(next);
+                      setSoundTestFeedback(`Order alert sound turned ${next ? 'ON' : 'OFF'}.`);
+                    }}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black transition cursor-pointer ${
+                      adminOrderSoundEnabled
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                        : 'bg-zinc-200 hover:bg-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100'
+                    }`}
+                  >
+                    Notification Sound: {adminOrderSoundEnabled ? 'ON' : 'OFF'}
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="admin-test-sound-btn"
+                    onClick={async () => {
+                      const res = await testAdminOrderSound();
+                      setSoundTestFeedback(
+                        res.played
+                          ? 'Test alert chime played successfully.'
+                          : res.reason || 'Audio blocked by browser — tap Enable Sound.'
+                      );
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-bold transition cursor-pointer"
+                  >
+                    Test Sound
+                  </button>
+
+                  {adminAudioBlocked && (
+                    <button
+                      type="button"
+                      data-testid="admin-settings-enable-sound-btn"
+                      onClick={async () => {
+                        const ok = await enableAdminOrderSound();
+                        setSoundTestFeedback(
+                          ok ? 'Sound unlocked for Admin order alerts.' : 'Audio permission still restricted by browser.'
+                        );
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition cursor-pointer"
+                    >
+                      Enable Sound
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {soundTestFeedback && (
+                <p data-testid="admin-sound-feedback" className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">
+                  {soundTestFeedback}
+                </p>
+              )}
+            </section>
+
+            {/* Minimal Admin-Only App Maintenance Tools */}
+            <AdminMaintenancePanel />
 
             {/* Change Master Code Management */}
             <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4">
@@ -1060,6 +1202,20 @@ export default function AdminPanel() {
                   <Building className="w-5 h-5 text-emerald-600 mb-1" />
                   <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100">Franchise & Kitchens</div>
                   <div className="text-[10px] text-zinc-500">Review partner applications</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('analytics');
+                    setTimeout(() => {
+                      document.getElementById('admin-receipt-management-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 80);
+                  }}
+                  className="p-3.5 rounded-2xl bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-900/40 text-left cursor-pointer transition active:scale-95"
+                >
+                  <FileText className="w-5 h-5 text-orange-600 mb-1" />
+                  <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100">Receipt Management</div>
+                  <div className="text-[10px] text-zinc-500">Archive or restore order receipts</div>
                 </button>
               </div>
             </div>
@@ -2163,19 +2319,25 @@ export default function AdminPanel() {
                 }
 
                 return (
-                  <div className="overflow-y-auto max-h-80 divide-y space-y-3">
+                  <div className="overflow-y-auto max-h-[520px] divide-y space-y-3">
                     {filteredOrders.map(or => {
                       const amount = or.finalAmount || or.totalAmount || 0;
                       const isAwaiting = or.paymentStatus === 'awaiting_confirmation';
                       const isInitiated = or.paymentStatus === 'initiated';
                       const isConfirmed = or.paymentStatus === 'confirmed' || or.paymentStatus === 'success';
                       const lifecycleBadge = getOrderLifecycleBadge(or.status);
+                      const restLoc = resolveOrderRestaurantLocation(or, restaurants);
+                      const distanceInfo = resolveOrderDistanceInfo(or, restaurants);
+                      const mapsUrl = buildGoogleMapsDirectionsUrl(or, restaurants);
+                      const canAcceptOrReject = or.status === 'placed' || or.status === 'accepted';
+                      const canDispatch = or.status === 'preparing' || or.status === 'ready';
+                      const canDeliver = or.status === 'picked' || or.status === 'on_the_way';
 
                       return (
                         <div key={or.id} className="pt-3 first:pt-0 flex flex-col gap-2 text-xs text-left">
-                          <div className="flex justify-between items-start">
-                            <div>
-                              <div className="flex items-center gap-2">
+                          <div className="flex justify-between items-start gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <h4 className="font-extrabold text-zinc-900 dark:text-zinc-50">
                                   Order #{or.id.replace('order_', '').slice(-6).toUpperCase()}
                                 </h4>
@@ -2197,8 +2359,8 @@ export default function AdminPanel() {
                                   {or.paymentStatus === 'failed' && '❌ Payment Failed'}
                                 </span>
                               </div>
-                              <p className="text-[10px] text-zinc-400 mt-0.5">
-                                {or.customerName} • {or.items.length} items • {or.paymentMethod || 'UPI'}
+                              <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                                {or.customerName} ({or.customerPhone || or.address?.mobileNumber || 'N/A'}) • {restLoc.name} • {or.items.length} items • {or.paymentMethod || 'UPI'}
                                 {or.scheduledTime && <span className="text-orange-500 font-bold block mt-0.5">⏰ Scheduled: {or.scheduledTime}</span>}
                               </p>
                             </div>
@@ -2208,6 +2370,86 @@ export default function AdminPanel() {
                                 {lifecycleBadge.label}
                               </span>
                             </div>
+                          </div>
+
+                          {/* Order Quick Actions & Complete Details */}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              data-testid={`admin-view-order-details-${or.id}`}
+                              onClick={() => {
+                                markAdminOrderAlertRead(or.id);
+                                setSelectedOrderForDetailsId(or.id);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-bold text-[10px] cursor-pointer transition"
+                            >
+                              <Eye className="w-3 h-3" /> Complete Details
+                            </button>
+
+                            {mapsUrl && (
+                              <a
+                                href={mapsUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600/10 hover:bg-blue-600 hover:text-white text-blue-700 dark:text-blue-300 font-bold text-[10px] transition"
+                              >
+                                <Navigation className="w-3 h-3" /> Directions ({distanceInfo.label})
+                              </a>
+                            )}
+
+                            {canAcceptOrReject && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    changeOrderStatus(or.id, 'preparing');
+                                    addAuditLog?.('Admin Order Action', `Accepted Order #${or.id}`);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] cursor-pointer transition"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" /> Accept
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    requestAdminSaveConfirmation({
+                                      title: `Reject Order #${or.id.slice(-6).toUpperCase()}`,
+                                      itemType: 'Order Rejection',
+                                      actionVariant: 'delete',
+                                      confirmLabel: 'Reject Order',
+                                      description: `Reject Order #${or.id} for ${or.customerName}?`,
+                                      onConfirm: () => {
+                                        changeOrderStatus(or.id, 'cancelled');
+                                        addAuditLog?.('Admin Order Action', `Rejected Order #${or.id}`);
+                                      }
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-600 hover:text-white text-rose-600 font-bold text-[10px] cursor-pointer transition"
+                                >
+                                  <XCircle className="w-3 h-3" /> Reject
+                                </button>
+                              </>
+                            )}
+
+                            {canDispatch && (
+                              <button
+                                type="button"
+                                onClick={() => changeOrderStatus(or.id, 'picked')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[10px] cursor-pointer transition"
+                              >
+                                <Truck className="w-3 h-3" /> Dispatch
+                              </button>
+                            )}
+
+                            {canDeliver && (
+                              <button
+                                type="button"
+                                onClick={() => changeOrderStatus(or.id, 'delivered')}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] cursor-pointer transition"
+                              >
+                                <CheckCircle2 className="w-3 h-3" /> Deliver
+                              </button>
+                            )}
                           </div>
 
                           {/* UPI Transaction Details & Requirement #14: Manual Admin Confirmation */}
@@ -2276,9 +2518,9 @@ export default function AdminPanel() {
 
                           {/* COMPLETE DETAILED ADDRESS INFO FOR RESTAURANT & SUPER ADMIN VIEW */}
                           <div className="bg-slate-50 dark:bg-zinc-850 p-2 rounded-xl border border-slate-100 dark:border-zinc-800 text-[10px]">
-                            <span className="text-[8.5px] font-black text-zinc-400 dark:text-zinc-500 uppercase block mb-0.5">📍 Drop Location:</span>
+                            <span className="text-[8.5px] font-black text-zinc-400 dark:text-zinc-500 uppercase block mb-0.5">📍 Pickup ({restLoc.name}) → Drop Location:</span>
                             <p className="text-zinc-700 dark:text-zinc-300 font-medium">
-                              {or.address?.customerName} ({or.address?.mobileNumber}) • {or.address?.houseNumber || or.address?.flatNo || ''} {or.address?.streetName || or.address?.locality || or.address?.area || ''}, {or.address?.city}
+                              {or.address?.customerName || or.customerName} ({or.address?.mobileNumber || or.customerPhone || 'N/A'}) • {or.address?.houseNumber || or.address?.flatNo || ''} {or.address?.streetName || or.address?.locality || or.address?.area || ''}, {or.address?.city}
                             </p>
                             {(or.deliveryInstructions || or.instructions) && (
                               <div className="mt-1 pt-1 border-t border-slate-200/60 dark:border-zinc-800 text-[10px] text-amber-700 dark:text-amber-400 font-semibold flex items-start gap-1">
@@ -2294,6 +2536,9 @@ export default function AdminPanel() {
                 );
               })()}
             </div>
+
+            {/* ADMIN RECEIPT MANAGEMENT (SINGLE DELETE, MULTI-SELECT, REVERSIBLE ARCHIVAL) */}
+            <AdminReceiptManager />
 
           </div>
         )}
@@ -5017,6 +5262,11 @@ export default function AdminPanel() {
           </div>
         </div>
       )}
+
+      <AdminOrderDetailsModal
+        order={selectedOrderForDetails}
+        onClose={() => setSelectedOrderForDetailsId(null)}
+      />
 
     </div>
   );

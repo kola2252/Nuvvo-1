@@ -19,6 +19,10 @@ import { APIProvider, Map, AdvancedMarker, Pin, InfoWindow, MapControl, ControlP
 import WhatsAppOrderConfirmation from './WhatsAppOrderConfirmation';
 import NuvvoBookingSenderButton from './NuvvoBookingSenderButton';
 import { getClientAppOrigin } from '../utils/appUrl';
+import {
+  buildNuvvoBookingSenderLinks,
+  isAndroidNativeOrWebViewEnvironment
+} from '../utils/nuvvoBookingSender';
 
 // Stable GPS Seed coordinates for Chirala area (Center: 15.8246, 80.3533)
 const CHIRALA_CENTER = { lat: 15.8246, lng: 80.3533 };
@@ -399,7 +403,8 @@ export default function TrackingScreen() {
     notificationPermission, requestNotificationPermission,
     triggerPushNotification,
     deliveryPartners, storePaymentSettings,
-    updateOrderPaymentStatus, setActiveTrackingOrder
+    updateOrderPaymentStatus, setActiveTrackingOrder,
+    lastConfirmedPlacementOrderId, clearConfirmedPlacementOrderId
   } = useApp();
 
   const assignedPartner = deliveryPartners?.find(p => p.id === activeTrackingOrder?.deliveryPartnerId) || 
@@ -444,6 +449,47 @@ export default function TrackingScreen() {
     const baseLng = restaurantCoords.lng + (destinationCoords.lng - restaurantCoords.lng) * (deliveryRouteProgress / 100);
     setJitterCoords({ lat: parseFloat(baseLat.toFixed(6)), lng: parseFloat(baseLng.toFixed(6)) });
   }, [isPolling, deliveryRouteProgress, restaurantCoords, destinationCoords, activeTrackingOrder?.id]);
+
+  // One-time WhatsApp auto-open after saved order confirmation (never creates duplicates)
+  const [waAutoOpenState, setWaAutoOpenState] = useState<'idle' | 'triggered'>('idle');
+  useEffect(() => {
+    if (!activeTrackingOrder || !lastConfirmedPlacementOrderId) return;
+    if (String(activeTrackingOrder.id) !== String(lastConfirmedPlacementOrderId)) return;
+
+    const guardKey = `nuvvo_wa_auto_opened_${activeTrackingOrder.id}`;
+    try {
+      if (window.sessionStorage.getItem(guardKey) === 'true') {
+        clearConfirmedPlacementOrderId();
+        return;
+      }
+      window.sessionStorage.setItem(guardKey, 'true');
+    } catch {}
+
+    clearConfirmedPlacementOrderId();
+
+    const links = buildNuvvoBookingSenderLinks(
+      activeTrackingOrder,
+      restaurants,
+      user ? { name: user.name, phone: user.phone } : undefined
+    );
+
+    setWaAutoOpenState('triggered');
+
+    try {
+      if (isAndroidNativeOrWebViewEnvironment()) {
+        window.location.href = links.waMeUrl;
+      } else {
+        const anchor = document.createElement('a');
+        anchor.href = links.waMeUrl;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        anchor.style.display = 'none';
+        document.body.appendChild(anchor);
+        anchor.click();
+        document.body.removeChild(anchor);
+      }
+    } catch {}
+  }, [activeTrackingOrder, lastConfirmedPlacementOrderId, restaurants, user, clearConfirmedPlacementOrderId]);
   
   // Post-order feedback states - Rate Food, Rate Restaurant, Rate Delivery Partner
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
@@ -1410,6 +1456,15 @@ export default function TrackingScreen() {
                 Order History →
               </button>
             </div>
+
+            {waAutoOpenState === 'triggered' && (
+              <div
+                data-testid="nuvvo-booking-auto-open-notice"
+                className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-[11px] text-emerald-900 dark:text-emerald-200 leading-snug"
+              >
+                WhatsApp was automatically triggered with your saved order summary for <strong>+919063692135</strong>. Please review and press <strong>Send</strong> inside WhatsApp. If your browser blocked the automatic tab, use the green <strong>Nuvvo Booking Sender</strong> button below.
+              </div>
+            )}
 
             <NuvvoBookingSenderButton
               order={activeTrackingOrder}

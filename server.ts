@@ -2650,6 +2650,180 @@ Current User Query: ${message}`;
     }
   });
 
+  // --- AUTHORIZED ADMIN RECEIPT MANAGEMENT (REVERSIBLE ARCHIVAL, PRESERVES ORDERS & FINANCIAL HISTORY) ---
+  const handleAdminReceiptArchiveToggle = async (
+    req: express.Request,
+    res: express.Response,
+    archiveState: boolean
+  ) => {
+    try {
+      const rawIds = Array.isArray(req.body?.orderIds)
+        ? req.body.orderIds
+        : req.body?.orderId
+        ? [req.body.orderId]
+        : [];
+      const orderIds = Array.from(
+        new Set(rawIds.map((id: any) => String(id || '').trim()).filter(Boolean))
+      ) as string[];
+
+      if (orderIds.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'At least one receipt order ID is required.'
+        });
+      }
+
+      const adminActor = String((req as any).user?.phone || 'admin');
+      const nowIso = new Date().toISOString();
+      const { client: adminClient, isServiceRole } = getAdminSupabaseServerClient();
+
+      const persistedIds: string[] = [];
+      const failed: Array<{ id: string; reason: string }> = [];
+      let anySupabaseSynced = false;
+
+      for (const orderId of orderIds) {
+        const localExisting = serverOrders.get(orderId) || null;
+        let supabaseExisting: any = null;
+        let supabaseLookupError: string | null = null;
+
+        try {
+          const { data, error } = await adminClient
+            .from('orders')
+            .select('*')
+            .eq('id', orderId)
+            .maybeSingle();
+          if (error) {
+            supabaseLookupError = error.message;
+          } else if (data) {
+            supabaseExisting = data;
+          }
+        } catch (err: any) {
+          supabaseLookupError = err?.message || 'Unable to query Supabase order record';
+        }
+
+        const baseOrder = supabaseExisting || localExisting;
+        if (!baseOrder) {
+          failed.push({
+            id: orderId,
+            reason: supabaseLookupError
+              ? `Order not found / database lookup error: ${supabaseLookupError}`
+              : 'Receipt order record not found.'
+          });
+          continue;
+        }
+
+        const baseAddrObj =
+          typeof baseOrder.address === 'object' && baseOrder.address !== null
+            ? { ...baseOrder.address }
+            : { formatted: String(baseOrder.address || '') };
+
+        const prevCheckout =
+          baseAddrObj.checkout_data && typeof baseAddrObj.checkout_data === 'object'
+            ? { ...baseAddrObj.checkout_data }
+            : {};
+
+        baseAddrObj.checkout_data = {
+          ...prevCheckout,
+          receiptArchived: archiveState,
+          receiptArchivedAt: archiveState ? nowIso : null,
+          receiptArchivedBy: archiveState ? adminActor : null,
+          ...(archiveState
+            ? {}
+            : { receiptRestoredAt: nowIso, receiptRestoredBy: adminActor })
+        };
+
+        if (supabaseExisting) {
+          try {
+            const { data: updatedRows, error: updateErr } = await adminClient
+              .from('orders')
+              .update({ address: baseAddrObj })
+              .eq('id', orderId)
+              .select('id');
+
+            if (updateErr || !Array.isArray(updatedRows) || updatedRows.length === 0) {
+              const reason = updateErr?.message
+                ? `Supabase update failed: ${updateErr.message}`
+                : !isServiceRole
+                ? 'Database persistence blocked: SUPABASE_SERVICE_ROLE_KEY is not configured on the server (or orders UPDATE RLS denied write). Original orders and financial records remain untouched.'
+                : 'Supabase update modified 0 rows for this receipt order.';
+              failed.push({ id: orderId, reason });
+              continue;
+            }
+
+            anySupabaseSynced = true;
+          } catch (err: any) {
+            failed.push({
+              id: orderId,
+              reason: `Database update exception: ${err?.message || 'Unknown error'}`
+            });
+            continue;
+          }
+        } else if (process.env.VERCEL) {
+          failed.push({
+            id: orderId,
+            reason:
+              'Order record not found in Supabase database; cannot persist receipt archival in serverless runtime.'
+          });
+          continue;
+        }
+
+        const updatedLocalOrder = {
+          ...baseOrder,
+          address: baseAddrObj,
+          receiptArchived: archiveState,
+          receiptArchivedAt: archiveState ? nowIso : undefined,
+          receiptArchivedBy: archiveState ? adminActor : undefined,
+          updated_at: nowIso
+        };
+
+        serverOrders.set(orderId, updatedLocalOrder);
+        persistedIds.push(orderId);
+      }
+
+      if (persistedIds.length > 0 && !process.env.VERCEL) {
+        persistServerOrders(serverOrders);
+      }
+
+      if (persistedIds.length === 0 || failed.length > 0) {
+        return res.status(409).json({
+          success: false,
+          supabaseSynced: anySupabaseSynced,
+          blocker: !isServiceRole,
+          ...(archiveState
+            ? { archivedIds: persistedIds }
+            : { restoredIds: persistedIds }),
+          failed,
+          error:
+            failed[0]?.reason ||
+            'Unable to persist receipt archival changes in database.'
+        });
+      }
+
+      return res.json({
+        success: true,
+        supabaseSynced: anySupabaseSynced,
+        reversible: true,
+        ...(archiveState
+          ? { archivedIds: persistedIds }
+          : { restoredIds: persistedIds })
+      });
+    } catch (e: any) {
+      console.error('Exception in admin receipt archive handler:', e);
+      return res.status(500).json({
+        success: false,
+        error: e?.message || 'Failed to process receipt archival request.'
+      });
+    }
+  };
+
+  app.post('/api/admin/receipts/archive', requireAdminAuth, async (req, res) => {
+    return handleAdminReceiptArchiveToggle(req, res, true);
+  });
+
+  app.post('/api/admin/receipts/restore', requireAdminAuth, async (req, res) => {
+    return handleAdminReceiptArchiveToggle(req, res, false);
+  });
+
   // --- PHONEPE PAYMENT GATEWAY APIS (OFFICIAL PG v1 STANDARD CHECKOUT) ---
 
   // 1. Safe Diagnostic Status (Admin or Frontend inspection without exposing secrets)
@@ -3527,7 +3701,7 @@ Current User Query: ${message}`;
       updated_by: (req as any).user?.phone || 'admin'
     };
 
-    // Persist locally immediately
+    // Persist locally in non-serverless environments
     serverSettings.set(String(key), payload);
     persistServerSettingsMap(serverSettings);
 
@@ -3540,22 +3714,60 @@ Current User Query: ${message}`;
           .select();
 
         if (error) {
-          console.warn(`[Settings POST] Supabase app_settings table notice (saved to local store):`, error.message);
+          console.warn(`[Settings POST] Supabase app_settings table notice:`, error.message);
+          const missingTable = error.code === 'PGRST205';
+          if (process.env.VERCEL) {
+            return res.status(503).json({
+              success: false,
+              supabaseSynced: false,
+              missingTable,
+              error: error.message || 'Unable to persist setting to Supabase app_settings.'
+            });
+          }
           return res.json({
             success: true,
+            supabaseSynced: false,
+            missingTable,
             setting: payload,
-            notice: "Saved persistently on backend server."
+            supabaseError: error.message,
+            notice: "Saved on local server store only (Supabase app_settings unavailable)."
           });
         }
 
-        return res.json({ success: true, setting: data?.[0] || payload });
+        return res.json({
+          success: true,
+          supabaseSynced: true,
+          missingTable: false,
+          setting: data?.[0] || payload
+        });
       }
     } catch (e: any) {
       console.warn(`[Settings POST] Exception writing to Supabase:`, e?.message);
-      return res.json({ success: true, setting: payload, notice: "Saved persistently on backend server." });
+      if (process.env.VERCEL) {
+        return res.status(503).json({
+          success: false,
+          supabaseSynced: false,
+          error: e?.message || 'Exception persisting setting to Supabase.'
+        });
+      }
+      return res.json({
+        success: true,
+        supabaseSynced: false,
+        setting: payload,
+        supabaseError: e?.message,
+        notice: "Saved on local server store only."
+      });
     }
 
-    return res.json({ success: true, setting: payload });
+    if (process.env.VERCEL) {
+      return res.status(503).json({
+        success: false,
+        supabaseSynced: false,
+        error: 'Supabase client unavailable for settings persistence.'
+      });
+    }
+
+    return res.json({ success: true, supabaseSynced: false, setting: payload });
   });
 
   app.post("/api/admin/dishes", requireAdminAuth, async (req, res) => {
@@ -3974,8 +4186,16 @@ Current User Query: ${message}`;
     const isDev = process.env.NODE_ENV === "development" || process.env.npm_lifecycle_event === 'dev' || !hasDistBuild;
 
     if (hasDistBuild) {
-      // Serve pre-bundled dist assets first so initial page load requires only 3 HTTP requests instead of 60+ module requests
-      app.use(express.static(distPath, { index: 'index.html', maxAge: '5m' }));
+      // Serve pre-bundled dist assets first, while ensuring index.html is never stale-cached across rebuilds
+      app.use(express.static(distPath, {
+        index: 'index.html',
+        maxAge: '5m',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+          }
+        }
+      }));
     }
 
     if (isDev) {

@@ -13,51 +13,156 @@ import Home from './components/Home';
 import BottomNav from './components/BottomNav';
 import DesktopSupportWidgets from './components/DesktopSupportWidgets';
 import { AdminSaveWarningModal, AdminSaveAlertBanner } from './components/AdminSaveWarningModal';
+import AdminOrderAlertOverlay from './components/AdminOrderAlertOverlay';
+import ErrorBoundary from './components/ErrorBoundary';
+import { recordDiagnostic } from './utils/stabilityMonitor';
 import { isAdminRole, isSuperAdminRole } from './config/authConfig';
 
 /**
- * Resilient lazy loader with automatic retries for dynamic module imports.
- * Recovers seamlessly from transient network drops or server restarts.
- * If all attempts fail, gracefully displays a refresh card instead of crashing.
+ * Resilient lazy screen loader with bounded retries (up to 2 retries with backoff),
+ * automatic recovery when internet returns, non-blocking recovery card,
+ * and manual Retry WITHOUT reloading the entire application or permanently locking the route.
  */
 function safeLazy<T extends React.ComponentType<any>>(
   factory: () => Promise<{ default: T }>,
-  retries = 3,
-  delayMs = 600
-): React.LazyExoticComponent<T> {
-  return lazy(() =>
-    new Promise<{ default: T }>((resolve) => {
-      const attempt = (remaining: number) => {
-        factory()
-          .then(resolve)
-          .catch((err) => {
-            if (remaining <= 1) {
-              console.warn('[SafeLazy] Dynamic import failed after retries:', err?.message || err);
-              const SafeFallbackComponent: React.ComponentType<any> = () => (
-                <div className="min-h-[60vh] flex flex-col items-center justify-center p-6 text-center space-y-3">
-                  <div className="w-12 h-12 bg-orange-100 dark:bg-orange-950/40 text-orange-600 rounded-full flex items-center justify-center text-xl shadow-xs">
-                    📦
-                  </div>
-                  <h4 className="text-sm font-black text-zinc-800 dark:text-zinc-200">Connection Refresh Required</h4>
-                  <p className="text-xs text-zinc-500 max-w-xs">A network interruption occurred while loading this view.</p>
-                  <button
-                    type="button"
-                    onClick={() => window.location.reload()}
-                    className="px-4 py-2 bg-orange-500 hover:bg-orange-600 active:scale-95 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
-                  >
-                    Refresh Screen
-                  </button>
-                </div>
-              );
-              resolve({ default: SafeFallbackComponent as unknown as T });
-              return;
-            }
-            setTimeout(() => attempt(remaining - 1), delayMs);
-          });
+  maxRetries = 2,
+  baseDelayMs = 600
+): React.ComponentType<any> {
+  let CachedComponent: T | null = null;
+  let activePromise: Promise<T> | null = null;
+
+  const loadWithBackoff = async (attemptIndex = 0): Promise<T> => {
+    if (CachedComponent) return CachedComponent;
+    try {
+      const mod = await factory();
+      if (mod && mod.default) {
+        CachedComponent = mod.default;
+        return CachedComponent;
+      }
+      throw new Error('Empty screen module returned');
+    } catch (err: any) {
+      const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (!isOfflineNow && attemptIndex < maxRetries) {
+        const backoffMs = baseDelayMs * (attemptIndex + 1);
+        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+        return loadWithBackoff(attemptIndex + 1);
+      }
+      throw err;
+    }
+  };
+
+  const SafeLazyWrapper: React.FC<any> = (props) => {
+    const [LoadedComp, setLoadedComp] = useState<T | null>(() => CachedComponent);
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const [isRetrying, setIsRetrying] = useState<boolean>(!CachedComponent);
+
+    const triggerLoad = useCallback(() => {
+      if (CachedComponent) {
+        setLoadedComp(() => CachedComponent);
+        setLoadError(null);
+        setIsRetrying(false);
+        return;
+      }
+
+      setIsRetrying(true);
+      setLoadError(null);
+
+      if (!activePromise) {
+        activePromise = loadWithBackoff(0).finally(() => {
+          activePromise = null;
+        });
+      }
+
+      let cancelled = false;
+      activePromise
+        .then((Comp) => {
+          if (!cancelled) {
+            setLoadedComp(() => Comp);
+            setLoadError(null);
+            setIsRetrying(false);
+          }
+        })
+        .catch((err: any) => {
+          const msg = err?.message ? String(err.message) : 'Network interruption while loading view';
+          recordDiagnostic('SafeLazy', msg, 'warning');
+          if (!cancelled) {
+            setLoadError(msg);
+            setIsRetrying(false);
+          }
+        });
+
+      return () => {
+        cancelled = true;
       };
-      attempt(retries);
-    })
-  );
+    }, []);
+
+    useEffect(() => {
+      if (CachedComponent) {
+        setLoadedComp(() => CachedComponent);
+        setIsRetrying(false);
+        return;
+      }
+      return triggerLoad();
+    }, [triggerLoad]);
+
+    // Automatically recover when internet connectivity returns without reloading the app
+    useEffect(() => {
+      if (!loadError || typeof window === 'undefined') return;
+      const handleOnline = () => {
+        triggerLoad();
+      };
+      window.addEventListener('online', handleOnline);
+      return () => window.removeEventListener('online', handleOnline);
+    }, [loadError, triggerLoad]);
+
+    if (LoadedComp) {
+      return <LoadedComp {...props} />;
+    }
+
+    if (loadError) {
+      const looksLikeStaleChunk = /dynamically imported module|Loading chunk|MIME type/i.test(loadError);
+      return (
+        <div className="w-full max-w-md mx-auto my-8 px-4">
+          <div className="bg-white dark:bg-zinc-900 border border-amber-200 dark:border-amber-900/50 rounded-3xl p-5 shadow-md text-center space-y-3">
+            <div className="w-11 h-11 mx-auto bg-amber-100 dark:bg-amber-950/40 text-amber-600 rounded-2xl flex items-center justify-center">
+              <WifiOff className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-100">
+                Connection Refresh Required
+              </h4>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                Temporary connection drop while loading this view. Your session, cart, orders, and form entries are safely preserved. It will recover automatically once online.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => triggerLoad()}
+                disabled={isRetrying}
+                className="px-4 py-2 bg-orange-500 hover:bg-orange-600 active:scale-95 text-white rounded-xl text-xs font-extrabold transition shadow-xs cursor-pointer disabled:opacity-60"
+              >
+                {isRetrying ? 'Retrying...' : 'Retry View'}
+              </button>
+              {looksLikeStaleChunk && (
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="px-4 py-2 bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 rounded-xl text-xs font-bold transition cursor-pointer"
+                >
+                  Refresh App Assets
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return <LoadingScreen fullScreen={false} variant="suspense" />;
+  };
+
+  return SafeLazyWrapper;
 }
 
 // Code-split screens to optimize initial bundle and accelerate app startup
@@ -106,10 +211,11 @@ export default function App() {
   }, [showSplash]);
 
   useEffect(() => {
-    if (notifications && notifications.length > 0) {
+    if (Array.isArray(notifications) && notifications.length > 0) {
       const latest = notifications[0];
-      // Only serve toast for items created in the last 4 seconds
-      const isRecent = (Date.now() - new Date(latest.timestamp).getTime()) < 4000;
+      if (!latest) return;
+      const parsedTs = new Date(latest.timestamp).getTime();
+      const isRecent = Number.isFinite(parsedTs) && (Date.now() - parsedTs) < 4000;
       if (!latest.read && isRecent && latest.id !== 'permission_check') {
         setActiveToast(latest);
         const timer = setTimeout(() => {
@@ -287,25 +393,31 @@ export default function App() {
         </motion.div>
       )}
 
-      {/* Dynamic Viewport */}
+      {/* Dynamic Viewport (Isolated per page so a section error never crashes navigation or whole app) */}
       <main className="w-full">
-        <Suspense fallback={<LoadingScreen fullScreen={false} variant="suspense" />}>
-          {renderedPage}
-        </Suspense>
+        <ErrorBoundary isolate sectionName="Screen View" resetKey={currentPage}>
+          <Suspense fallback={<LoadingScreen fullScreen={false} variant="suspense" />}>
+            {renderedPage}
+          </Suspense>
+        </ErrorBoundary>
       </main>
 
       {/* Global Product Customization overlay */}
       {selectedFoodItem && (
-        <Suspense fallback={null}>
-          <FoodDetails />
-        </Suspense>
+        <ErrorBoundary isolate sectionName="Dish Details" resetKey={selectedFoodItem?.id} silentOnIsolate>
+          <Suspense fallback={null}>
+            <FoodDetails />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Persistent Swiggy Bottom Control Deck */}
       {showBottomNav && <BottomNav />}
 
       {/* Unified bottom-right AI Chatbot & WhatsApp Customer Support dock */}
-      <DesktopSupportWidgets />
+      <ErrorBoundary isolate silentOnIsolate>
+        <DesktopSupportWidgets />
+      </ErrorBoundary>
 
       {/* Lightweight Add-To-Cart success notification - 300ms timing constraint */}
       <AnimatePresence>
@@ -323,8 +435,11 @@ export default function App() {
       </AnimatePresence>
 
       {/* Global Admin & Super Admin Save Warning Modal & Live Alert Banner */}
-      <AdminSaveWarningModal />
-      <AdminSaveAlertBanner />
+      <ErrorBoundary isolate silentOnIsolate>
+        <AdminSaveWarningModal />
+        <AdminSaveAlertBanner />
+        <AdminOrderAlertOverlay />
+      </ErrorBoundary>
       
         </motion.div>
       )}

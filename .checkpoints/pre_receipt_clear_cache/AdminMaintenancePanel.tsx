@@ -1,0 +1,383 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Minimal Admin-Only App Maintenance Panel (inside Admin Settings)
+ *
+ * Four strict non-destructive controls:
+ * 1. App Health Check — lightweight read-only API, DB & storage connectivity checks.
+ * 2. Clean App — clears ONLY explicitly identified non-essential temporary cache keys
+ *    with confirmation before cleaning (never touches auth, orders, cart, catalog, or settings).
+ * 3. Optimize App — releases temporary in-memory query caches & refreshes active app data.
+ * 4. Storage Status — displays actual storage usage via authorized APIs if available, else "Usage unavailable".
+ */
+
+import React, { useState } from 'react';
+import { Activity, Sparkles, Trash2, HardDrive, ShieldCheck, RefreshCw, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { isAdminRole } from '../config/authConfig';
+import { supabase, getActiveAuthToken } from '../utils/supabase/client';
+import { queryClient } from '../utils/apiCache';
+import { tanstackQueryClient } from '../utils/tanstackQuery';
+
+interface HealthCheckResult {
+  apiOk: boolean;
+  apiDetail: string;
+  dbOk: boolean;
+  dbDetail: string;
+  storageOk: boolean;
+  storageDetail: string;
+  checkedAt: string;
+}
+
+interface StorageStatusInfo {
+  browserUsageText: string;
+  supabaseStorageText: string;
+  checkedAt: string;
+}
+
+const NON_ESSENTIAL_TEMP_CACHE_PREFIXES = ['nuvvo_api_cache_'];
+const NON_ESSENTIAL_TEMP_CACHE_KEYS = ['nuvvo_splash_seen'];
+
+export default function AdminMaintenancePanel() {
+  const {
+    user,
+    isAdmin,
+    refetchFoodCatalog,
+    requestAdminSaveConfirmation,
+    addAuditLog
+  } = useApp();
+
+  const canManage = Boolean(user && isAdmin && isAdminRole(user.role));
+
+  const [checkingHealth, setCheckingHealth] = useState(false);
+  const [healthResult, setHealthResult] = useState<HealthCheckResult | null>(null);
+
+  const [optimizing, setOptimizing] = useState(false);
+  const [checkingStorage, setCheckingStorage] = useState(false);
+  const [storageStatus, setStorageStatus] = useState<StorageStatusInfo | null>(null);
+  const [actionNotice, setActionNotice] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
+
+  if (!canManage) return null;
+
+  const handleHealthCheck = async () => {
+    setCheckingHealth(true);
+    setActionNotice(null);
+
+    let apiOk = false;
+    let apiDetail = 'API check unavailable';
+    let dbOk = false;
+    let dbDetail = 'Database check unavailable';
+    let storageOk = false;
+    let storageDetail = 'Storage status unavailable';
+
+    try {
+      const healthRes = await fetch('/api/health', { cache: 'no-store' });
+      apiOk = healthRes.ok;
+      apiDetail = healthRes.ok ? `Healthy (HTTP ${healthRes.status})` : `HTTP ${healthRes.status}`;
+    } catch (err: any) {
+      apiOk = false;
+      apiDetail = err?.message || 'API unreachable';
+    }
+
+    try {
+      const token = await getActiveAuthToken();
+      if (token) {
+        const diagRes = await fetch('/api/admin/diagnostics/supabase', {
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (diagRes.ok) {
+          const diagJson = await diagRes.json().catch(() => ({}));
+          dbOk = Boolean(diagJson?.ok ?? diagJson?.connected ?? true);
+          dbDetail = diagJson?.message || 'Supabase read-only check OK';
+        } else {
+          dbDetail = `Diagnostics HTTP ${diagRes.status}`;
+        }
+      } else {
+        const { error } = await supabase.from('food_items').select('id', { count: 'exact', head: true });
+        dbOk = !error;
+        dbDetail = error ? error.message : 'Supabase table reachable';
+      }
+    } catch (err: any) {
+      dbOk = false;
+      dbDetail = err?.message || 'Database check failed';
+    }
+
+    try {
+      const { error: bucketErr } = await supabase.storage.getBucket('images');
+      if (!bucketErr) {
+        storageOk = true;
+        storageDetail = 'Bucket "images" connected';
+      } else {
+        storageOk = false;
+        storageDetail = bucketErr.message || 'Storage bucket unavailable';
+      }
+    } catch (err: any) {
+      storageOk = false;
+      storageDetail = err?.message || 'Storage check failed';
+    }
+
+    setHealthResult({
+      apiOk,
+      apiDetail,
+      dbOk,
+      dbDetail,
+      storageOk,
+      storageDetail,
+      checkedAt: new Date().toLocaleTimeString('en-IN')
+    });
+    setCheckingHealth(false);
+  };
+
+  const handleCleanApp = () => {
+    requestAdminSaveConfirmation({
+      title: 'Clean Non-Essential Temporary Cache',
+      itemType: 'App Cache Maintenance',
+      confirmLabel: 'Clean Temp Cache',
+      description:
+        'Clears only temporary API/splash cache entries and in-memory query buffers. Your login session, orders, cart, dishes, restaurants, banners, logs, and settings are never touched.',
+      onConfirm: () => {
+        let removedCount = 0;
+
+        try {
+          if (typeof window !== 'undefined') {
+            const lsKeys = Object.keys(window.localStorage);
+            for (const key of lsKeys) {
+              if (
+                NON_ESSENTIAL_TEMP_CACHE_PREFIXES.some(prefix => key.startsWith(prefix)) ||
+                NON_ESSENTIAL_TEMP_CACHE_KEYS.includes(key)
+              ) {
+                window.localStorage.removeItem(key);
+                removedCount++;
+              }
+            }
+            for (const key of NON_ESSENTIAL_TEMP_CACHE_KEYS) {
+              if (window.sessionStorage.getItem(key) !== null) {
+                window.sessionStorage.removeItem(key);
+                removedCount++;
+              }
+            }
+          }
+        } catch {}
+
+        queryClient.clear();
+        tanstackQueryClient.clear();
+
+        addAuditLog?.('App Maintenance', `Cleaned non-essential temporary caches (${removedCount} cache entries)`);
+        setActionNotice({
+          type: 'success',
+          text: `Temporary cache cleaned (${removedCount} cache entries removed). Auth sessions, orders, cart, and catalog preserved.`
+        });
+      }
+    });
+  };
+
+  const handleOptimizeApp = async () => {
+    setOptimizing(true);
+    setActionNotice(null);
+    try {
+      queryClient.clear();
+      await tanstackQueryClient.invalidateQueries();
+      await refetchFoodCatalog();
+      addAuditLog?.('App Maintenance', 'Optimized in-memory query cache and refreshed application catalog');
+      setActionNotice({
+        type: 'success',
+        text: 'App optimized: temporary memory buffers released and live data refreshed.'
+      });
+    } catch (err: any) {
+      setActionNotice({
+        type: 'error',
+        text: err?.message || 'Optimization refresh encountered a network delay.'
+      });
+    } finally {
+      setOptimizing(false);
+    }
+  };
+
+  const handleCheckStorageStatus = async () => {
+    setCheckingStorage(true);
+    let browserUsageText = 'Usage unavailable';
+    let supabaseStorageText = 'Usage unavailable';
+
+    try {
+      if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.estimate === 'function') {
+        const estimate = await navigator.storage.estimate();
+        if (typeof estimate?.usage === 'number' && typeof estimate?.quota === 'number' && estimate.quota > 0) {
+          const usedMb = (estimate.usage / (1024 * 1024)).toFixed(2);
+          const quotaMb = (estimate.quota / (1024 * 1024)).toFixed(0);
+          browserUsageText = `${usedMb} MB used of ~${quotaMb} MB browser quota`;
+        }
+      }
+    } catch {
+      browserUsageText = 'Usage unavailable';
+    }
+
+    try {
+      const { data, error } = await supabase.storage.getBucket('images');
+      if (!error && data) {
+        supabaseStorageText = `Bucket "${data.name}" accessible (byte usage stats require storage dashboard)`;
+      } else {
+        supabaseStorageText = 'Usage unavailable';
+      }
+    } catch {
+      supabaseStorageText = 'Usage unavailable';
+    }
+
+    setStorageStatus({
+      browserUsageText,
+      supabaseStorageText,
+      checkedAt: new Date().toLocaleTimeString('en-IN')
+    });
+    setCheckingStorage(false);
+  };
+
+  return (
+    <section
+      id="admin-app-maintenance-section"
+      data-testid="admin-maintenance-panel"
+      className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4 text-left"
+    >
+      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-zinc-800">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-2xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div>
+            <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-50">
+              App Maintenance (Admin Only)
+            </h4>
+            <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              Lightweight diagnostics, safe temporary cache cleanup, data refresh &amp; honest storage check.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {actionNotice && (
+        <div
+          data-testid="maintenance-action-notice"
+          className={`p-3 rounded-2xl text-xs font-semibold flex items-center gap-2 border ${
+            actionNotice.type === 'success'
+              ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-900/50'
+              : actionNotice.type === 'error'
+              ? 'bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-900/50'
+              : 'bg-blue-50 dark:bg-blue-950/30 text-blue-800 dark:text-blue-200 border-blue-200 dark:border-blue-900/50'
+          }`}
+        >
+          {actionNotice.type === 'error' ? <AlertCircle className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
+          <span>{actionNotice.text}</span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <button
+          type="button"
+          onClick={handleHealthCheck}
+          disabled={checkingHealth}
+          data-testid="maintenance-health-check-btn"
+          className="p-3 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-slate-50 hover:bg-slate-100 dark:bg-zinc-800/50 dark:hover:bg-zinc-800 text-left space-y-1 cursor-pointer transition disabled:opacity-60"
+        >
+          <div className="flex items-center gap-1.5 text-xs font-black text-zinc-900 dark:text-zinc-100">
+            <Activity className="w-4 h-4 text-emerald-600" />
+            <span>{checkingHealth ? 'Checking...' : 'App Health Check'}</span>
+          </div>
+          <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
+            Read-only API, DB &amp; storage test
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleCleanApp}
+          data-testid="maintenance-clean-app-btn"
+          className="p-3 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-slate-50 hover:bg-slate-100 dark:bg-zinc-800/50 dark:hover:bg-zinc-800 text-left space-y-1 cursor-pointer transition"
+        >
+          <div className="flex items-center gap-1.5 text-xs font-black text-zinc-900 dark:text-zinc-100">
+            <Trash2 className="w-4 h-4 text-amber-600" />
+            <span>Clean App</span>
+          </div>
+          <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
+            Clear temporary cache only
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleOptimizeApp}
+          disabled={optimizing}
+          data-testid="maintenance-optimize-app-btn"
+          className="p-3 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-slate-50 hover:bg-slate-100 dark:bg-zinc-800/50 dark:hover:bg-zinc-800 text-left space-y-1 cursor-pointer transition disabled:opacity-60"
+        >
+          <div className="flex items-center gap-1.5 text-xs font-black text-zinc-900 dark:text-zinc-100">
+            {optimizing ? <RefreshCw className="w-4 h-4 text-indigo-600 animate-spin" /> : <Sparkles className="w-4 h-4 text-indigo-600" />}
+            <span>{optimizing ? 'Optimizing...' : 'Optimize App'}</span>
+          </div>
+          <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
+            Release buffers &amp; refresh data
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleCheckStorageStatus}
+          disabled={checkingStorage}
+          data-testid="maintenance-storage-status-btn"
+          className="p-3 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-slate-50 hover:bg-slate-100 dark:bg-zinc-800/50 dark:hover:bg-zinc-800 text-left space-y-1 cursor-pointer transition disabled:opacity-60"
+        >
+          <div className="flex items-center gap-1.5 text-xs font-black text-zinc-900 dark:text-zinc-100">
+            <HardDrive className="w-4 h-4 text-blue-600" />
+            <span>{checkingStorage ? 'Reading...' : 'Storage Status'}</span>
+          </div>
+          <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
+            Check real storage metrics
+          </p>
+        </button>
+      </div>
+
+      {healthResult && (
+        <div
+          data-testid="maintenance-health-result"
+          className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/40 border border-slate-200 dark:border-zinc-800 space-y-2 text-[11px]"
+        >
+          <div className="flex items-center justify-between font-bold text-zinc-700 dark:text-zinc-200">
+            <span>Health Check Summary</span>
+            <span className="text-[10px] font-mono text-zinc-400">{healthResult.checkedAt}</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="p-2 rounded-xl bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800">
+              <span className="font-bold block">{healthResult.apiOk ? '✅ API Server' : '⚠️ API Server'}</span>
+              <span className="text-zinc-500 dark:text-zinc-400">{healthResult.apiDetail}</span>
+            </div>
+            <div className="p-2 rounded-xl bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800">
+              <span className="font-bold block">{healthResult.dbOk ? '✅ Database' : '⚠️ Database'}</span>
+              <span className="text-zinc-500 dark:text-zinc-400">{healthResult.dbDetail}</span>
+            </div>
+            <div className="p-2 rounded-xl bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800">
+              <span className="font-bold block">{healthResult.storageOk ? '✅ Storage' : '⚠️ Storage'}</span>
+              <span className="text-zinc-500 dark:text-zinc-400">{healthResult.storageDetail}</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {storageStatus && (
+        <div
+          data-testid="maintenance-storage-result"
+          className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/40 border border-slate-200 dark:border-zinc-800 space-y-1.5 text-[11px]"
+        >
+          <div className="flex items-center justify-between font-bold text-zinc-700 dark:text-zinc-200">
+            <span>Actual Storage Status</span>
+            <span className="text-[10px] font-mono text-zinc-400">{storageStatus.checkedAt}</span>
+          </div>
+          <p className="text-zinc-600 dark:text-zinc-300">
+            <strong>App Local Cache Quota:</strong> {storageStatus.browserUsageText}
+          </p>
+          <p className="text-zinc-600 dark:text-zinc-300">
+            <strong>Cloud Storage Usage:</strong> {storageStatus.supabaseStorageText}
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}

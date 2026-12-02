@@ -48,7 +48,10 @@ export function buildSupabaseOrderPayload(order: Order): Record<string, any> {
     rejectionReason: order.rejectionReason || null,
     cancellationReason: order.cancellationReason || null,
     idempotencyKey: order.idempotencyKey || null,
-    hiddenByCustomer: Boolean(order.hiddenByCustomer)
+    hiddenByCustomer: Boolean(order.hiddenByCustomer),
+    receiptArchived: Boolean(order.receiptArchived),
+    receiptArchivedAt: order.receiptArchivedAt || null,
+    receiptArchivedBy: order.receiptArchivedBy || null
   };
 
   return {
@@ -151,7 +154,10 @@ export function mapSupabaseRowToOrder(row: any): Order {
     rejectionReason: row.rejection_reason || row.rejectionReason || checkoutData.rejectionReason || undefined,
     cancellationReason: row.cancellation_reason || row.cancellationReason || checkoutData.cancellationReason || undefined,
     idempotencyKey: row.idempotency_key || checkoutData.idempotencyKey || undefined,
-    hiddenByCustomer: Boolean(row.hidden_by_customer || row.hiddenByCustomer || checkoutData.hiddenByCustomer)
+    hiddenByCustomer: Boolean(row.hidden_by_customer || row.hiddenByCustomer || checkoutData.hiddenByCustomer),
+    receiptArchived: Boolean(row.receipt_archived || row.receiptArchived || checkoutData.receiptArchived),
+    receiptArchivedAt: row.receipt_archived_at || row.receiptArchivedAt || checkoutData.receiptArchivedAt || undefined,
+    receiptArchivedBy: row.receipt_archived_by || row.receiptArchivedBy || checkoutData.receiptArchivedBy || undefined
   };
 }
 

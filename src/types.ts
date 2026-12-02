@@ -257,6 +257,9 @@ export interface Order {
   cancellationReason?: string;
   idempotencyKey?: string;
   hiddenByCustomer?: boolean;
+  receiptArchived?: boolean;
+  receiptArchivedAt?: string;
+  receiptArchivedBy?: string;
 }
 
 export interface PointsTransaction {

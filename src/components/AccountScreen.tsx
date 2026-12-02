@@ -12,12 +12,13 @@ import {
   History, RefreshCw, ChevronDown, ChevronLeft, CheckCircle, Edit, Plus, X, Map, Check,
   Bell, Sparkles, CreditCard, Lock, Camera, Star, ShoppingBag, Search,
   Share2, Copy, Gift, Users, Wallet, Receipt, Printer, Download,
-  ChevronUp, Mail, AlertCircle, MessageSquare, Eye, EyeOff, KeyRound
+  ChevronUp, Mail, AlertCircle, MessageSquare, Eye, EyeOff, KeyRound,
+  CheckSquare, Square, Trash2, RotateCcw
 } from 'lucide-react';
 import { Address, SavedCard, SavedUPI } from '../types';
 import OrderHistory from './OrderHistory';
 import AdminCatalogManager from './AdminCatalogManager';
-import { isAdminRole, isSuperAdminRole, isAuthorizedAdminPhone } from '../config/authConfig';
+import { isAdminRole, isSuperAdminRole, isAuthorizedAdminPhone, hasActiveAdminJwtSession } from '../config/authConfig';
 import { getActiveAuthToken } from '../utils/supabase/client';
 import { getUserScopedItem, setUserScopedItem } from '../utils/userScopedStorage';
 
@@ -40,7 +41,10 @@ export default function AccountScreen() {
     changeCustomerPassword,
     requestCustomerPasswordReset,
     supportTickets,
-    submitSupportTicket
+    submitSupportTicket,
+    archiveOrderReceipts,
+    restoreOrderReceipts,
+    refreshOrders
   } = useApp();
 
   // Role-based authorization verified securely via server-signed JWT
@@ -508,6 +512,11 @@ export default function AccountScreen() {
   const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<any | null>(null);
   const [invoiceSearchQuery, setInvoiceSearchQuery] = useState('');
   const [copiedInvoiceId, setCopiedInvoiceId] = useState<string | null>(null);
+  const [invoiceSelectMode, setInvoiceSelectMode] = useState(false);
+  const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
+  const [showArchivedInvoices, setShowArchivedInvoices] = useState(false);
+  const [invoiceActionBusy, setInvoiceActionBusy] = useState(false);
+  const [invoiceActionFeedback, setInvoiceActionFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const handlePrintInvoice = () => {
     window.print();
@@ -2974,24 +2983,147 @@ Thank you for dining with Nuvvo Gourmet!`;
             </span>
           </div>
 
-          {/* Invoice search */}
+          {/* Invoice search & Admin Receipt Management controls */}
           {orders.length > 0 && (
-            <div className="relative">
-              <input
-                type="text"
-                placeholder="Search by Order ID or restaurant..."
-                value={invoiceSearchQuery}
-                onChange={(e) => setInvoiceSearchQuery(e.target.value)}
-                className="w-full text-[10.5px] pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-zinc-800 dark:text-zinc-100 focus:outline-none focus:border-orange-500 transition-all font-medium placeholder-zinc-400"
-              />
-              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              {invoiceSearchQuery && (
-                <button
-                  onClick={() => setInvoiceSearchQuery('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-650 text-[10px] font-bold"
+            <div className="space-y-2">
+              <div className="relative">
+                <input
+                  type="text"
+                  placeholder="Search by Order ID or restaurant..."
+                  value={invoiceSearchQuery}
+                  onChange={(e) => setInvoiceSearchQuery(e.target.value)}
+                  className="w-full text-[10.5px] pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-zinc-800 dark:text-zinc-100 focus:outline-none focus:border-orange-500 transition-all font-medium placeholder-zinc-400"
+                />
+                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                {invoiceSearchQuery && (
+                  <button
+                    onClick={() => setInvoiceSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-650 text-[10px] font-bold"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {isAuthorizedAdmin && isAdmin && isAdminRole(user?.role) && (
+                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={invoiceActionBusy}
+                      onClick={() => {
+                        setShowArchivedInvoices(prev => !prev);
+                        setInvoiceSelectMode(false);
+                        setSelectedInvoiceIds([]);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
+                        showArchivedInvoices
+                          ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                          : 'bg-slate-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                      }`}
+                    >
+                      {showArchivedInvoices ? 'Viewing Archived' : `Archived (${orders.filter(o => o.receiptArchived).length})`}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={invoiceActionBusy}
+                      onClick={() => {
+                        if (invoiceSelectMode) {
+                          setInvoiceSelectMode(false);
+                          setSelectedInvoiceIds([]);
+                        } else {
+                          setInvoiceSelectMode(true);
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition cursor-pointer inline-flex items-center gap-1 ${
+                        invoiceSelectMode
+                          ? 'bg-orange-500 text-white'
+                          : 'bg-slate-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200'
+                      }`}
+                    >
+                      <CheckSquare className="w-3 h-3" />
+                      <span>{invoiceSelectMode ? 'Cancel Select' : 'Select Multiple'}</span>
+                    </button>
+                  </div>
+
+                  {invoiceSelectMode && selectedInvoiceIds.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={invoiceActionBusy}
+                      onClick={() => {
+                        if (!hasActiveAdminJwtSession()) {
+                          setInvoiceActionFeedback({
+                            type: 'error',
+                            text: 'Unauthorized: Active Admin session required.'
+                          });
+                          return;
+                        }
+                        const count = selectedInvoiceIds.length;
+                        requestAdminSaveConfirmation({
+                          title: showArchivedInvoices
+                            ? `Restore ${count} Archived Receipts`
+                            : `Delete ${count} Selected Receipts`,
+                          itemType: showArchivedInvoices ? 'Receipt Restore' : 'Receipt Archival',
+                          actionVariant: showArchivedInvoices ? 'save' : 'delete',
+                          confirmLabel: showArchivedInvoices
+                            ? `Restore ${count} Receipts`
+                            : `Delete ${count} Receipts`,
+                          description: showArchivedInvoices
+                            ? 'Restore the selected archived receipts to the active list?'
+                            : 'Reversibly archive selected receipts from active receipt views while preserving all original orders, payment records, revenue totals, and financial history.',
+                          onConfirm: async () => {
+                            setInvoiceActionBusy(true);
+                            setInvoiceActionFeedback(null);
+                            const res = showArchivedInvoices
+                              ? await restoreOrderReceipts(selectedInvoiceIds)
+                              : await archiveOrderReceipts(selectedInvoiceIds);
+                            setInvoiceActionBusy(false);
+                            if (!res.success) {
+                              setInvoiceActionFeedback({
+                                type: 'error',
+                                text: res.error || 'Unable to update selected receipts.'
+                              });
+                              return;
+                            }
+                            setSelectedInvoiceIds([]);
+                            setInvoiceSelectMode(false);
+                            setInvoiceActionFeedback({
+                              type: 'success',
+                              text: showArchivedInvoices
+                                ? `${count} archived receipt(s) restored.`
+                                : `${count} receipt(s) archived reversibly. Original orders & revenue preserved.`
+                            });
+                          }
+                        });
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black text-white transition cursor-pointer inline-flex items-center gap-1 ${
+                        showArchivedInvoices ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'
+                      }`}
+                    >
+                      {showArchivedInvoices ? <RotateCcw className="w-3 h-3" /> : <Trash2 className="w-3 h-3" />}
+                      <span>
+                        {showArchivedInvoices
+                          ? `Restore Selected (${selectedInvoiceIds.length})`
+                          : `Delete Selected Receipts (${selectedInvoiceIds.length})`}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {invoiceActionFeedback && (
+                <div
+                  role="alert"
+                  className={`p-2.5 rounded-xl text-[10.5px] font-semibold flex items-start gap-1.5 border ${
+                    invoiceActionFeedback.type === 'success'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200 border-emerald-200'
+                      : 'bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-200 border-rose-200'
+                  }`}
                 >
-                  Clear
-                </button>
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{invoiceActionFeedback.text}</span>
+                </div>
               )}
             </div>
           )}
@@ -3000,7 +3132,10 @@ Thank you for dining with Nuvvo Gourmet!`;
           <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
             {(() => {
               const ownedOrders = orders.filter(o => {
-                if (isAuthorizedAdmin) return true;
+                if (isAuthorizedAdmin && isAdmin && isAdminRole(user?.role)) {
+                  return showArchivedInvoices ? Boolean(o.receiptArchived) : !o.receiptArchived;
+                }
+                if (o.receiptArchived) return false;
                 if (o.customerId && user?.id) return o.customerId === user.id;
                 return Boolean(user?.phone && o.customerPhone === user.phone);
               });
@@ -3009,7 +3144,9 @@ Thank you for dining with Nuvvo Gourmet!`;
                 return (
                   <div className="py-6 text-center text-zinc-400">
                     <Receipt className="w-8 h-8 text-zinc-300 mx-auto mb-1.5" />
-                    <p className="text-[10.5px] font-medium">No orders found to generate tax invoices.</p>
+                    <p className="text-[10.5px] font-medium">
+                      {showArchivedInvoices ? 'No archived receipts found.' : 'No orders found to generate tax invoices.'}
+                    </p>
                   </div>
                 );
               }
@@ -3018,7 +3155,8 @@ Thank you for dining with Nuvvo Gourmet!`;
                 const search = invoiceSearchQuery.toLowerCase();
                 const oId = o.id.toLowerCase();
                 const firstItem = o.items?.[0]?.foodItem?.name?.toLowerCase() || '';
-                return oId.includes(search) || firstItem.includes(search);
+                const cust = (o.customerName || '').toLowerCase();
+                return oId.includes(search) || firstItem.includes(search) || cust.includes(search);
               });
 
               if (filteredOrders.length === 0) {
@@ -3032,16 +3170,34 @@ Thank you for dining with Nuvvo Gourmet!`;
                 const formattedDate = new Date(order.date).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
                 const isPaid = order.status !== 'cancelled';
                 const displayAmount = order.finalAmount ?? (order as any).totalAmount ?? 0;
+                const isAdminManager = Boolean(isAuthorizedAdmin && isAdmin && isAdminRole(user?.role));
+                const isChecked = selectedInvoiceIds.includes(order.id);
+                const invTag = `#INV-${order.id.slice(-6).toUpperCase()}`;
                 
                 return (
                   <div 
                     key={order.id} 
                     className="p-3 bg-slate-50/60 dark:bg-zinc-900/60 border border-slate-100 dark:border-zinc-800/80 rounded-2xl flex items-center justify-between gap-3 hover:border-orange-500/30 transition-all"
                   >
+                    {isAdminManager && invoiceSelectMode && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedInvoiceIds(prev =>
+                            prev.includes(order.id) ? prev.filter(id => id !== order.id) : [...prev, order.id]
+                          )
+                        }
+                        className="text-orange-600 shrink-0 cursor-pointer"
+                        aria-label={`Select receipt ${invTag}`}
+                      >
+                        {isChecked ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4 text-zinc-400" />}
+                      </button>
+                    )}
+
                     <div className="space-y-1 flex-1 min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span className="font-extrabold text-[10.5px] text-zinc-850 dark:text-zinc-150 font-mono">
-                          #INV-{order.id.slice(-6).toUpperCase()}
+                          {invTag}
                         </span>
                         <span className={`text-[8px] font-extrabold px-1.5 py-0.2 rounded uppercase font-mono tracking-wider ${
                           isPaid 
@@ -3063,13 +3219,68 @@ Thank you for dining with Nuvvo Gourmet!`;
                       <span className="font-black text-[11.5px] text-zinc-900 dark:text-zinc-50 font-mono block">
                         ₹{displayAmount}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedInvoiceOrder(order)}
-                        className="bg-orange-500 hover:bg-orange-600 text-white font-black text-[9.5px] px-2.5 py-1 rounded-lg uppercase tracking-wider transition-all cursor-pointer shadow-xs"
-                      >
-                        Receipt 🧾
-                      </button>
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedInvoiceOrder(order)}
+                          className="bg-orange-500 hover:bg-orange-600 text-white font-black text-[9.5px] px-2.5 py-1 rounded-lg uppercase tracking-wider transition-all cursor-pointer shadow-xs"
+                        >
+                          Receipt 🧾
+                        </button>
+                        {isAdminManager && (
+                          <button
+                            type="button"
+                            disabled={invoiceActionBusy}
+                            onClick={() => {
+                              if (!hasActiveAdminJwtSession()) {
+                                setInvoiceActionFeedback({
+                                  type: 'error',
+                                  text: 'Unauthorized: Active Admin session required.'
+                                });
+                                return;
+                              }
+                              requestAdminSaveConfirmation({
+                                title: showArchivedInvoices ? `Restore Receipt ${invTag}` : `Delete Receipt ${invTag}`,
+                                itemType: showArchivedInvoices ? 'Receipt Restore' : 'Receipt Archival',
+                                actionVariant: showArchivedInvoices ? 'save' : 'delete',
+                                confirmLabel: showArchivedInvoices ? 'Restore Receipt' : 'Delete Receipt',
+                                description: showArchivedInvoices
+                                  ? `Restore archived receipt ${invTag} back to active receipts?`
+                                  : `Reversibly archive receipt ${invTag}? Original order, payment record, revenue totals, and financial history remain intact.`,
+                                onConfirm: async () => {
+                                  setInvoiceActionBusy(true);
+                                  setInvoiceActionFeedback(null);
+                                  const res = showArchivedInvoices
+                                    ? await restoreOrderReceipts([order.id])
+                                    : await archiveOrderReceipts([order.id]);
+                                  setInvoiceActionBusy(false);
+                                  if (!res.success) {
+                                    setInvoiceActionFeedback({
+                                      type: 'error',
+                                      text: res.error || 'Unable to update receipt.'
+                                    });
+                                    return;
+                                  }
+                                  setInvoiceActionFeedback({
+                                    type: 'success',
+                                    text: showArchivedInvoices
+                                      ? `Receipt ${invTag} restored.`
+                                      : `Receipt ${invTag} archived reversibly.`
+                                  });
+                                }
+                              });
+                            }}
+                            className={`font-black text-[9.5px] px-2 py-1 rounded-lg uppercase tracking-wider transition-all cursor-pointer ${
+                              showArchivedInvoices
+                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                : 'bg-rose-500/10 hover:bg-rose-600 text-rose-600 hover:text-white border border-rose-200 dark:border-rose-900/40'
+                            }`}
+                            title={showArchivedInvoices ? 'Restore Receipt' : 'Delete / Archive Receipt'}
+                          >
+                            {showArchivedInvoices ? 'Restore' : 'Delete'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );

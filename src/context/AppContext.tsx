@@ -57,6 +57,14 @@ import {
   clearUnscopedLegacyCustomerCache
 } from '../utils/userScopedStorage';
 import { logEmailOtpAttempt } from '../services/supabaseEmailLogs';
+import {
+  getAdminOrderSoundEnabled,
+  setAdminOrderSoundEnabledStorage,
+  playAdminOrderAlertSound,
+  unlockAdminOrderAudio,
+  loadPersistedAlertedOrderIds,
+  persistAlertedOrderIds
+} from '../utils/adminOrderAlerts';
 
 function safeParse<T>(key: string, fallback: T): T {
   const stored = localStorage.getItem(key);
@@ -224,6 +232,23 @@ interface AppContextProps {
   cancelOrder: (orderId: string, clearFromHistory?: boolean) => Promise<{ success: boolean; cleared?: boolean; error?: string }>;
   removeOrder: (orderId: string) => Promise<{ success: boolean; error?: string }>;
   clearOrderHistory: (phone?: string) => Promise<{ success: boolean; count?: number; error?: string }>;
+  refreshOrders: () => Promise<{ success: boolean; error?: string }>;
+  archiveOrderReceipts: (orderIds: string[]) => Promise<{
+    success: boolean;
+    archivedIds?: string[];
+    failed?: Array<{ id: string; reason: string }>;
+    supabaseSynced?: boolean;
+    blocker?: boolean;
+    error?: string;
+  }>;
+  restoreOrderReceipts: (orderIds: string[]) => Promise<{
+    success: boolean;
+    restoredIds?: string[];
+    failed?: Array<{ id: string; reason: string }>;
+    supabaseSynced?: boolean;
+    blocker?: boolean;
+    error?: string;
+  }>;
   submitOrderRating: (orderId: string, rating: number, feedback?: string) => void;
   submitDeliveryPartnerRating: (orderId: string, rating: number, feedback?: string, tags?: string[]) => void;
   updateOrderPaymentStatus: (orderId: string, paymentStatus: PaymentStatusType | string, notes?: string) => void;
@@ -451,6 +476,23 @@ interface AppContextProps {
   fetchSupportTickets: () => Promise<void>;
   submitSupportTicket: (ticket: { category: SupportTicket['category']; orderId?: string; subject: string; description: string }) => Promise<{ success: boolean; ticket?: SupportTicket; error?: string }>;
   updateSupportTicket: (id: string, updates: { status?: SupportTicket['status']; adminReply?: string }) => Promise<{ success: boolean; error?: string }>;
+
+  // Real-Time Admin Order Alerts & Complete Details Navigation
+  unreadAdminOrders: Order[];
+  unreadAdminOrderCount: number;
+  markAdminOrderAlertRead: (orderId: string) => void;
+  clearAllAdminOrderAlerts: () => void;
+  focusedAdminOrderId: string | null;
+  setFocusedAdminOrderId: (orderId: string | null) => void;
+  requestedAdminTab: 'settings' | 'whatsapp' | 'analytics' | 'catalog' | 'payments' | 'coupons' | 'franchise' | null;
+  setRequestedAdminTab: (tab: 'settings' | 'whatsapp' | 'analytics' | 'catalog' | 'payments' | 'coupons' | 'franchise' | null) => void;
+  adminOrderSoundEnabled: boolean;
+  setAdminOrderSoundEnabled: (enabled: boolean) => void;
+  adminAudioBlocked: boolean;
+  enableAdminOrderSound: () => Promise<boolean>;
+  testAdminOrderSound: () => Promise<{ played: boolean; blocked: boolean; reason?: string }>;
+  lastConfirmedPlacementOrderId: string | null;
+  clearConfirmedPlacementOrderId: () => void;
 }
 
 const AppContext = createContext<AppContextProps | undefined>(undefined);
@@ -517,6 +559,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Network online/offline status observer
   const [isOffline, setIsOffline] = useState<boolean>(() => !navigator.onLine);
+
+  // Real-Time Admin Order Alert States & Sound Governance
+  const [unreadAdminOrders, setUnreadAdminOrders] = useState<Order[]>([]);
+  const [focusedAdminOrderId, setFocusedAdminOrderId] = useState<string | null>(null);
+  const [requestedAdminTab, setRequestedAdminTab] = useState<'settings' | 'whatsapp' | 'analytics' | 'catalog' | 'payments' | 'coupons' | 'franchise' | null>(null);
+  const [adminOrderSoundEnabled, setAdminOrderSoundEnabledState] = useState<boolean>(() => getAdminOrderSoundEnabled());
+  const [adminAudioBlocked, setAdminAudioBlocked] = useState<boolean>(false);
+  const [lastConfirmedPlacementOrderId, setLastConfirmedPlacementOrderId] = useState<string | null>(null);
+
+  const adminSoundEnabledRef = useRef<boolean>(adminOrderSoundEnabled);
+  useEffect(() => {
+    adminSoundEnabledRef.current = adminOrderSoundEnabled;
+  }, [adminOrderSoundEnabled]);
+
+  const knownAdminOrderIdsRef = useRef<Set<string>>(new Set());
+  const alertedAdminOrderIdsRef = useRef<Set<string>>(new Set(loadPersistedAlertedOrderIds()));
+  const hasInitializedAdminBaselineRef = useRef<boolean>(false);
+
+  const setAdminOrderSoundEnabled = (enabled: boolean) => {
+    setAdminOrderSoundEnabledState(enabled);
+    setAdminOrderSoundEnabledStorage(enabled);
+    if (!enabled) {
+      setAdminAudioBlocked(false);
+    }
+  };
+
+  const enableAdminOrderSound = async (): Promise<boolean> => {
+    setAdminOrderSoundEnabled(true);
+    const res = await unlockAdminOrderAudio();
+    setAdminAudioBlocked(res.blocked);
+    return res.played;
+  };
+
+  const testAdminOrderSound = async () => {
+    const res = await playAdminOrderAlertSound();
+    setAdminAudioBlocked(res.blocked);
+    return res;
+  };
+
+  const markAdminOrderAlertRead = (orderId: string) => {
+    setUnreadAdminOrders(prev => prev.filter(o => String(o.id) !== String(orderId)));
+  };
+
+  const clearAllAdminOrderAlerts = () => {
+    setUnreadAdminOrders([]);
+  };
+
+  const clearConfirmedPlacementOrderId = () => {
+    setLastConfirmedPlacementOrderId(null);
+  };
 
   useEffect(() => {
     const handleOnline = () => setIsOffline(false);
@@ -2581,17 +2673,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  // --- Real-time Orders Synchronization with Supabase Database (Strictly Customer-Isolated) ---
+  // --- Real-time Orders Synchronization with Supabase Database (Strictly Customer-Isolated + Admin Order Alerts) ---
   useEffect(() => {
     let isMounted = true;
     const activeUserId = user?.id || '';
     const activeUserPhone = user?.phone || '';
+    const hasAdminAccess = Boolean(
+      user &&
+      ((isAdmin && isAdminRole(user.role)) || (isSuperAdmin && isSuperAdminRole(user.role)))
+    );
+
+    if (!hasAdminAccess) {
+      hasInitializedAdminBaselineRef.current = false;
+      knownAdminOrderIdsRef.current.clear();
+      setUnreadAdminOrders([]);
+    }
 
     const isVisibleToCurrentUser = (ord: Order) => {
       if (isAdmin || isSuperAdmin) return true;
       if (!activeUserId) return false;
       if (ord.customerId) return ord.customerId === activeUserId;
       return Boolean(activeUserPhone && ord.customerPhone === activeUserPhone);
+    };
+
+    const notifyAdminForIncomingOrders = (incomingOrders: Order[], allowAlert: boolean) => {
+      if (!hasAdminAccess || !Array.isArray(incomingOrders) || incomingOrders.length === 0) return;
+
+      const brandNewOrders: Order[] = [];
+      for (const ord of incomingOrders) {
+        const oid = String(ord?.id || '').trim();
+        if (!oid) continue;
+        if (!knownAdminOrderIdsRef.current.has(oid)) {
+          knownAdminOrderIdsRef.current.add(oid);
+          if (allowAlert && !alertedAdminOrderIdsRef.current.has(oid)) {
+            alertedAdminOrderIdsRef.current.add(oid);
+            brandNewOrders.push(ord);
+          }
+        }
+      }
+
+      if (brandNewOrders.length > 0) {
+        persistAlertedOrderIds(alertedAdminOrderIdsRef.current);
+        setUnreadAdminOrders(prev => {
+          const existingIds = new Set(prev.map(o => String(o.id)));
+          const uniqueIncoming = brandNewOrders.filter(o => !existingIds.has(String(o.id)));
+          return uniqueIncoming.length > 0 ? [...uniqueIncoming, ...prev] : prev;
+        });
+
+        if (adminSoundEnabledRef.current) {
+          playAdminOrderAlertSound().then(res => {
+            if (isMounted && res.blocked) {
+              setAdminAudioBlocked(true);
+            }
+          }).catch(() => {});
+        }
+      }
     };
 
     const loadOrdersFromSupabase = async () => {
@@ -2609,6 +2745,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         if (!isMounted || !result.data) return;
+
+        if (hasAdminAccess) {
+          if (!hasInitializedAdminBaselineRef.current) {
+            // Establish initial known order IDs without triggering false alerts for past orders
+            for (const ord of result.data) {
+              if (ord?.id) knownAdminOrderIdsRef.current.add(String(ord.id));
+            }
+            hasInitializedAdminBaselineRef.current = true;
+          } else {
+            notifyAdminForIncomingOrders(result.data, true);
+          }
+        }
 
         setOrders(prev => {
           const map = new Map<string, Order>();
@@ -2642,6 +2790,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const applyOrderMutation = (eventType: 'INSERT' | 'UPDATE' | 'DELETE', mutOrder: Order) => {
       if (!isMounted || !mutOrder) return;
       if (!isVisibleToCurrentUser(mutOrder)) return;
+
+      if (hasAdminAccess && eventType === 'INSERT') {
+        notifyAdminForIncomingOrders([mutOrder], hasInitializedAdminBaselineRef.current);
+        hasInitializedAdminBaselineRef.current = true;
+      }
+
       setOrders(prev => {
         let next: Order[];
         if (eventType === 'INSERT') {
@@ -2675,7 +2829,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        // Recover missed orders when Realtime reconnects
+        if (isMounted && status === 'SUBSCRIBED' && hasAdminAccess && hasInitializedAdminBaselineRef.current) {
+          loadOrdersFromSupabase();
+        }
+      });
 
     // Listen on matching LIVE_ORDERS_CHANNEL for immediate broadcast order mutations
     const liveOrdersBroadcastChannel = supabase
@@ -2690,17 +2849,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
       .subscribe();
 
+    // Lightweight polling fallback (~15s) for Admin/SuperAdmin if Realtime drops or is unavailable
+    const adminPollingInterval = hasAdminAccess
+      ? setInterval(() => {
+          if (isMounted && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
+            loadOrdersFromSupabase();
+          }
+        }, 15_000)
+      : null;
+
     const handleWindowFocusRefresh = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         loadOrdersFromSupabase();
       }
     };
+    const handleReconnectRefresh = () => {
+      if (isMounted) {
+        loadOrdersFromSupabase();
+      }
+    };
+
     window.addEventListener('focus', handleWindowFocusRefresh);
+    window.addEventListener('online', handleReconnectRefresh);
     document.addEventListener('visibilitychange', handleWindowFocusRefresh);
 
     return () => {
       isMounted = false;
+      if (adminPollingInterval) clearInterval(adminPollingInterval);
       window.removeEventListener('focus', handleWindowFocusRefresh);
+      window.removeEventListener('online', handleReconnectRefresh);
       document.removeEventListener('visibilitychange', handleWindowFocusRefresh);
       supabase.removeChannel(ordersChannel);
       supabase.removeChannel(liveOrdersBroadcastChannel);
@@ -5694,6 +5871,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     saveOrderToSupabase(newOrder).then(res => {
       if (res.success) {
         console.log('[Supabase] Checkout order successfully stored in database:', newOrder.id);
+        setLastConfirmedPlacementOrderId(newOrder.id);
         if (res.order) {
           const syncedOrder = { ...newOrder, ...res.order };
           setOrders(prev => {
@@ -6098,7 +6276,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       targetOrder && 
       (targetOrder.customerId === user.id || targetOrder.customerPhone === user.phone || isAuthorizedAdminPhone(user.phone));
 
-    if (!isSystemSimulation && !isCustomerCancellingOwnOrder && !checkSuperAdminPermission(`Change Order Status to "${status}"`)) return;
+    if (!isSystemSimulation && !isCustomerCancellingOwnOrder && !isStrictAdminSession() && !checkSuperAdminPermission(`Change Order Status to "${status}"`)) return;
     let orderDescription = 'Feast';
 
     setOrders(prev => {
@@ -6486,6 +6664,182 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: true, count: previousCount };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Failed to clear order history' };
+    }
+  };
+
+  /**
+   * Authoritatively refreshes orders list from backend/Supabase database.
+   */
+  const refreshOrders = async (): Promise<{ success: boolean; error?: string }> => {
+    try {
+      const hasAdminPrivilege = Boolean(user && isAdmin && isAdminRole(user.role));
+      const result = hasAdminPrivilege
+        ? await fetchAllOrdersFromSupabase(true)
+        : await fetchUserOrdersFromSupabase(user?.phone || '', true, user?.id);
+
+      if (result.error) {
+        return {
+          success: false,
+          error: typeof result.error === 'string' ? result.error : result.error?.message || 'Unable to refresh orders'
+        };
+      }
+
+      if (Array.isArray(result.data)) {
+        const sorted = [...result.data].sort(
+          (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+        );
+        setOrders(sorted);
+        if (user?.id) {
+          setUserScopedItem(user.id, 'orders', sorted);
+        }
+      }
+
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Failed to refresh orders list.' };
+    }
+  };
+
+  /**
+   * Admin-only reversible archival of order receipts (preserves original orders, payment records, revenue totals & reports).
+   * Never reports success unless authorized backend/database persistence actually succeeds.
+   */
+  const archiveOrderReceipts = async (orderIds: string[]) => {
+    const cleanIds = Array.from(new Set((orderIds || []).map(id => String(id || '').trim()).filter(Boolean)));
+    if (cleanIds.length === 0) {
+      return { success: false, error: 'Please select at least one receipt.' };
+    }
+
+    const canManageReceipts = Boolean(user && isAdmin && isAdminRole(user.role) && hasActiveAdminJwtSession());
+    if (!canManageReceipts) {
+      return {
+        success: false,
+        error: 'Unauthorized: Only an authenticated Admin or Super Admin session can archive or delete receipts.'
+      };
+    }
+
+    try {
+      const token = (await getActiveAuthToken()) || getStoredAuthToken();
+      if (!token) {
+        return {
+          success: false,
+          error: 'Active Admin authentication token missing. Please re-authenticate as Admin.'
+        };
+      }
+
+      const resp = await fetch('/api/admin/receipts/archive', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ orderIds: cleanIds })
+      });
+
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || !json?.success) {
+        return {
+          success: false,
+          archivedIds: json?.archivedIds || [],
+          failed: json?.failed || [],
+          supabaseSynced: Boolean(json?.supabaseSynced),
+          blocker: Boolean(json?.blocker),
+          error: json?.error || `Server rejected receipt archival request (HTTP ${resp.status}).`
+        };
+      }
+
+      try {
+        const { invalidateOrders } = await import('../utils/tanstackQuery');
+        invalidateOrders();
+      } catch {}
+
+      await refreshOrders();
+      addAuditLog(
+        'Receipt Archived',
+        `Admin archived ${cleanIds.length} receipt(s) reversibly while preserving original orders and financial history.`
+      );
+
+      return {
+        success: true,
+        archivedIds: json.archivedIds || cleanIds,
+        supabaseSynced: Boolean(json.supabaseSynced)
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Network error while archiving receipts.'
+      };
+    }
+  };
+
+  /**
+   * Admin-only restore of previously archived receipts.
+   */
+  const restoreOrderReceipts = async (orderIds: string[]) => {
+    const cleanIds = Array.from(new Set((orderIds || []).map(id => String(id || '').trim()).filter(Boolean)));
+    if (cleanIds.length === 0) {
+      return { success: false, error: 'Please select at least one archived receipt.' };
+    }
+
+    const canManageReceipts = Boolean(user && isAdmin && isAdminRole(user.role) && hasActiveAdminJwtSession());
+    if (!canManageReceipts) {
+      return {
+        success: false,
+        error: 'Unauthorized: Only an authenticated Admin or Super Admin session can restore archived receipts.'
+      };
+    }
+
+    try {
+      const token = (await getActiveAuthToken()) || getStoredAuthToken();
+      if (!token) {
+        return {
+          success: false,
+          error: 'Active Admin authentication token missing. Please re-authenticate as Admin.'
+        };
+      }
+
+      const resp = await fetch('/api/admin/receipts/restore', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ orderIds: cleanIds })
+      });
+
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || !json?.success) {
+        return {
+          success: false,
+          restoredIds: json?.restoredIds || [],
+          failed: json?.failed || [],
+          supabaseSynced: Boolean(json?.supabaseSynced),
+          blocker: Boolean(json?.blocker),
+          error: json?.error || `Server rejected receipt restore request (HTTP ${resp.status}).`
+        };
+      }
+
+      try {
+        const { invalidateOrders } = await import('../utils/tanstackQuery');
+        invalidateOrders();
+      } catch {}
+
+      await refreshOrders();
+      addAuditLog(
+        'Receipt Restored',
+        `Admin restored ${cleanIds.length} archived receipt(s) to the active receipt list.`
+      );
+
+      return {
+        success: true,
+        restoredIds: json.restoredIds || cleanIds,
+        supabaseSynced: Boolean(json.supabaseSynced)
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Network error while restoring receipts.'
+      };
     }
   };
 
@@ -7966,7 +8320,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       appliedCoupon, applyCouponCode, removeCouponCode,
       deliveryPartnerTip, setDeliveryPartnerTip,
       orderInstructions, setOrderInstructions,
-      orders, createNewOrder, reorderItems, reorderWithLiveValidation, changeOrderStatus, cancelOrder, removeOrder, clearOrderHistory, submitOrderRating, submitDeliveryPartnerRating, updateOrderPaymentStatus,
+      orders, createNewOrder, reorderItems, reorderWithLiveValidation, changeOrderStatus, cancelOrder, removeOrder, clearOrderHistory, refreshOrders, archiveOrderReceipts, restoreOrderReceipts, submitOrderRating, submitDeliveryPartnerRating, updateOrderPaymentStatus,
       activeTrackingOrder, setActiveTrackingOrder, deliveryRouteProgress,
       deliveryPartner, registerAsPartner, partnerOtpVerify, updatePartnerAvailability,
       partnerAcceptOrder, partnerRejectOrder, partnerCompleteDelivery,
@@ -8031,7 +8385,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       supportTickets,
       fetchSupportTickets,
       submitSupportTicket,
-      updateSupportTicket
+      updateSupportTicket,
+
+      // Real-Time Admin Order Alerts & Complete Details Navigation
+      unreadAdminOrders,
+      unreadAdminOrderCount: unreadAdminOrders.length,
+      markAdminOrderAlertRead,
+      clearAllAdminOrderAlerts,
+      focusedAdminOrderId,
+      setFocusedAdminOrderId,
+      requestedAdminTab,
+      setRequestedAdminTab,
+      adminOrderSoundEnabled,
+      setAdminOrderSoundEnabled,
+      adminAudioBlocked,
+      enableAdminOrderSound,
+      testAdminOrderSound,
+      lastConfirmedPlacementOrderId,
+      clearConfirmedPlacementOrderId
   }), [
     darkMode, currentPage, selectedFoodItem, pageHistory, currentTheme, cartSuccessAnimation, isOffline,
     user, language, otpCode, isPasswordRecoveryMode, authRecoveryError, referralSettings, storePaymentSettings,
@@ -8042,7 +8413,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     designatedAdmins, banners, notifications, notificationPermission, orderUpdatesEnabled, promotionalAlertsEnabled,
     deliveryUpdatesEnabled, scheduledNotifications, nuvvoPoints, pointsToRedeem, pointsHistory, restaurantReviews,
     addresses, payoutEmails, merchantPayouts, adminSaveConfirmation, isSavingConfirmedAction, adminSaveAlert,
-    storeOperationsConfig, supportTickets
+    storeOperationsConfig, supportTickets,
+    unreadAdminOrders, focusedAdminOrderId, requestedAdminTab, adminOrderSoundEnabled, adminAudioBlocked,
+    lastConfirmedPlacementOrderId
   ]);
 
   return (

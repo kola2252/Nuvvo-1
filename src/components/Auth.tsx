@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { motion } from 'motion/react';
 import { 
@@ -47,6 +47,84 @@ export default function Auth() {
   } = useApp();
 
   const t = translations[language] || translations.en;
+  const authViewportRef = useRef<HTMLDivElement | null>(null);
+  const focusScrollTimerRef = useRef<number | null>(null);
+
+  // Measure actual fixed bottom navigation bar height and mobile visualViewport keyboard overlap
+  useEffect(() => {
+    const container = authViewportRef.current;
+    if (!container || typeof window === 'undefined') return;
+
+    const updateLayoutOffsets = () => {
+      const navEl = document.querySelector('nav.fixed.bottom-0') as HTMLElement | null;
+      const navHeight = navEl ? Math.ceil(navEl.getBoundingClientRect().height) : 72;
+      container.style.setProperty('--nuvvo-bottom-nav-height', `${Math.max(60, navHeight)}px`);
+
+      const vv = window.visualViewport;
+      if (vv) {
+        const obscuredBottom = Math.max(0, Math.round(window.innerHeight - (vv.height + vv.offsetTop)));
+        container.style.setProperty('--nuvvo-keyboard-inset', `${obscuredBottom}px`);
+      } else {
+        container.style.setProperty('--nuvvo-keyboard-inset', '0px');
+      }
+    };
+
+    updateLayoutOffsets();
+
+    const navEl = document.querySelector('nav.fixed.bottom-0') as HTMLElement | null;
+    let navObserver: ResizeObserver | null = null;
+    if (navEl && typeof ResizeObserver !== 'undefined') {
+      navObserver = new ResizeObserver(updateLayoutOffsets);
+      navObserver.observe(navEl);
+    }
+
+    window.addEventListener('resize', updateLayoutOffsets);
+    window.addEventListener('orientationchange', updateLayoutOffsets);
+    const vv = window.visualViewport;
+    if (vv) {
+      vv.addEventListener('resize', updateLayoutOffsets);
+      vv.addEventListener('scroll', updateLayoutOffsets);
+    }
+
+    return () => {
+      if (navObserver) navObserver.disconnect();
+      window.removeEventListener('resize', updateLayoutOffsets);
+      window.removeEventListener('orientationchange', updateLayoutOffsets);
+      if (vv) {
+        vv.removeEventListener('resize', updateLayoutOffsets);
+        vv.removeEventListener('scroll', updateLayoutOffsets);
+      }
+      if (focusScrollTimerRef.current !== null) {
+        window.clearTimeout(focusScrollTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Keep focused form fields visible above soft keyboard and fixed bottom navigation bar
+  const handleAuthFieldFocus = useCallback((e: React.FocusEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    const tag = target.tagName;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA') return;
+    if (tag === 'INPUT' && (target as HTMLInputElement).type === 'checkbox') return;
+
+    if (focusScrollTimerRef.current !== null) {
+      window.clearTimeout(focusScrollTimerRef.current);
+    }
+    focusScrollTimerRef.current = window.setTimeout(() => {
+      try {
+        const navEl = document.querySelector('nav.fixed.bottom-0') as HTMLElement | null;
+        const navHeight = navEl ? Math.ceil(navEl.getBoundingClientRect().height) : 72;
+        const visibleBottom = (window.visualViewport?.height ?? window.innerHeight) - navHeight - 16;
+        const rect = target.getBoundingClientRect();
+        if (rect.bottom > visibleBottom || rect.top < 12) {
+          target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        }
+      } catch {
+        // Ignore non-critical scroll errors in constrained WebViews
+      }
+    }, 220);
+  }, []);
 
   // Primary Role selection: Customer | Admin | Franchise (internal delivery managed via admin)
   const [roleOption, setRoleOption] = useState<string>(() => {
@@ -470,11 +548,14 @@ export default function Auth() {
   };
 
   return (
-    <div className="flex items-center justify-center min-h-screen min-h-[100dvh] w-full bg-slate-50 dark:bg-zinc-950 p-3 sm:p-4 transition-colors duration-300">
-      <div className="w-full max-w-md sm:max-w-lg bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800 rounded-3xl shadow-2xl overflow-hidden">
+    <div ref={authViewportRef} className="nuvvo-auth-viewport bg-slate-50 dark:bg-zinc-950 transition-colors duration-300">
+      <div
+        onFocusCapture={handleAuthFieldFocus}
+        className="nuvvo-auth-card w-full max-w-md sm:max-w-lg bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800 rounded-3xl shadow-2xl overflow-hidden"
+      >
         
         {/* Banner with Logo branding */}
-        <div className="bg-gradient-to-b from-[#FAF8F5] to-white dark:from-zinc-900 dark:to-zinc-950 p-6 text-center relative border-b dark:border-zinc-800">
+        <div className="bg-gradient-to-b from-[#FAF8F5] to-white dark:from-zinc-900 dark:to-zinc-950 p-4 sm:p-6 text-center relative border-b dark:border-zinc-800">
           <div className="absolute top-4 right-4 text-zinc-300 dark:text-zinc-700 text-3xl opacity-30 select-none">✨</div>
           <NuvvoLogo size="md" showText={true} animate={false} />
           <p className="text-[9px] font-bold font-mono tracking-widest text-zinc-400 uppercase mt-2">{t.secureGateway}</p>
@@ -542,7 +623,7 @@ export default function Auth() {
           </div>
         </div>
 
-        <div className="p-6">
+        <div className="p-4 sm:p-6">
           {/* Universal Error Message Banner */}
           {errorMsg && (
             <div className="mb-4 bg-rose-50 dark:bg-rose-950/25 border border-rose-200 dark:border-rose-900/40 text-rose-600 dark:text-rose-400 text-xs p-3.5 rounded-2xl font-medium flex flex-col gap-2 shadow-xs animate-fadeIn">

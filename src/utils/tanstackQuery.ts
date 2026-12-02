@@ -51,11 +51,21 @@ export const tanstackQueryClient = new QueryClient({
       gcTime: 10 * 60 * 1000, // 10 minutes cache retention (formerly cacheTime in v4)
       refetchOnWindowFocus: false, // Prevents aggressive tab-switch refetches
       refetchOnReconnect: true,
-      retry: 1,
-      retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 10000),
+      retry: (failureCount, error: any) => {
+        if (failureCount >= 2) return false;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+        const msg = String(error?.message || error || '');
+        // Never retry client validation/auth/rate-limit errors (4xx)
+        if (/\b4\d\d\b|Unauthorized|Forbidden|429|Rate exceeded/i.test(msg)) {
+          return false;
+        }
+        return true;
+      },
+      retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 8000),
     },
     mutations: {
-      retry: 1,
+      // Never blindly retry order creation, payment, or write mutations
+      retry: 0,
     },
   },
 });

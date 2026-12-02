@@ -17,6 +17,7 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { apiFrequencyMonitor } from './apiLogger';
+import { recordDiagnostic } from './stabilityMonitor';
 
 export const FIVE_MINUTE_CACHE_MS = 5 * 60 * 1000; // 300,000 ms (5 minutes)
 
@@ -194,6 +195,11 @@ class QueryClientImpl {
       }
     }
 
+    // 3b. Offline Guard: Return stale cached data immediately when offline instead of failing unnecessarily
+    if (typeof navigator !== 'undefined' && navigator.onLine === false && existing && existing.data !== undefined) {
+      return existing.data as T;
+    }
+
     // 4. Execute Fetch
     const fetchPromise = (async () => {
       let attempts = 0;
@@ -223,19 +229,30 @@ class QueryClientImpl {
           lastErr = err;
           attempts++;
 
+          const errMsg = String(err?.message || err || '');
+
           // Check if rate limited (429 or RESOURCE_EXHAUSTED)
-          const isRateLimit = String(err?.message || err).includes('429') ||
-                              String(err?.message || err).includes('Rate exceeded') ||
-                              String(err?.message || err).includes('RESOURCE_EXHAUSTED');
+          const isRateLimit = errMsg.includes('429') ||
+                              errMsg.includes('Rate exceeded') ||
+                              errMsg.includes('RESOURCE_EXHAUSTED');
           if (isRateLimit) {
             this.recordRateLimit(key, 30_000);
             if (existing && existing.data !== undefined) {
               return existing.data as T;
             }
+            break;
+          }
+
+          // Never retry HTTP 4xx client/auth errors or when explicitly offline
+          const isClientError = /\(4\d\d\)|401|403|404|400|409/.test(errMsg);
+          const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+          if (isClientError || isOfflineNow) {
+            break;
           }
 
           if (attempts <= retryCount) {
-            await new Promise(r => setTimeout(r, 800 * attempts));
+            const backoffMs = Math.min(800 * 2 ** (attempts - 1), 4000);
+            await new Promise(r => setTimeout(r, backoffMs));
           }
         }
       }
@@ -398,12 +415,48 @@ export async function fetchWithCache<T = any>(
   const existingData = !config?.force ? queryClient.getQueryData<T>(queryKey) : undefined;
   let wasNetworkFetched = false;
 
+  const isSafeReadMethod = method === 'GET' || method === 'HEAD';
+
   const result = await queryClient.fetchQuery<T>({
     queryKey,
     queryFn: async () => {
       wasNetworkFetched = true;
       const netStart = Date.now();
-      const res = await fetch(url, options);
+
+      const hasAbortController = typeof AbortController !== 'undefined';
+      const controller = hasAbortController && !options?.signal ? new AbortController() : null;
+      const timeoutMs = 15_000;
+      const timerId = controller
+        ? setTimeout(() => {
+            try {
+              controller.abort();
+            } catch {}
+          }, timeoutMs)
+        : null;
+
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          ...options,
+          ...(controller ? { signal: controller.signal } : {})
+        });
+      } catch (netErr: any) {
+        if (timerId) clearTimeout(timerId);
+        const isAbort = netErr?.name === 'AbortError';
+        const errMsg = isAbort ? `Request timed out after ${timeoutMs / 1000}s` : (netErr?.message || 'Network request failed');
+        apiFrequencyMonitor.recordRequest(url, method, caller, {
+          durationMs: Date.now() - netStart,
+          statusCode: 0,
+          isError: true,
+          cacheHit: false,
+          errorMessage: errMsg
+        });
+        recordDiagnostic('apiCache', `${method} ${url}: ${errMsg}`, 'warning');
+        throw new Error(errMsg);
+      } finally {
+        if (timerId) clearTimeout(timerId);
+      }
+
       const durationMs = Date.now() - netStart;
 
       if (res.status === 429) {
@@ -415,6 +468,7 @@ export async function fetchWithCache<T = any>(
           cacheHit: false,
           errorMessage: '429 Rate exceeded: cooldown initiated'
         });
+        recordDiagnostic('apiCache', `429 rate limit on ${url}`, 'warning');
         throw new Error('429 Rate exceeded: cooldown initiated');
       }
       if (!res.ok) {
@@ -426,6 +480,9 @@ export async function fetchWithCache<T = any>(
           cacheHit: false,
           errorMessage: text
         });
+        if (res.status >= 500) {
+          recordDiagnostic('apiCache', `HTTP ${res.status} on ${url}`, 'warning');
+        }
         throw new Error(`Fetch error (${res.status}): ${text}`);
       }
 
@@ -436,11 +493,20 @@ export async function fetchWithCache<T = any>(
         isError: false,
         cacheHit: isServerCacheHit
       });
-      return res.json();
+
+      const rawText = await res.text();
+      if (!rawText) {
+        return null as unknown as T;
+      }
+      try {
+        return JSON.parse(rawText) as T;
+      } catch {
+        throw new Error(`Invalid JSON response received from ${url}`);
+      }
     },
     staleTime,
     force: config?.force ?? false,
-    retry: config?.retry ?? 1
+    retry: isSafeReadMethod ? Math.min(config?.retry ?? 1, 2) : 0
   });
 
   if (!wasNetworkFetched && existingData !== undefined) {

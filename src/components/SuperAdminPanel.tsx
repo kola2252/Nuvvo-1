@@ -16,6 +16,7 @@ import { isSuperAdminRole, normalizeAdminPhoneInput, normalizeAdminPhoneDigits, 
 import AdminCatalogManager from './AdminCatalogManager';
 import AdminEmailTool from './AdminEmailTool';
 import AdminWhatsAppSettings from './AdminWhatsAppSettings';
+import AdminOrderDetailsModal from './AdminOrderDetailsModal';
 import { 
   ShieldCheck, ShieldAlert, KeyRound, Radio, Trash, RefreshCw, Layers, 
   AlertTriangle, Filter, Search, CheckCircle, XCircle, UserPlus, 
@@ -90,6 +91,11 @@ export default function SuperAdminPanel() {
   const [superAdminVerifying, setSuperAdminVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [selectedMailToPreview, setSelectedMailToPreview] = useState<any | null>(null);
+  const [selectedSuperOrderId, setSelectedSuperOrderId] = useState<string | null>(null);
+  const selectedSuperOrder = useMemo(
+    () => orders.find(o => String(o.id) === String(selectedSuperOrderId)) || null,
+    [orders, selectedSuperOrderId]
+  );
   
   // Dashboard Tabs
   const [activeSection, setActiveSection] = useState<'command' | 'vendors' | 'onboard' | 'riders' | 'logs' | 'whatsapp' | 'banners' | 'analytics' | 'operations' | 'campaigns' | 'permissions'>(() => {
@@ -1706,12 +1712,20 @@ export default function SuperAdminPanel() {
                           </button>
                         )}
 
-                        <div className="flex items-center justify-between pt-2 border-t border-zinc-150 dark:border-zinc-850/60">
+                        <div className="flex items-center justify-between pt-2 border-t border-zinc-150 dark:border-zinc-850/60 gap-1 flex-wrap">
                           <strong className="text-xs font-black font-mono text-zinc-850 dark:text-zinc-100">
                             ₹{order.finalAmount}
                           </strong>
 
-                          <div className="flex items-center gap-1">
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedSuperOrderId(order.id)}
+                              className="bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-extrabold text-[8px] px-2 py-1 rounded-lg uppercase cursor-pointer transition"
+                              title="View Complete Order Details, Items, Address & Maps Directions"
+                            >
+                              Details
+                            </button>
                             {currentColumn === 'pending' && (
                               <>
                                 <button
@@ -7791,6 +7805,11 @@ export default function SuperAdminPanel() {
           </div>
         </div>
       )}
+
+      <AdminOrderDetailsModal
+        order={selectedSuperOrder}
+        onClose={() => setSelectedSuperOrderId(null)}
+      />
 
     </div>
   );
