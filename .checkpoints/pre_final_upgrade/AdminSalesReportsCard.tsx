@@ -1,0 +1,422 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Admin Sales Reports Card
+ * Aggregates real persisted orders (preserving financial records even if receipts are archived).
+ */
+
+import React, { useMemo, useState } from 'react';
+import { FileSpreadsheet, FileText, BarChart3 } from 'lucide-react';
+import { jsPDF } from 'jspdf';
+import { useApp } from '../context/AppContext';
+import { isAdminRole } from '../config/authConfig';
+import { Order } from '../types';
+
+type ReportPeriod = 'daily' | 'weekly' | 'monthly' | 'all';
+
+function isOrderInPeriod(order: Order, period: ReportPeriod, nowMs: number): boolean {
+  if (period === 'all') return true;
+  const rawDate = order.date || (order as any).created_at;
+  if (!rawDate) return false;
+  const ts = new Date(rawDate).getTime();
+  if (!Number.isFinite(ts) || ts <= 0) return false;
+
+  if (period === 'daily') {
+    const orderDate = new Date(ts);
+    const today = new Date(nowMs);
+    return (
+      orderDate.getFullYear() === today.getFullYear() &&
+      orderDate.getMonth() === today.getMonth() &&
+      orderDate.getDate() === today.getDate()
+    );
+  }
+  const days = period === 'weekly' ? 7 : 30;
+  return nowMs - ts <= days * 24 * 60 * 60 * 1000;
+}
+
+function escapeCsvCell(value: string | number): string {
+  const str = String(value ?? '');
+  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export default function AdminSalesReportsCard() {
+  const { orders, restaurants, user, isAdmin } = useApp();
+  const [period, setPeriod] = useState<ReportPeriod>('monthly');
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+
+  const canViewReports = Boolean(isAdmin && isAdminRole(user?.role));
+
+  const report = useMemo(() => {
+    const nowMs = Date.now();
+    const filtered = (orders || []).filter(o => isOrderInPeriod(o, period, nowMs));
+
+    let completedCount = 0;
+    let cancelledCount = 0;
+    let pendingCount = 0;
+    let totalRevenue = 0;
+    let totalDeliveryCharges = 0;
+
+    const byRestaurant = new Map<string, { name: string; orders: number; revenue: number; deliveryCharges: number }>();
+    const byItem = new Map<string, { name: string; quantity: number; revenue: number }>();
+
+    for (const ord of filtered) {
+      const status = String(ord.status || '').toLowerCase();
+      const isCancelled = status === 'cancelled' || status === 'rejected';
+      const isCompleted = status === 'delivered';
+
+      if (isCancelled) {
+        cancelledCount += 1;
+      } else if (isCompleted) {
+        completedCount += 1;
+      } else {
+        pendingCount += 1;
+      }
+
+      if (isCancelled) continue;
+
+      const amount = Number(ord.finalAmount ?? ord.totalAmount ?? ord.subtotal ?? 0) || 0;
+      const deliveryFee = Number(ord.deliveryFee ?? 0) || 0;
+      totalRevenue += amount;
+      totalDeliveryCharges += deliveryFee;
+
+      const restId = String(ord.restaurantId || ord.items?.[0]?.foodItem?.restaurantId || 'unknown');
+      const matchedRest = restaurants.find(r => r.id === restId);
+      const restName =
+        ord.restaurantName ||
+        matchedRest?.name ||
+        (ord.items?.[0]?.foodItem as any)?.restaurantName ||
+        'Nuvvo Kitchen Partner';
+
+      const prevRest = byRestaurant.get(restId) || { name: restName, orders: 0, revenue: 0, deliveryCharges: 0 };
+      prevRest.orders += 1;
+      prevRest.revenue += amount;
+      prevRest.deliveryCharges += deliveryFee;
+      byRestaurant.set(restId, prevRest);
+
+      if (Array.isArray(ord.items)) {
+        for (const entry of ord.items) {
+          const itemName = String(entry?.foodItem?.name || 'Dish').trim();
+          const qty = Math.max(1, Number(entry?.quantity || 1));
+          const unitPrice = Number(entry?.foodItem?.discountPrice || entry?.foodItem?.price || 0);
+          const lineTotal = unitPrice * qty;
+          const prevItem = byItem.get(itemName) || { name: itemName, quantity: 0, revenue: 0 };
+          prevItem.quantity += qty;
+          prevItem.revenue += lineTotal;
+          byItem.set(itemName, prevItem);
+        }
+      }
+    }
+
+    const restaurantRows = Array.from(byRestaurant.values()).sort((a, b) => b.revenue - a.revenue);
+    const itemRows = Array.from(byItem.values()).sort((a, b) => b.quantity - a.quantity || b.revenue - a.revenue);
+
+    return {
+      filteredOrders: filtered,
+      totalOrders: filtered.length,
+      completedCount,
+      pendingCount,
+      cancelledCount,
+      totalRevenue: Math.round(totalRevenue),
+      totalDeliveryCharges: Math.round(totalDeliveryCharges),
+      restaurantRows,
+      itemRows
+    };
+  }, [orders, restaurants, period]);
+
+  if (!canViewReports) return null;
+
+  const periodLabel =
+    period === 'daily'
+      ? 'Daily (Today)'
+      : period === 'weekly'
+      ? 'Weekly (Last 7 Days)'
+      : period === 'monthly'
+      ? 'Monthly (Last 30 Days)'
+      : 'All Recorded Orders';
+
+  const handleExportCsv = () => {
+    const lines: string[] = [
+      ['Nuvvo Sales Report', periodLabel, `Generated ${new Date().toLocaleString('en-IN')}`].map(escapeCsvCell).join(','),
+      '',
+      ['Metric', 'Value'].join(','),
+      ['Total Orders', report.totalOrders].join(','),
+      ['Completed Orders', report.completedCount].join(','),
+      ['Pending Orders', report.pendingCount].join(','),
+      ['Cancelled Orders', report.cancelledCount].join(','),
+      ['Total Revenue (INR)', report.totalRevenue].join(','),
+      ['Total Delivery Charges (INR)', report.totalDeliveryCharges].join(','),
+      '',
+      ['Restaurant Sales', 'Orders', 'Revenue (INR)', 'Delivery Charges (INR)'].join(','),
+      ...report.restaurantRows.map(r =>
+        [r.name, r.orders, Math.round(r.revenue), Math.round(r.deliveryCharges)].map(escapeCsvCell).join(',')
+      ),
+      '',
+      ['Food Item Sales', 'Quantity Sold', 'Item Revenue (INR)'].join(','),
+      ...report.itemRows.map(it =>
+        [it.name, it.quantity, Math.round(it.revenue)].map(escapeCsvCell).join(',')
+      ),
+      '',
+      ['Order ID', 'Date', 'Customer', 'Restaurant', 'Status', 'Payment Method', 'Delivery Fee (INR)', 'Final Amount (INR)', 'Receipt Archived'].join(','),
+      ...report.filteredOrders.map(o =>
+        [
+          o.id,
+          o.date || '',
+          o.customerName || 'Customer',
+          o.restaurantName || 'Nuvvo Kitchen Partner',
+          o.status,
+          o.paymentMethod || 'UPI',
+          Number(o.deliveryFee ?? 0),
+          Number(o.finalAmount ?? o.totalAmount ?? o.subtotal ?? 0),
+          o.receiptArchived ? 'Yes' : 'No'
+        ].map(escapeCsvCell).join(',')
+      )
+    ];
+
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `nuvvo-sales-report-${period}-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setExportNotice(`Exported CSV (${periodLabel}) from ${report.totalOrders} saved orders.`);
+    setTimeout(() => setExportNotice(null), 4000);
+  };
+
+  const handleExportPdf = () => {
+    const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+    let y = 44;
+
+    doc.setFontSize(15);
+    doc.text('Nuvvo Sales & Operations Report', 40, y);
+    y += 18;
+    doc.setFontSize(10);
+    doc.text(`Period: ${periodLabel}  |  Generated: ${new Date().toLocaleString('en-IN')}`, 40, y);
+    y += 22;
+
+    doc.setFontSize(11);
+    doc.text('Order & Revenue Summary', 40, y);
+    y += 15;
+    doc.setFontSize(10);
+    doc.text(
+      `Total Orders: ${report.totalOrders}   Completed: ${report.completedCount}   Pending: ${report.pendingCount}   Cancelled: ${report.cancelledCount}`,
+      40,
+      y
+    );
+    y += 14;
+    doc.text(
+      `Total Revenue: INR ${report.totalRevenue}   Total Delivery Charges: INR ${report.totalDeliveryCharges}`,
+      40,
+      y
+    );
+    y += 24;
+
+    doc.setFontSize(11);
+    doc.text('Restaurant-wise Sales', 40, y);
+    y += 14;
+    doc.setFontSize(9);
+    if (report.restaurantRows.length === 0) {
+      doc.text('No active order revenue recorded in this period.', 40, y);
+      y += 14;
+    } else {
+      for (const r of report.restaurantRows.slice(0, 20)) {
+        if (y > 760) {
+          doc.addPage();
+          y = 44;
+        }
+        doc.text(`${r.name}  -  Orders: ${r.orders}, Revenue: INR ${Math.round(r.revenue)}, Delivery: INR ${Math.round(r.deliveryCharges)}`, 40, y);
+        y += 13;
+      }
+    }
+
+    y += 12;
+    if (y > 740) {
+      doc.addPage();
+      y = 44;
+    }
+    doc.setFontSize(11);
+    doc.text('Top Food Item-wise Sales', 40, y);
+    y += 14;
+    doc.setFontSize(9);
+    if (report.itemRows.length === 0) {
+      doc.text('No food item sales recorded in this period.', 40, y);
+    } else {
+      for (const item of report.itemRows.slice(0, 25)) {
+        if (y > 760) {
+          doc.addPage();
+          y = 44;
+        }
+        doc.text(`${item.name}  -  Qty: ${item.quantity}, Sales: INR ${Math.round(item.revenue)}`, 40, y);
+        y += 13;
+      }
+    }
+
+    doc.save(`nuvvo-sales-report-${period}-${new Date().toISOString().slice(0, 10)}.pdf`);
+    setExportNotice(`Exported PDF (${periodLabel}) from ${report.totalOrders} saved orders.`);
+    setTimeout(() => setExportNotice(null), 4000);
+  };
+
+  return (
+    <section
+      data-testid="admin-sales-reports-card"
+      className="bg-white dark:bg-zinc-900 rounded-3xl p-5 border border-slate-200/90 dark:border-zinc-800 shadow-sm space-y-4 text-left"
+    >
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-zinc-800">
+        <div>
+          <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-50 flex items-center gap-2">
+            <BarChart3 className="w-4 h-4 text-orange-500" />
+            <span>Sales &amp; Order Reports</span>
+          </h4>
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+            Calculated directly from saved orders (archived receipts do not affect revenue or order history).
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {([
+            { id: 'daily', label: 'Daily' },
+            { id: 'weekly', label: 'Weekly' },
+            { id: 'monthly', label: 'Monthly' },
+            { id: 'all', label: 'All' }
+          ] as { id: ReportPeriod; label: string }[]).map(tab => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setPeriod(tab.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                period === tab.id
+                  ? 'bg-orange-600 text-white'
+                  : 'bg-slate-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        <div className="p-3 rounded-2xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-800/40">
+          <span className="text-[10px] font-bold text-zinc-500 block">Total Orders</span>
+          <span className="text-base font-black text-zinc-900 dark:text-zinc-50 font-mono tabular-nums">{report.totalOrders}</span>
+        </div>
+        <div className="p-3 rounded-2xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-800/40">
+          <span className="text-[10px] font-bold text-zinc-500 block">Completed</span>
+          <span className="text-base font-black text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">{report.completedCount}</span>
+        </div>
+        <div className="p-3 rounded-2xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-800/40">
+          <span className="text-[10px] font-bold text-zinc-500 block">Pending / Active</span>
+          <span className="text-base font-black text-amber-600 dark:text-amber-400 font-mono tabular-nums">{report.pendingCount}</span>
+        </div>
+        <div className="p-3 rounded-2xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-800/40">
+          <span className="text-[10px] font-bold text-zinc-500 block">Cancelled</span>
+          <span className="text-base font-black text-rose-600 dark:text-rose-400 font-mono tabular-nums">{report.cancelledCount}</span>
+        </div>
+        <div className="p-3 rounded-2xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-800/40">
+          <span className="text-[10px] font-bold text-zinc-500 block">Total Revenue</span>
+          <span className="text-base font-black text-zinc-900 dark:text-zinc-50 font-mono tabular-nums">₹{report.totalRevenue}</span>
+        </div>
+        <div className="p-3 rounded-2xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-800/40">
+          <span className="text-[10px] font-bold text-zinc-500 block">Delivery Charges</span>
+          <span className="text-base font-black text-zinc-900 dark:text-zinc-50 font-mono tabular-nums">₹{report.totalDeliveryCharges}</span>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+          {exportNotice || ''}
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="export-sales-csv-btn"
+            onClick={handleExportCsv}
+            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>Export CSV / Excel</span>
+          </button>
+          <button
+            type="button"
+            data-testid="export-sales-pdf-btn"
+            onClick={handleExportPdf}
+            className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-900 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Export PDF</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
+        <div className="rounded-2xl border border-slate-200/80 dark:border-zinc-800 overflow-hidden">
+          <div className="px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-800/60 border-b border-slate-200/80 dark:border-zinc-800 text-xs font-black text-zinc-900 dark:text-zinc-100">
+            Restaurant-wise Sales
+          </div>
+          {report.restaurantRows.length === 0 ? (
+            <p className="p-4 text-xs text-zinc-500">No active restaurant sales in this period.</p>
+          ) : (
+            <div className="overflow-x-auto max-h-56">
+              <table className="w-full text-xs">
+                <thead className="text-[10px] text-zinc-500 border-b border-slate-100 dark:border-zinc-800">
+                  <tr>
+                    <th className="text-left px-3 py-2 font-bold">Restaurant</th>
+                    <th className="text-right px-3 py-2 font-bold">Orders</th>
+                    <th className="text-right px-3 py-2 font-bold">Delivery</th>
+                    <th className="text-right px-3 py-2 font-bold">Revenue</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
+                  {report.restaurantRows.map(row => (
+                    <tr key={row.name} className="hover:bg-slate-50/70 dark:hover:bg-zinc-800/30">
+                      <td className="px-3 py-2 font-semibold text-zinc-800 dark:text-zinc-200">{row.name}</td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums">{row.orders}</td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums">₹{Math.round(row.deliveryCharges)}</td>
+                      <td className="px-3 py-2 text-right font-mono font-bold tabular-nums">₹{Math.round(row.revenue)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/80 dark:border-zinc-800 overflow-hidden">
+          <div className="px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-800/60 border-b border-slate-200/80 dark:border-zinc-800 text-xs font-black text-zinc-900 dark:text-zinc-100">
+            Food Item-wise Sales
+          </div>
+          {report.itemRows.length === 0 ? (
+            <p className="p-4 text-xs text-zinc-500">No food item sales in this period.</p>
+          ) : (
+            <div className="overflow-x-auto max-h-56">
+              <table className="w-full text-xs">
+                <thead className="text-[10px] text-zinc-500 border-b border-slate-100 dark:border-zinc-800">
+                  <tr>
+                    <th className="text-left px-3 py-2 font-bold">Food Item</th>
+                    <th className="text-right px-3 py-2 font-bold">Qty</th>
+                    <th className="text-right px-3 py-2 font-bold">Sales</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
+                  {report.itemRows.map(row => (
+                    <tr key={row.name} className="hover:bg-slate-50/70 dark:hover:bg-zinc-800/30">
+                      <td className="px-3 py-2 font-semibold text-zinc-800 dark:text-zinc-200">{row.name}</td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums">{row.quantity}</td>
+                      <td className="px-3 py-2 text-right font-mono font-bold tabular-nums">₹{Math.round(row.revenue)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}

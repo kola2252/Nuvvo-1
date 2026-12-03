@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { motion } from 'motion/react';
 import { 
@@ -34,6 +34,7 @@ export default function CartScreen() {
   const [checkoutStep, setCheckoutStep] = useState<'cart' | 'payment'>('cart');
   const [confirmClearCart, setConfirmClearCart] = useState(false);
   const [cartCheckoutError, setCartCheckoutError] = useState('');
+  const isSubmittingOrderRef = useRef(false);
   const [showAddrModal, setShowAddrModal] = useState(false);
   const [showQRScanner, setShowQRScanner] = useState(false);
   const [couponInput, setCouponInput] = useState('');
@@ -170,9 +171,42 @@ export default function CartScreen() {
   const opsPackagingFee = useCustomOps ? Number(storeOperationsConfig.packagingFee ?? 0) : 0;
   const taxRatePercent = useCustomOps ? Number(storeOperationsConfig.taxRatePercent ?? 5) : 5;
   const minOrderAmount = useCustomOps ? Number(storeOperationsConfig.minOrderAmount ?? 0) : 0;
-  const isOrdersPaused = Boolean(useCustomOps && storeOperationsConfig.pauseNewOrders);
+  const estimatedDeliveryMins = Math.max(10, Number(storeOperationsConfig?.estimatedDeliveryMins ?? 30));
 
-  const deliveryFee = subtotal > opsFreeAbove ? 0 : opsDeliveryFee;
+  const cartRestaurantId = cart[0]?.foodItem?.restaurantId;
+  const cartRestaurant = cartRestaurantId ? restaurants.find(r => r.id === cartRestaurantId) : undefined;
+  const isCartRestaurantClosed = Boolean(
+    cartRestaurant &&
+    (cartRestaurant.isOpen === false ||
+      cartRestaurant.isActive === false ||
+      cartRestaurant.forceStatus === 'force_close' ||
+      cartRestaurant.forceStatus === 'temp_closed' ||
+      cartRestaurant.forceStatus === 'emergency_closed')
+  );
+  const isOrdersPaused = Boolean(
+    storeOperationsConfig?.acceptNewOrders === false ||
+    (useCustomOps && storeOperationsConfig.pauseNewOrders)
+  );
+
+  let reliableDistanceKm: number | null = null;
+  if (currentAddress?.gpsCoordinates) {
+    const { lat, lng } = currentAddress.gpsCoordinates;
+    if (lat && lng && !(Math.abs(lat - 17.4483) < 0.5 && Math.abs(lng - 78.3741) < 0.5)) {
+      const toRad = (deg: number) => (deg * Math.PI) / 180;
+      const dLat = toRad(lat - 15.8270);
+      const dLng = toRad(lng - 80.3551);
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(15.8270)) * Math.cos(toRad(lat)) * Math.sin(dLng / 2) ** 2;
+      reliableDistanceKm = Number((6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(1));
+    }
+  }
+  const baseDistanceKm = Math.max(0, Number(storeOperationsConfig?.baseDeliveryDistanceKm ?? 3));
+  const perKmFee = Math.max(0, Number(storeOperationsConfig?.perKmDeliveryFee ?? 0));
+  const distanceExtraFee =
+    useCustomOps && perKmFee > 0 && reliableDistanceKm !== null && reliableDistanceKm > baseDistanceKm
+      ? Math.round((reliableDistanceKm - baseDistanceKm) * perKmFee)
+      : 0;
+
+  const deliveryFee = subtotal > opsFreeAbove ? 0 : opsDeliveryFee + distanceExtraFee;
   const packagingFee = opsPackagingFee;
   const tax = Math.round(subtotal * (taxRatePercent / 100));
   const finalAmount = Math.max(0, subtotal - discount - pointsDiscount + deliveryFee + packagingFee + tax + deliveryPartnerTip);
@@ -298,7 +332,7 @@ export default function CartScreen() {
   };
 
   const handleCreateOrder = () => {
-    if (cart.length === 0) return;
+    if (isSubmittingOrderRef.current || cart.length === 0) return;
     if (!currentAddress) {
       alert('Kindly configure or select a valid delivery address in your Profile or Cart.');
       return;
@@ -314,6 +348,8 @@ export default function CartScreen() {
 
     const waCheck = validateAndSyncCheckoutWhatsapp();
     if (!waCheck.valid) return;
+
+    isSubmittingOrderRef.current = true;
 
     const scheduledVal = scheduleMode === 'SCHEDULED' ? getScheduledTimeString() : undefined;
     
@@ -346,13 +382,16 @@ export default function CartScreen() {
         alert(`${checkoutMsg}\n\nYour order has been authorized securely and placed instantly!`);
       }
       setTimeout(() => {
+        isSubmittingOrderRef.current = false;
         setCurrentPage('tracking'); // Redirect smoothly to real-time live map simulation
       }, 400);
+    } else {
+      isSubmittingOrderRef.current = false;
     }
   };
 
   const handleExecuteOrderWithPayment = (method: PaymentMethodType, paymentDetails?: any) => {
-    if (cart.length === 0) return;
+    if (isSubmittingOrderRef.current || cart.length === 0) return;
     if (!currentAddress) {
       alert('Kindly configure or select a valid delivery address in your Profile or Cart.');
       setCheckoutStep('cart');
@@ -374,6 +413,7 @@ export default function CartScreen() {
       return;
     }
 
+    isSubmittingOrderRef.current = true;
     const scheduledVal = scheduleMode === 'SCHEDULED' ? getScheduledTimeString() : undefined;
     setPaymentMethod(method);
     setLastPaymentDetails(paymentDetails);
@@ -416,10 +456,12 @@ export default function CartScreen() {
               } else {
                 alert(`PhonePe Gateway: ${json.error || json.message || 'Unable to open gateway portal.'}\n\nYour order has been filed. Moving to tracking screen.`);
               }
+              isSubmittingOrderRef.current = false;
               setCurrentPage('tracking');
             }
           } catch (err: any) {
             console.error('[PhonePe Gateway Exception]:', err);
+            isSubmittingOrderRef.current = false;
             setCurrentPage('tracking');
           }
         })();
@@ -427,8 +469,11 @@ export default function CartScreen() {
       }
 
       setTimeout(() => {
+        isSubmittingOrderRef.current = false;
         setCurrentPage('tracking'); // Redirect smoothly to real-time live map simulation
       }, 400);
+    } else {
+      isSubmittingOrderRef.current = false;
     }
   };
 
@@ -1002,8 +1047,16 @@ export default function CartScreen() {
           </div>
 
           <div className="flex justify-between text-xs text-zinc-650 dark:text-zinc-400">
-            <span>Delivery Partner Fee</span>
+            <span>
+              Delivery Partner Fee
+              {distanceExtraFee > 0 && reliableDistanceKm !== null ? ` (${reliableDistanceKm} km)` : ''}
+            </span>
             <span className="font-mono">{deliveryFee === 0 ? <strong className="text-emerald-500 uppercase">FREE</strong> : `₹${deliveryFee}`}</span>
+          </div>
+
+          <div className="flex justify-between text-xs text-zinc-650 dark:text-zinc-400">
+            <span>Estimated Delivery Time</span>
+            <span className="font-mono font-bold text-zinc-800 dark:text-zinc-200">~{estimatedDeliveryMins} mins</span>
           </div>
 
           {deliveryPartnerTip > 0 && (
@@ -1267,7 +1320,14 @@ export default function CartScreen() {
           </div>
         )}
 
-        {!isOrdersPaused && minOrderAmount > 0 && subtotal < minOrderAmount && (
+        {!isOrdersPaused && isCartRestaurantClosed && (
+          <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs font-bold text-rose-700 dark:text-rose-300 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>&ldquo;{cartRestaurant?.name || 'Selected restaurant'}&rdquo; is currently closed and not accepting new orders.</span>
+          </div>
+        )}
+
+        {!isOrdersPaused && !isCartRestaurantClosed && minOrderAmount > 0 && subtotal < minOrderAmount && (
           <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>Minimum order subtotal is ₹{minOrderAmount}. Add ₹{minOrderAmount - subtotal} more to proceed.</span>
@@ -1283,11 +1343,15 @@ export default function CartScreen() {
         {/* LAUNCH PROCEED TO PAYMENT CALL */}
         <button
           id="proceed-to-payment-action-btn"
-          disabled={isOrdersPaused || (minOrderAmount > 0 && subtotal < minOrderAmount)}
+          disabled={isOrdersPaused || isCartRestaurantClosed || (minOrderAmount > 0 && subtotal < minOrderAmount)}
           onClick={() => {
             setCartCheckoutError('');
             if (isOrdersPaused) {
               setCartCheckoutError(storeOperationsConfig.pauseReason || 'Ordering is temporarily paused by store operations.');
+              return;
+            }
+            if (isCartRestaurantClosed) {
+              setCartCheckoutError(`"${cartRestaurant?.name || 'Selected restaurant'}" is currently closed.`);
               return;
             }
             if (minOrderAmount > 0 && subtotal < minOrderAmount) {

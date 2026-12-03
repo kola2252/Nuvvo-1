@@ -13,7 +13,7 @@ import {
   Bell, Sparkles, CreditCard, Lock, Camera, Star, ShoppingBag, Search,
   Share2, Copy, Gift, Users, Wallet, Receipt, Printer, Download,
   ChevronUp, Mail, AlertCircle, MessageSquare, Eye, EyeOff, KeyRound,
-  CheckSquare, Square, Trash2, RotateCcw
+  CheckSquare, Square, Trash2, RotateCcw, PhoneCall
 } from 'lucide-react';
 import { Address, SavedCard, SavedUPI } from '../types';
 import OrderHistory from './OrderHistory';
@@ -24,7 +24,7 @@ import { getUserScopedItem, setUserScopedItem } from '../utils/userScopedStorage
 
 export default function AccountScreen() {
   const { 
-    user, toggleDarkMode, darkMode, logoutUser, setCurrentPage, isAdmin, isSuperAdmin,
+    user, toggleDarkMode, darkMode, slowInternetMode, toggleSlowInternetMode, logoutUser, setCurrentPage, isAdmin, isSuperAdmin,
     currentAddress, clickToWhatsAppSupport, logs, changeOrderStatus, addAuditLog,
     registerNewRestaurantRequest, restaurants, toggleRestaurantActiveStatus,
     orders, reorderItems, updateUserAddresses, setCurrentAddress,
@@ -44,7 +44,8 @@ export default function AccountScreen() {
     submitSupportTicket,
     archiveOrderReceipts,
     restoreOrderReceipts,
-    refreshOrders
+    refreshOrders,
+    storeOperationsConfig
   } = useApp();
 
   // Role-based authorization verified securely via server-signed JWT
@@ -523,7 +524,7 @@ export default function AccountScreen() {
   };
 
   const handleCopyInvoiceText = (order: any) => {
-    const itemsText = order.items.map((i: any) => `- ${i.foodItem.name} x${i.quantity} (₹${i.foodItem.price * i.quantity})`).join('\n');
+    const itemsText = (Array.isArray(order?.items) ? order.items : []).map((i: any) => `- ${i?.foodItem?.name || i?.name || 'Item'} x${i?.quantity || 1} (₹${Number(i?.foodItem?.price || i?.price || 0) * Number(i?.quantity || 1)})`).join('\n');
     const invoiceText = `🧾 NUVVO GOURMET CO. - OFFICIAL TAX INVOICE
 =========================================
 Invoice Ref: INV-2026-${order.id.slice(-6).toUpperCase()}
@@ -2588,6 +2589,40 @@ Thank you for dining with Nuvvo Gourmet!`;
             </button>
           </div>
 
+          <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-zinc-800">
+            <div className="space-y-0.5">
+              <span className="text-[11px] font-extrabold text-zinc-800 dark:text-zinc-200 block uppercase tracking-wide">
+                Slow Internet Mode (Save Data)
+              </span>
+              <span className="text-[9.5px] text-zinc-400 dark:text-zinc-550 leading-snug block">
+                Loads lighter dish images and reduces background data use on weak connections.
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="settings-slow-internet-toggle"
+              onClick={toggleSlowInternetMode}
+              aria-pressed={slowInternetMode}
+              className={`px-3 py-1.5 rounded-xl border text-[11px] font-extrabold flex items-center gap-1.5 transition-all duration-200 cursor-pointer active:scale-95 shrink-0 ${
+                slowInternetMode
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-slate-100 dark:bg-zinc-800 border-slate-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300'
+              }`}
+            >
+              {slowInternetMode ? (
+                <>
+                  <ToggleRight className="w-5 h-5" />
+                  <span>Data Saver On</span>
+                </>
+              ) : (
+                <>
+                  <ToggleLeft className="w-5 h-5" />
+                  <span>Standard</span>
+                </>
+              )}
+            </button>
+          </div>
+
           {/* Quick link button to advanced designer customizer */}
           <div className="pt-2">
             <button
@@ -3166,7 +3201,7 @@ Thank you for dining with Nuvvo Gourmet!`;
               }
 
               return filteredOrders.map((order) => {
-                const itemNames = order.items.map(i => `${i.foodItem.name} x${i.quantity}`).join(', ');
+                const itemNames = (Array.isArray(order.items) ? order.items : []).map(i => `${i?.foodItem?.name || (i as any)?.name || 'Item'} x${i?.quantity || 1}`).join(', ');
                 const formattedDate = new Date(order.date).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
                 const isPaid = order.status !== 'cancelled';
                 const displayAmount = order.finalAmount ?? (order as any).totalAmount ?? 0;
@@ -4447,17 +4482,31 @@ Thank you for dining with Nuvvo Gourmet!`;
                     Help, FAQ &amp; Customer Support
                   </h4>
                   <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
-                    Chirala Support Desk • 24/7 Ticket &amp; Chat Support
+                    Chirala Support Desk • {storeOperationsConfig?.openingHoursLabel || '07:00 AM - 11:00 PM'}
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => clickToWhatsAppSupport('Hi Nuvvo Support Desk, I need help with my order.')}
-                className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 dark:bg-emerald-500 text-white border border-emerald-400 shadow-md shadow-emerald-500/25 text-[11px] font-black cursor-pointer self-start sm:self-auto transition-all active:scale-95"
-              >
-                WhatsApp Support Desk
-              </button>
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                {storeOperationsConfig?.supportPhone && (
+                  <a
+                    href={`tel:${storeOperationsConfig.supportPhone.replace(/[^\d+]/g, '')}`}
+                    data-testid="customer-call-support-btn"
+                    className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-900 text-[11px] font-black inline-flex items-center gap-1.5 transition-all active:scale-95"
+                  >
+                    <PhoneCall className="w-3.5 h-3.5" />
+                    <span>Call Support</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  data-testid="customer-whatsapp-support-btn"
+                  onClick={() => clickToWhatsAppSupport('Hi Nuvvo Support Desk, I need help with my order.')}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-500 shadow-sm text-[11px] font-black cursor-pointer inline-flex items-center gap-1.5 transition-all active:scale-95"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>WhatsApp Support</span>
+                </button>
+              </div>
             </div>
 
             {/* Quick Collapsible FAQs */}
@@ -4904,13 +4953,14 @@ Thank you for dining with Nuvvo Gourmet!`;
                       </div>
 
                       {/* Items loop */}
-                      {order.items.map((item: any, index: number) => {
-                        const itemPrice = item.foodItem.price;
-                        const itemTotal = itemPrice * item.quantity;
+                      {(Array.isArray(order.items) ? order.items : []).map((item: any, index: number) => {
+                        const itemPrice = Number(item?.foodItem?.price ?? item?.price ?? 0);
+                        const qty = Number(item?.quantity || 1);
+                        const itemTotal = itemPrice * qty;
                         return (
                           <div key={index} className="flex justify-between items-start py-2">
                             <div className="flex-1 min-w-0 pr-2 text-left">
-                              <span className="font-black text-zinc-800 dark:text-zinc-200 block truncate">{item.foodItem.name}</span>
+                              <span className="font-black text-zinc-800 dark:text-zinc-200 block truncate">{item?.foodItem?.name || item?.name || 'Item'}</span>
                               {item.selectedCustomizations && Object.keys(item.selectedCustomizations).length > 0 && (
                                 <span className="text-[8px] text-orange-500 block truncate">
                                   └ {Object.values(item.selectedCustomizations).map((v: any) => v.name || v).join(', ')}

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo, useCallback, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, Suspense } from 'react';
 import { useApp } from './context/AppContext';
 import { Bell, X, WifiOff, Utensils } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';

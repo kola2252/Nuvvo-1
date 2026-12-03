@@ -277,7 +277,7 @@ function FoodDetails() {
           <div className="space-y-2">
             <h3 className="text-xs font-bold font-mono tracking-widest text-zinc-400 dark:text-zinc-500 uppercase">Ecosystem Core Ingredients</h3>
             <div className="flex flex-wrap gap-1.5">
-              {selectedFoodItem.ingredients.map((ing, idx) => (
+              {(Array.isArray(selectedFoodItem.ingredients) ? selectedFoodItem.ingredients : []).map((ing, idx) => (
                 <span 
                   key={idx}
                   className="bg-slate-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 text-[10px] px-2.5 py-1 rounded-lg font-mono font-bold"

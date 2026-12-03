@@ -23,7 +23,7 @@ import {
   PhoneCall, Users, Compass, HelpCircle, FileText, Check, Plus, Upload,
   Edit, X, Bike, MapPin, Star, Award, MessageSquare, Phone, TrendingUp, Sparkles, Clock, Lock, AlertCircle,
   Image, Calendar, ArrowUp, ArrowDown, Eye, EyeOff, ArrowUpRight, Download, Percent, Activity, ChevronRight, ChevronDown, Printer, Share2, DollarSign, ShoppingBag, BarChart2, PieChart,
-  IndianRupee, CalendarDays, Wallet, Clipboard, Landmark, LayoutDashboard, Mail, Settings
+  IndianRupee, CalendarDays, Wallet, Clipboard, Landmark, LayoutDashboard, Mail, Settings, BellRing
 } from 'lucide-react';
 
 export default function SuperAdminPanel() {
@@ -59,6 +59,8 @@ export default function SuperAdminPanel() {
     // Designated Admin and Permissions
     designatedAdmins, toggleAdminPermission, addDesignatedAdmin, deleteDesignatedAdmin,
     setCurrentPage,
+    unreadAdminOrderCount,
+    setRequestedAdminTab,
     referralSettings, updateReferralSettings, resetAllReferralPoints, resetUserReferralPoints, adjustUserReferralPoints,
     requestAdminSaveConfirmation
   } = useApp();
@@ -1141,6 +1143,20 @@ export default function SuperAdminPanel() {
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap justify-end">
+          {unreadAdminOrderCount > 0 && (
+            <button
+              type="button"
+              data-testid="superadmin-unread-orders-badge"
+              onClick={() => {
+                setRequestedAdminTab('analytics');
+                setCurrentPage('admin');
+              }}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tabular-nums shadow-xs"
+            >
+              <BellRing className="w-3.5 h-3.5 shrink-0" />
+              <span>{unreadAdminOrderCount} New Food {unreadAdminOrderCount === 1 ? 'Booking' : 'Bookings'}</span>
+            </button>
+          )}
           {isSuperAdminAuthenticated && whatsappFailedCount > 0 && (
             <button
               type="button"

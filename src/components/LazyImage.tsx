@@ -55,6 +55,22 @@ export function LazyImage({
     };
   }, []);
 
+  const isSlowMode = (() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem('nuvvo_slow_internet_mode') === 'true';
+    } catch {
+      return false;
+    }
+  })();
+
+  const optimizedSrc = (() => {
+    if (!isSlowMode || !src) return src;
+    if (src.includes('images.unsplash.com')) {
+      return src.replace(/([?&])w=\d+/g, '$1w=320').replace(/([?&])q=\d+/g, '$1q=45');
+    }
+    return src;
+  })();
+
   return (
     <div ref={containerRef} className={`relative overflow-hidden ${parentClassName} ${placeholderClassName}`}>
       {/* Transparent or subtle shimmer/Skeleton placeholder */}
@@ -64,10 +80,11 @@ export function LazyImage({
       
       {isInView ? (
         <img
-          src={src}
+          src={optimizedSrc}
           alt={alt}
           loading="lazy"
           decoding="async"
+          fetchPriority={isSlowMode ? 'low' : undefined}
           onLoad={() => setIsLoaded(true)}
           className={`${className || ''} transition-all duration-300 ${isLoaded ? 'opacity-100 scale-100' : 'opacity-0 scale-95'}`}
           {...props}

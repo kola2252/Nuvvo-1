@@ -310,6 +310,25 @@ function requireSuperAdminAuth(req: express.Request, res: express.Response, next
 
 // --- STORE OPERATIONS CONFIGURATION (NON-DESTRUCTIVE DEFAULTS PRESERVING CHIRALA BASELINE) ---
 const STORE_OPS_FILE = path.join(process.cwd(), '.server_store_operations.json');
+const CHIRALA_CENTER_LAT = 15.8270;
+const CHIRALA_CENTER_LNG = 80.3551;
+
+function computeDistanceKmFromChirala(lat: number, lng: number): number | null {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat === 0 || lng === 0) return null;
+  // Ignore starter simulator coordinates (17.4483, 78.3741)
+  if (Math.abs(lat - 17.4483) < 0.5 && Math.abs(lng - 78.3741) < 0.5) return null;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat - CHIRALA_CENTER_LAT);
+  const dLng = toRad(lng - CHIRALA_CENTER_LNG);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(CHIRALA_CENTER_LAT)) * Math.cos(toRad(lat)) *
+    Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Number((R * c).toFixed(2));
+}
+
 const DEFAULT_STORE_OPERATIONS = {
   isCustomConfigActive: false,
   deliveryFee: 39,
@@ -318,8 +337,15 @@ const DEFAULT_STORE_OPERATIONS = {
   taxRatePercent: 5,
   packagingFee: 0,
   pauseNewOrders: false,
+  acceptNewOrders: true,
   pauseReason: '',
   openingHoursLabel: '07:00 AM - 11:00 PM',
+  deliveryRadiusKm: 15,
+  baseDeliveryDistanceKm: 3,
+  perKmDeliveryFee: 0,
+  estimatedDeliveryMins: 30,
+  supportPhone: '',
+  supportWhatsapp: '',
   serviceableAreas: ['Chirala Town Center', 'Perala', 'Kothapet', 'Vodarevu', 'Ramapuram', 'Bypass Road', 'Station Road'],
   lastUpdated: ''
 };
@@ -597,6 +623,8 @@ app.get("/api/store-operations", async (_req, res) => {
 
 app.put("/api/admin/store-operations", requireAdminAuth, async (req, res) => {
   const body = req.body || {};
+  const nextPause = body.acceptNewOrders === false ? true : Boolean(body.pauseNewOrders);
+  const nextAccept = body.acceptNewOrders !== undefined ? Boolean(body.acceptNewOrders) : !nextPause;
   const nextConfig = {
     isCustomConfigActive: body.isCustomConfigActive !== undefined ? Boolean(body.isCustomConfigActive) : true,
     deliveryFee: Math.max(0, Number(body.deliveryFee ?? serverStoreOperations.deliveryFee ?? 39)),
@@ -604,9 +632,16 @@ app.put("/api/admin/store-operations", requireAdminAuth, async (req, res) => {
     minOrderAmount: Math.max(0, Number(body.minOrderAmount ?? serverStoreOperations.minOrderAmount ?? 0)),
     taxRatePercent: Math.max(0, Math.min(28, Number(body.taxRatePercent ?? serverStoreOperations.taxRatePercent ?? 5))),
     packagingFee: Math.max(0, Number(body.packagingFee ?? serverStoreOperations.packagingFee ?? 0)),
-    pauseNewOrders: Boolean(body.pauseNewOrders),
+    pauseNewOrders: nextPause,
+    acceptNewOrders: nextAccept,
     pauseReason: String(body.pauseReason || '').trim().slice(0, 200),
     openingHoursLabel: String(body.openingHoursLabel || serverStoreOperations.openingHoursLabel || '07:00 AM - 11:00 PM').trim().slice(0, 80),
+    deliveryRadiusKm: Math.max(1, Math.min(100, Number(body.deliveryRadiusKm ?? serverStoreOperations.deliveryRadiusKm ?? 15))),
+    baseDeliveryDistanceKm: Math.max(0, Math.min(50, Number(body.baseDeliveryDistanceKm ?? serverStoreOperations.baseDeliveryDistanceKm ?? 3))),
+    perKmDeliveryFee: Math.max(0, Math.min(200, Number(body.perKmDeliveryFee ?? serverStoreOperations.perKmDeliveryFee ?? 0))),
+    estimatedDeliveryMins: Math.max(10, Math.min(180, Math.round(Number(body.estimatedDeliveryMins ?? serverStoreOperations.estimatedDeliveryMins ?? 30)))),
+    supportPhone: String(body.supportPhone ?? serverStoreOperations.supportPhone ?? '').replace(/[^\d+\-\s]/g, '').trim().slice(0, 20),
+    supportWhatsapp: String(body.supportWhatsapp ?? serverStoreOperations.supportWhatsapp ?? '').replace(/[^\d+]/g, '').trim().slice(0, 20),
     serviceableAreas: Array.isArray(body.serviceableAreas)
       ? body.serviceableAreas.map((a: any) => String(a).trim()).filter(Boolean)
       : serverStoreOperations.serviceableAreas,
@@ -1081,39 +1116,470 @@ You MUST respond strictly with a valid JSON document matching this schema:
     }
   });
 
+  // --- NUVVO AI ASSISTANT PERSISTENCE (Per-User Authorized Storage) & CHATBOT ENDPOINTS ---
+  const AI_CHATS_FILE = path.join(process.cwd(), '.server_ai_chats.json');
+
+  type AiChatLanguageMode = 'auto' | 'en' | 'te' | 'hi' | 'te-en' | 'custom';
+
+  interface AiChatLanguagePref {
+    mode: AiChatLanguageMode;
+    customLanguage: string;
+  }
+
+  interface AiChatMessageRecord {
+    id: string;
+    role: 'user' | 'assistant';
+    content: string;
+    timestamp: string;
+  }
+
+  interface AiChatSessionRecord {
+    id: string;
+    title: string;
+    createdAt: string;
+    updatedAt: string;
+    messages: AiChatMessageRecord[];
+  }
+
+  interface UserAiChatStore {
+    ownerId: string;
+    sessions: AiChatSessionRecord[];
+    activeSessionId: string;
+    languagePref: AiChatLanguagePref;
+    updatedAt: string;
+  }
+
+  const ALLOWED_AI_LANG_MODES: AiChatLanguageMode[] = ['auto', 'en', 'te', 'hi', 'te-en', 'custom'];
+
+  function normalizeAiLanguagePref(raw: any): AiChatLanguagePref {
+    const mode = ALLOWED_AI_LANG_MODES.includes(raw?.mode) ? (raw.mode as AiChatLanguageMode) : 'auto';
+    const customLanguage = mode === 'custom'
+      ? String(raw?.customLanguage || '').trim().slice(0, 50)
+      : '';
+    return { mode, customLanguage };
+  }
+
+  function sanitizeAiSessions(rawSessions: any): AiChatSessionRecord[] {
+    if (!Array.isArray(rawSessions)) return [];
+    const seenIds = new Set<string>();
+    const clean: AiChatSessionRecord[] = [];
+    for (const s of rawSessions.slice(0, 50)) {
+      const id = String(s?.id || '').trim().slice(0, 80);
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      const msgsRaw = Array.isArray(s?.messages) ? s.messages : [];
+      const messages: AiChatMessageRecord[] = msgsRaw
+        .slice(-100)
+        .filter((m: any) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+        .map((m: any, idx: number) => ({
+          id: String(m.id || `msg_${idx}_${Date.now()}`).slice(0, 80),
+          role: m.role === 'user' ? 'user' : 'assistant',
+          content: String(m.content).slice(0, 6000),
+          timestamp: typeof m.timestamp === 'string' && m.timestamp ? m.timestamp : new Date().toISOString(),
+        }));
+      clean.push({
+        id,
+        title: String(s?.title || 'New Chat').trim().slice(0, 80) || 'New Chat',
+        createdAt: typeof s?.createdAt === 'string' && s.createdAt ? s.createdAt : new Date().toISOString(),
+        updatedAt: typeof s?.updatedAt === 'string' && s.updatedAt ? s.updatedAt : new Date().toISOString(),
+        messages,
+      });
+    }
+    return clean;
+  }
+
+  function loadAllLocalAiChats(): Record<string, UserAiChatStore> {
+    try {
+      if (!process.env.VERCEL && fs.existsSync(AI_CHATS_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(AI_CHATS_FILE, 'utf8'));
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {}
+    return {};
+  }
+
+  const aiChatMemoryCache = new Map<string, UserAiChatStore>();
+
+  function getAiChatSettingsKey(ownerId: string): string {
+    const hash = crypto.createHash('sha256').update(String(ownerId || '')).digest('hex').slice(0, 32);
+    return `ai_chat_user_${hash}`;
+  }
+
+  async function getUserAiChatStore(ownerId: string): Promise<UserAiChatStore> {
+    const cleanOwnerId = String(ownerId || '').trim();
+    const emptyStore: UserAiChatStore = {
+      ownerId: cleanOwnerId,
+      sessions: [],
+      activeSessionId: '',
+      languagePref: { mode: 'auto', customLanguage: '' },
+      updatedAt: new Date().toISOString(),
+    };
+
+    try {
+      const { client } = getAdminSupabaseServerClient();
+      if (client) {
+        const { data } = await client
+          .from('app_settings')
+          .select('value')
+          .eq('key', getAiChatSettingsKey(cleanOwnerId))
+          .maybeSingle();
+        if (data?.value && typeof data.value === 'object') {
+          const val: any = data.value;
+          const store: UserAiChatStore = {
+            ownerId: cleanOwnerId,
+            sessions: sanitizeAiSessions(val.sessions),
+            activeSessionId: String(val.activeSessionId || '').trim().slice(0, 80),
+            languagePref: normalizeAiLanguagePref(val.languagePref),
+            updatedAt: String(val.updatedAt || new Date().toISOString()),
+          };
+          aiChatMemoryCache.set(cleanOwnerId, store);
+          return store;
+        }
+      }
+    } catch {}
+
+    if (aiChatMemoryCache.has(cleanOwnerId)) {
+      return aiChatMemoryCache.get(cleanOwnerId)!;
+    }
+
+    const localMap = loadAllLocalAiChats();
+    if (localMap[cleanOwnerId] && typeof localMap[cleanOwnerId] === 'object') {
+      const val = localMap[cleanOwnerId];
+      const store: UserAiChatStore = {
+        ownerId: cleanOwnerId,
+        sessions: sanitizeAiSessions(val.sessions),
+        activeSessionId: String(val.activeSessionId || '').trim().slice(0, 80),
+        languagePref: normalizeAiLanguagePref(val.languagePref),
+        updatedAt: String(val.updatedAt || new Date().toISOString()),
+      };
+      aiChatMemoryCache.set(cleanOwnerId, store);
+      return store;
+    }
+
+    return emptyStore;
+  }
+
+  async function persistUserAiChatStore(ownerId: string, store: UserAiChatStore): Promise<UserAiChatStore> {
+    const cleanOwnerId = String(ownerId || '').trim();
+    const normalized: UserAiChatStore = {
+      ownerId: cleanOwnerId,
+      sessions: sanitizeAiSessions(store.sessions),
+      activeSessionId: String(store.activeSessionId || '').trim().slice(0, 80),
+      languagePref: normalizeAiLanguagePref(store.languagePref),
+      updatedAt: new Date().toISOString(),
+    };
+
+    aiChatMemoryCache.set(cleanOwnerId, normalized);
+
+    try {
+      if (!process.env.VERCEL) {
+        const localMap = loadAllLocalAiChats();
+        localMap[cleanOwnerId] = normalized;
+        fs.writeFileSync(AI_CHATS_FILE, JSON.stringify(localMap, null, 2), 'utf8');
+      }
+    } catch {}
+
+    try {
+      const { client } = getAdminSupabaseServerClient();
+      if (client) {
+        await client.from('app_settings').upsert([{
+          key: getAiChatSettingsKey(cleanOwnerId),
+          value: normalized,
+          description: 'Authorized per-user Nuvvo AI Assistant chat history & language preference',
+          updated_at: normalized.updatedAt,
+        }], { onConflict: 'key' });
+      }
+    } catch {}
+
+    return normalized;
+  }
+
+  // Detect user input language (English, Native Telugu, Romanized Telugu, Hindi/Hinglish)
+  function detectAiInputLanguage(text: string): 'te' | 'te-roman' | 'hi' | 'en' {
+    const raw = String(text || '').trim();
+    if (!raw) return 'en';
+    if (/[\u0C00-\u0C7F]/.test(raw)) return 'te';
+    if (/[\u0900-\u097F]/.test(raw)) return 'hi';
+
+    const lower = raw.toLowerCase();
+    const romanTeluguHints = [
+      'ekkada', 'entha', 'cheppu', 'chepandi', 'cheppandi', 'kavali', 'kaavali',
+      'unda', 'undi', 'unna', 'ledu', 'ledhu', 'vachinda', 'ochinda', 'naa',
+      'naku', 'naaku', 'meeru', 'manchi', 'tindi', 'bhojanam', 'pampandi',
+      'order ekkada', 'rate entha', 'ela', 'enduku', 'eppudu', 'ikkada',
+      'bagundi', 'baagundi', 'namaskaram', 'ela unnaru', 'thindi', 'ruchi',
+      'teesukovali', 'ivvandi', 'pettandi', 'choodu', 'chudandi', 'dorkutundi'
+    ];
+    if (romanTeluguHints.some(w => new RegExp(`\\b${w}\\b`, 'i').test(lower))) {
+      return 'te-roman';
+    }
+
+    const romanHindiHints = [
+      'kaha', 'kahan', 'kitna', 'kitne', 'batao', 'bataiye', 'chahiye',
+      'mera', 'meri', 'kaise', 'kya', 'hai', 'hain', 'namaste', 'khana',
+      'aaya', 'milega', 'karo', 'kijiye', 'bhai', 'yaar', 'accha', 'acha'
+    ];
+    if (romanHindiHints.some(w => new RegExp(`\\b${w}\\b`, 'i').test(lower))) {
+      return 'hi';
+    }
+    return 'en';
+  }
+
+  // Honest check for invalid / unsupported custom language input
+  function isPlausibleCustomLanguageName(name: string): boolean {
+    const clean = String(name || '').trim();
+    if (clean.length < 2 || clean.length > 50) return false;
+    if (/^[\d\W_]+$/.test(clean)) return false;
+    if (/(.)\1{4,}/i.test(clean)) return false;
+    return true;
+  }
+
+  function buildMultilingualFallbackReply(
+    message: string,
+    mode: AiChatLanguageMode,
+    customLanguage: string
+  ): { response: string; unsupportedLanguage?: boolean; detectedLanguage: string } {
+    const detected = detectAiInputLanguage(message);
+
+    if (mode === 'custom') {
+      const cleanCustom = String(customLanguage || '').trim();
+      const lowerCustom = cleanCustom.toLowerCase();
+      if (!isPlausibleCustomLanguageName(cleanCustom)) {
+        return {
+          response: `Sorry, "${cleanCustom || 'that language'}" does not appear to be a supported language. Please choose Auto Detect, English, Telugu, Hindi, Telugu-English Mixed, or enter a valid language name.`,
+          unsupportedLanguage: true,
+          detectedLanguage: detected,
+        };
+      }
+      if (lowerCustom === 'english' || lowerCustom === 'en') {
+        mode = 'en';
+      } else if (lowerCustom === 'telugu' || lowerCustom === 'తెలుగు' || lowerCustom === 'te') {
+        mode = 'te';
+      } else if (lowerCustom === 'hindi' || lowerCustom === 'हिन्दी' || lowerCustom === 'hi') {
+        mode = 'hi';
+      } else if (lowerCustom === 'tenglish' || lowerCustom.includes('telugu-english') || lowerCustom.includes('telugu english')) {
+        mode = 'te-en';
+      } else {
+        return {
+          response: `Honest notice: Live AI response generation for "${cleanCustom}" is currently unavailable in offline fallback mode. Right now offline fallback only supports English, Telugu, Hindi, and Telugu-English Mixed — please reconnect to live AI or select one of these supported languages.`,
+          unsupportedLanguage: true,
+          detectedLanguage: detected,
+        };
+      }
+    }
+
+    const effectiveLang: 'en' | 'te' | 'hi' | 'te-en' =
+      mode === 'auto'
+        ? (detected === 'te' ? 'te' : detected === 'te-roman' ? 'te-en' : detected === 'hi' ? 'hi' : 'en')
+        : (mode as 'en' | 'te' | 'hi' | 'te-en');
+
+    const lower = message.toLowerCase();
+    const isTrack = /track|order|status|ekkad|ekkada|kaha|kahan|ఆర్డర్|ట్రాక్|ఎక్కడ|ऑर्डर|कहाँ/.test(lower);
+    const isBiryani = /biryani|spicy|rice|food|menu|tindi|bhojanam|బిర్యానీ|భోజనం|వంట|बिरयानी|खाना/.test(lower);
+    const isFranchise = /franchise|partner|business|ఫ్రాంచైజ్|వ్యాపారం|फ्रेंचाइजी|पार्टनर/.test(lower);
+    const isCoupon = /coupon|discount|offer|rate|price|entha|kitna|కూపన్|డిస్కౌంట్|ధర|कूपन|छूट|कीमत/.test(lower);
+    const isGreeting = /\b(hi|hello|hey|namaste|namaskaram)\b|నమస్కారం|హలో|హాయ్|नमस्ते|हेलो/.test(lower);
+    const isPizza = /pizza|burger|cheese|పిజ్జా|బర్గర్|पिज्जा|बर्गर/.test(lower);
+
+    if (effectiveLang === 'te') {
+      if (isTrack) return { detectedLanguage: detected, response: "మీ ఆర్డర్‌ను 'Orders' ట్యాబ్‌లో లైవ్ ట్రాకింగ్ ద్వారా ఎక్కడ ఉందో వెంటనే చూడవచ్చు. రైడర్ వివరాలు మరియు అంచనా సమయం అక్కడ కనిపిస్తాయి." };
+      if (isBiryani) return { detectedLanguage: detected, response: "మా చెఫ్ స్పెషల్ దమ్ బిర్యానీ (Signature Dum Biryani) చాలా రుచిగా ఉంటుంది! తాజా బాస్మతి బియ్యం మరియు మసాలాలతో తయారుచేస్తారు — ఇప్పుడే మెనూలో ఆర్డర్ చేయండి." };
+      if (isFranchise) return { detectedLanguage: detected, response: "Nuvvo ఫ్రాంచైజ్ అవకాశాలు అందుబాటులో ఉన్నాయి! యాప్‌లోని 'Franchise' విభాగంలో ROI వివరాలు చూసి సులభంగా దరఖాస్తు చేసుకోవచ్చు." };
+      if (isCoupon) return { detectedLanguage: detected, response: "చెక్అవుట్ స్క్రీన్‌లో ఉన్న కూపన్లు చూడండి! WELCOME100 లేదా FREEDEL వంటి ఆఫర్లు మీ ఆర్డర్‌పై తగ్గింపు ఇస్తాయి." };
+      if (isPizza) return { detectedLanguage: detected, response: "ఫాస్ట్ ఫుడ్ విభాగంలో మా స్టోన్-బేక్డ్ పిజ్జా మరియు బర్గర్లు చాలా పాపులర్ — ఇప్పుడే ట్రై చేయండి!" };
+      if (isGreeting) return { detectedLanguage: detected, response: "నమస్కారం! Nuvvo AI కు స్వాగతం. రుచికరమైన బిర్యానీలు, ఆర్డర్ ట్రాకింగ్ లేదా కూపన్ల గురించి నన్ను అడగండి!" };
+      return { detectedLanguage: detected, response: "నమస్కారం! నేను Nuvvo AI అసిస్టెంట్. మీ ఆర్డర్ ట్రాక్ చేయడం, మంచి వంటకాలు సూచించడం లేదా ఫ్రాంచైజ్ వివరాల కోసం నన్ను అడగండి." };
+    }
+
+    if (effectiveLang === 'te-en') {
+      if (isTrack) return { detectedLanguage: detected, response: "Mee order ekkada undo telusukovadaniki 'Orders' tab open cheyandi — akkada live GPS tracking, rider location, and estimated delivery time kanipistayi!" };
+      if (isBiryani) return { detectedLanguage: detected, response: "Mana Chef's Signature Dum Biryani super ga untundi! Fresh basmati rice & authentic spices tho chestaru. Menu lo try cheyandi!" };
+      if (isFranchise) return { detectedLanguage: detected, response: "Nuvvo Franchise gurinchi telusukovalante app lo 'Franchise' section open cheyandi — akkada ROI calculator & apply option untundi." };
+      if (isCoupon) return { detectedLanguage: detected, response: "Checkout screen lo active coupons check cheyandi! WELCOME100 or FREEDEL lanti offers meku instant discount istayi." };
+      if (isPizza) return { detectedLanguage: detected, response: "Fast Food category lo Stone-Baked Pizzas & Handcrafted Burgers chala famous — okasari try cheyandi!" };
+      if (isGreeting) return { detectedLanguage: detected, response: "Hi! Nuvvo AI ki swagatham. Mee order status, best biryani recommendations, or coupons gurinchi emaina adagandi!" };
+      return { detectedLanguage: detected, response: "Hi! Nenu Nuvvo AI ni. Mee food order track cheyyadam, best dishes suggest cheyyadam, or offers cheppadam lo help chestanu!" };
+    }
+
+    if (effectiveLang === 'hi') {
+      if (isTrack) return { detectedLanguage: detected, response: "आप 'Orders' टैब में जाकर अपना ऑर्डर लाइव ट्रैक कर सकते हैं। वहाँ आपको राइडर की लोकेशन और डिलीवरी का अनुमानित समय मिल जाएगा।" };
+      if (isBiryani) return { detectedLanguage: detected, response: "हमारी सिग्नेचर दम बिरयानी (Signature Dum Biryani) बेहद स्वादिष्ट है! ताज़ा बासमती चावल और खास मसालों के साथ तैयार — मेनू में अभी देखें।" };
+      if (isFranchise) return { detectedLanguage: detected, response: "Nuvvo फ्रेंचाइज़ी के बेहतरीन अवसर उपलब्ध हैं! ऐप के 'Franchise' सेक्शन में जाकर आप ROI कैलकुलेटर देख सकते हैं और आवेदन कर सकते हैं।" };
+      if (isCoupon) return { detectedLanguage: detected, response: "चेकआउट स्क्रीन पर सक्रिय कूपन देखें! WELCOME100 या FREEDEL जैसे कोड से तुरंत छूट पाएं।" };
+      if (isPizza) return { detectedLanguage: detected, response: "फास्ट फूड सेक्शन में हमारे स्टोन-बेक्ड पिज़्ज़ा और बर्गर बहुत लोकप्रिय हैं — आज ही ट्राई करें!" };
+      if (isGreeting) return { detectedLanguage: detected, response: "नमस्ते! Nuvvo AI में आपका स्वागत है। मैं आपके ऑर्डर ट्रैक करने, स्वादिष्ट व्यंजन चुनने या कूपन की जानकारी देने में मदद कर सकता हूँ।" };
+      return { detectedLanguage: detected, response: "नमस्ते! मैं Nuvvo AI हूँ। आप मुझसे बिरयानी व मेनू सुझाव, लाइव ऑर्डर ट्रैकिंग, या फ्रेंचाइज़ी के बारे में पूछ सकते हैं।" };
+    }
+
+    if (isTrack) return { detectedLanguage: detected, response: "You can track your orders in real-time under the 'Orders' tab with live GPS routing, rider details, and estimated delivery time." };
+    if (isBiryani) return { detectedLanguage: detected, response: "Craving rich spices? I recommend our Chef's Signature Dum Biryani, slow-cooked with fragrant basmati grains and authentic masala." };
+    if (isFranchise) return { detectedLanguage: detected, response: "Franchise opportunities with Nuvvo are open! Visit the 'Franchise' screen to explore the interactive ROI calculator and apply directly." };
+    if (isCoupon) return { detectedLanguage: detected, response: "Check out active promo codes on the checkout screen—codes like WELCOME100 or FREEDEL offer instant savings!" };
+    if (isPizza) return { detectedLanguage: detected, response: "Try our Stone-Baked Pizzas and handcrafted burgers under the Fast Food collection!" };
+    if (isGreeting) return { detectedLanguage: detected, response: "Hello there! Welcome to Nuvvo. What delicious food can I help you discover or track today?" };
+    return { detectedLanguage: detected, response: "Hi! I'm Nuvvo AI, your culinary concierge. Ask me about our menus, active order tracking, coupons, or franchise opportunities!" };
+  }
+
+  // Authorized AI Chat History & Language endpoints (each user manages ONLY their own conversations)
+  app.get("/api/ai-chat/sessions", async (req, res) => {
+    const caller = await resolveCallerIdentity(req);
+    if (!caller.authenticated) {
+      return res.status(401).json({ success: false, error: "Authentication required to access saved AI chats." });
+    }
+    const store = await getUserAiChatStore(caller.userId);
+    return res.json({
+      success: true,
+      sessions: store.sessions,
+      activeSessionId: store.activeSessionId,
+      languagePref: store.languagePref,
+    });
+  });
+
+  app.put("/api/ai-chat/sessions", async (req, res) => {
+    const caller = await resolveCallerIdentity(req);
+    if (!caller.authenticated) {
+      return res.status(401).json({ success: false, error: "Authentication required to save AI chats." });
+    }
+    const body = req.body || {};
+    const store = await getUserAiChatStore(caller.userId);
+    let nextSessions = [...store.sessions];
+
+    if (Array.isArray(body.sessions)) {
+      nextSessions = sanitizeAiSessions(body.sessions);
+    } else if (body.session && typeof body.session === 'object') {
+      const sanitizedOne = sanitizeAiSessions([body.session])[0];
+      if (!sanitizedOne) {
+        return res.status(400).json({ success: false, error: "Valid session object is required." });
+      }
+      const existingIdx = nextSessions.findIndex(s => s.id === sanitizedOne.id);
+      if (existingIdx >= 0) {
+        nextSessions[existingIdx] = sanitizedOne;
+      } else {
+        nextSessions = [sanitizedOne, ...nextSessions].slice(0, 50);
+      }
+    }
+
+    const nextActiveId = body.activeSessionId !== undefined
+      ? String(body.activeSessionId || '').trim().slice(0, 80)
+      : store.activeSessionId;
+
+    const saved = await persistUserAiChatStore(caller.userId, {
+      ...store,
+      sessions: nextSessions,
+      activeSessionId: nextActiveId,
+      updatedAt: new Date().toISOString(),
+    });
+
+    return res.json({
+      success: true,
+      sessions: saved.sessions,
+      activeSessionId: saved.activeSessionId,
+    });
+  });
+
+  app.delete("/api/ai-chat/sessions/:id", async (req, res) => {
+    const caller = await resolveCallerIdentity(req);
+    if (!caller.authenticated) {
+      return res.status(401).json({ success: false, error: "Authentication required to delete a conversation." });
+    }
+    const targetId = String(req.params.id || '').trim();
+    if (!targetId) {
+      return res.status(400).json({ success: false, error: "Conversation ID is required." });
+    }
+
+    const store = await getUserAiChatStore(caller.userId);
+    const remaining = store.sessions.filter(s => s.id !== targetId);
+    const nextActiveId = store.activeSessionId === targetId
+      ? (remaining[0]?.id || '')
+      : store.activeSessionId;
+
+    const saved = await persistUserAiChatStore(caller.userId, {
+      ...store,
+      sessions: remaining,
+      activeSessionId: nextActiveId,
+      updatedAt: new Date().toISOString(),
+    });
+
+    return res.json({
+      success: true,
+      deletedId: targetId,
+      sessions: saved.sessions,
+      activeSessionId: saved.activeSessionId,
+    });
+  });
+
+  app.delete("/api/ai-chat/sessions", async (req, res) => {
+    const caller = await resolveCallerIdentity(req);
+    if (!caller.authenticated) {
+      return res.status(401).json({ success: false, error: "Authentication required to clear AI chat history." });
+    }
+
+    const store = await getUserAiChatStore(caller.userId);
+    const saved = await persistUserAiChatStore(caller.userId, {
+      ...store,
+      sessions: [],
+      activeSessionId: '',
+      updatedAt: new Date().toISOString(),
+    });
+
+    return res.json({
+      success: true,
+      sessions: saved.sessions,
+      activeSessionId: saved.activeSessionId,
+    });
+  });
+
+  app.put("/api/ai-chat/language", async (req, res) => {
+    const caller = await resolveCallerIdentity(req);
+    if (!caller.authenticated) {
+      return res.status(401).json({ success: false, error: "Authentication required to save AI language preference." });
+    }
+    const nextPref = normalizeAiLanguagePref(req.body);
+    if (nextPref.mode === 'custom' && !isPlausibleCustomLanguageName(nextPref.customLanguage)) {
+      return res.status(400).json({
+        success: false,
+        error: "Please enter a valid language name (at least 2 alphabetic characters)."
+      });
+    }
+
+    const store = await getUserAiChatStore(caller.userId);
+    const saved = await persistUserAiChatStore(caller.userId, {
+      ...store,
+      languagePref: nextPref,
+      updatedAt: new Date().toISOString(),
+    });
+
+    return res.json({
+      success: true,
+      languagePref: saved.languagePref,
+    });
+  });
+
   // API route for Nuvvo AI Chatbot assistance
   app.post("/api/chatbot", async (req, res) => {
-    const { message, history } = req.body;
+    const { message, history, languageMode, customLanguage } = req.body || {};
+
+    const pref = normalizeAiLanguagePref({ mode: languageMode, customLanguage });
 
     try {
       if (!message || typeof message !== 'string') {
         return res.status(400).json({ error: "Message is required" });
       }
 
-      const apiKey = process.env.GEMINI_API_KEY;
-      if (!apiKey) {
-        // High quality local support simulator fallback if no key is supplied
-        const lower = message.toLowerCase();
-        let reply = "Hi! I'm Nuvvo AI, your personal culinary concierge. I can guide you through our 90+ partner menus, track active orders in real-time, or explain how to start your own high-revenue franchise unit!";
-        
-        if (lower.includes("track") || lower.includes("order") || lower.includes("status")) {
-          reply = "You can track your orders in real-time on our Live Tracking Screen! Our simulator displays dynamic GPS routing, rider telemetry updates, and estimated delivery times with high accuracy.";
-        } else if (lower.includes("biryani") || lower.includes("spicy") || lower.includes("rice")) {
-          reply = "Craving something rich? I highly recommend our Chef's Signature Dum Biryani! It is slow-cooked over a clay pot (dum process), perfectly spiced, and served with tangy salan and raita.";
-        } else if (lower.includes("franchise") || lower.includes("partner") || lower.includes("business")) {
-          reply = "Franchise opportunities with Nuvvo are highly lucrative! You can apply directly through our interactive Franchise screen with real-time ROI calculator, territory availability checks, and legal document uploads.";
-        } else if (lower.includes("hello") || lower.includes("hi") || lower.includes("hey")) {
-          reply = "Hello there! Welcome to Nuvvo. What delicious food can I help you discover or track today?";
-        } else if (lower.includes("pizza") || lower.includes("cheese")) {
-          reply = "You must check out our Stone-Baked Pizzas under the Fast Food category! Loaded with fresh mozzarella and slow-simmered marinara sauce.";
-        } else if (lower.includes("help") || lower.includes("support")) {
-          reply = "I'm here for you! You can chat with me, track your delivery, or tap the WhatsApp button below to instantly connect with our 24/7 dedicated support desk.";
-        }
-
-        return res.json({ response: reply });
+      if (pref.mode === 'custom' && !isPlausibleCustomLanguageName(pref.customLanguage)) {
+        return res.json({
+          response: `Honest notice: "${pref.customLanguage || 'that language'}" does not appear to be a valid or supported language. Supported presets are Auto Detect, English, Telugu, Hindi, and Telugu-English Mixed, or you can enter a real language name (like Tamil, Kannada, or Spanish).`,
+          unsupportedLanguage: true,
+        });
       }
 
-      // Initialize Gemini Client
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        const fb = buildMultilingualFallbackReply(message, pref.mode, pref.customLanguage);
+        return res.json(fb);
+      }
+
+      // Initialize Gemini Client (preserving existing model & configuration)
       const ai = new GoogleGenAI({
         apiKey: apiKey,
         httpOptions: {
@@ -1123,17 +1589,50 @@ You MUST respond strictly with a valid JSON document matching this schema:
         }
       });
 
-      // Construct conversational format
-      const formattedHistory = (history || [])
-        .slice(-10) // last 10 messages
+      const formattedHistory = (Array.isArray(history) ? history : [])
+        .slice(-10)
         .map((m: any) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
         .join("\n");
+
+      const detectedHint = detectAiInputLanguage(message);
+
+      let languageDirective = '';
+      if (pref.mode === 'auto') {
+        languageDirective = `LANGUAGE POLICY (AUTO DETECT):
+- Automatically detect the user's input language (English, native Telugu script తెలుగు, Romanized Telugu like "naa order ekkada undi" or "biryani rate entha", Hindi/Hinglish, or any other language).
+- Note: Input heuristics suggest "${detectedHint}", verify from the actual text.
+- Respond naturally in the SAME language/style as the user: if user writes native Telugu script -> respond in natural Telugu script (తెలుగు); if user writes Romanized Telugu -> respond in natural Telugu-English Mixed or clear Telugu matching their comfort; if user writes Hindi/Hinglish -> respond in Hindi; if English -> respond in English.
+- If the user writes in an unrecognized or unsupported language/script you cannot fluently handle, honestly inform them that you cannot reliably respond in that language.`;
+      } else if (pref.mode === 'en') {
+        languageDirective = `LANGUAGE POLICY (ENGLISH):
+- Understand the user's message even if written in Telugu script, Romanized Telugu, Hindi, or English.
+- Always respond clearly in English.`;
+      } else if (pref.mode === 'te') {
+        languageDirective = `LANGUAGE POLICY (TELUGU):
+- Understand the user's message whether written in native Telugu script (తెలుగు), Romanized Telugu (e.g., "biryani ekkada", "naa order ekkada undi"), or English.
+- Always respond in clear, natural Telugu using native Telugu script (తెలుగు). Keep common app screen names like "Orders" or "Franchise" understandable if helpful.`;
+      } else if (pref.mode === 'hi') {
+        languageDirective = `LANGUAGE POLICY (HINDI):
+- Understand the user's message whether written in Hindi, Hinglish, Telugu, or English.
+- Always respond in clear, natural Hindi (हिन्दी).`;
+      } else if (pref.mode === 'te-en') {
+        languageDirective = `LANGUAGE POLICY (TELUGU-ENGLISH MIXED / TENGLISH):
+- Understand the user's message in English, native Telugu, or Romanized Telugu.
+- Always respond in natural, friendly Telugu-English Mixed (Tenglish) style—using natural conversational Telugu mixed smoothly with familiar English food & app terms (for example: "Mana Signature Dum Biryani super ga untundi! Orders tab lo live tracking chudochu.").`;
+      } else if (pref.mode === 'custom') {
+        languageDirective = `LANGUAGE POLICY (CUSTOM REQUESTED LANGUAGE: "${pref.customLanguage}"):
+- Understand the user's input regardless of script (English, Romanized Telugu, Telugu script, Hindi, etc.).
+- Attempt to respond accurately and naturally in "${pref.customLanguage}".
+- IMPORTANT HONESTY RULE: If "${pref.customLanguage}" is fictional, nonsensical, unknown, or a language you cannot fluently and accurately write in, DO NOT pretend or silently switch languages without explanation. Instead, honestly state that "${pref.customLanguage}" is not supported and list the supported languages (Auto Detect, English, Telugu, Hindi, Telugu-English Mixed, or major world languages).`;
+      }
 
       const systemContext = `You are "Nuvvo AI", the official culinary concierge chatbot of Nuvvo Food Delivery app.
 Your character is highly polished, professional, warm, conversational, and energetic.
 Keep answers concise, direct, helpful, and focused on the Nuvvo app ecosystem.
 Encourage ordering delicious meals, trying biryanis, tracking active deliveries with our simulator, or exploring franchise/partner programs.
 Avoid lengthy or dry paragraphs; prioritize brevity (3-4 sentences maximum).
+
+${languageDirective}
 
 Chat History:
 ${formattedHistory}
@@ -1147,16 +1646,35 @@ Current User Query: ${message}`;
         }
       });
 
-      res.json({ response: response.text?.trim() || "I'm here to assist you with your culinary needs today!" });
+      res.json({
+        response: response.text?.trim() || buildMultilingualFallbackReply(message, pref.mode, pref.customLanguage).response,
+        detectedLanguage: detectedHint,
+      });
     } catch (err: any) {
       console.warn("Notice: Chatbot API had a runtime error, utilizing fallback simulator:", err?.message || err);
-      res.json({ response: "I'm here to help! Could you please try again? I can help recommend foods, track orders, or connect you to support." });
+      const fb = buildMultilingualFallbackReply(String(message || ''), pref.mode, pref.customLanguage);
+      res.json(fb);
     }
   });
 
-  // Server Health Check endpoints
+  // Server Health Check & Version Metadata endpoints
+  let pkgVersion = '1.0.0';
+  try {
+    const pkgJson = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
+    if (pkgJson?.version) pkgVersion = String(pkgJson.version);
+  } catch {}
+
   app.get(["/api", "/api/health"], (_req, res) => {
-    res.json({ status: "ok", uptime: process.uptime(), timestamp: new Date().toISOString() });
+    const latestVersion = String(process.env.APP_LATEST_VERSION || pkgVersion).trim();
+    const updateAvailable = Boolean(latestVersion && latestVersion !== pkgVersion);
+    res.json({
+      status: "ok",
+      version: pkgVersion,
+      latestVersion,
+      updateAvailable,
+      uptime: process.uptime(),
+      timestamp: new Date().toISOString()
+    });
   });
 
   // --- SECURE AUTHENTICATION & ROLE-BASED ACCESS CONTROL ---
@@ -2101,13 +2619,53 @@ Current User Query: ${message}`;
         }
       }
 
-      // Enforce Store Operations pause check for non-admin orders
+      // Enforce Store Operations accept/pause & radius/restaurant-open checks for non-admin orders
       const storeOps = await getActiveStoreOperations();
-      if (storeOps.isCustomConfigActive && storeOps.pauseNewOrders && !caller.isAdmin) {
+      const isOrdersStopped =
+        storeOps.acceptNewOrders === false ||
+        (storeOps.isCustomConfigActive && storeOps.pauseNewOrders);
+      if (isOrdersStopped && !caller.isAdmin) {
         return res.status(503).json({
           success: false,
           code: 'STORE_PAUSED',
-          error: storeOps.pauseReason || 'Orders are temporarily paused by the store administrator. Please check back shortly.'
+          error: storeOps.pauseReason || 'New orders are currently paused by the store administrator. Please check back shortly.'
+        });
+      }
+
+      const targetRestId = String(order.restaurantId || order.items?.[0]?.foodItem?.restaurantId || '').trim();
+      if (targetRestId && !caller.isAdmin) {
+        const restRecord = serverRestaurants.find((r: any) => String(r.id) === targetRestId);
+        if (restRecord && (
+          restRecord.isOpen === false ||
+          restRecord.isActive === false ||
+          restRecord.forceStatus === 'force_close' ||
+          restRecord.forceStatus === 'temp_closed' ||
+          restRecord.forceStatus === 'emergency_closed'
+        )) {
+          return res.status(400).json({
+            success: false,
+            code: 'RESTAURANT_CLOSED',
+            error: `"${restRecord.name || 'Selected restaurant'}" is currently closed and not accepting new orders.`
+          });
+        }
+      }
+
+      const orderGps = order?.address?.gpsCoordinates;
+      const reliableDistanceKm = orderGps && typeof orderGps.lat === 'number' && typeof orderGps.lng === 'number'
+        ? computeDistanceKmFromChirala(orderGps.lat, orderGps.lng)
+        : null;
+      const configuredRadiusKm = Number(storeOps.deliveryRadiusKm ?? 15);
+      if (
+        storeOps.isCustomConfigActive &&
+        configuredRadiusKm > 0 &&
+        reliableDistanceKm !== null &&
+        reliableDistanceKm > configuredRadiusKm &&
+        !caller.isAdmin
+      ) {
+        return res.status(400).json({
+          success: false,
+          code: 'OUT_OF_DELIVERY_RADIUS',
+          error: `Delivery address is ${reliableDistanceKm} km away, beyond the ${configuredRadiusKm} km delivery radius.`
         });
       }
 
@@ -2232,11 +2790,21 @@ Current User Query: ${message}`;
       const authoritativeDiscount = Math.min(catalogSubtotal, requestedDiscount);
       const subtotalAfterDiscount = Math.max(0, catalogSubtotal - authoritativeDiscount);
 
+      const baseDistanceKm = Math.max(0, Number(storeOps.baseDeliveryDistanceKm ?? 3));
+      const perKmFee = Math.max(0, Number(storeOps.perKmDeliveryFee ?? 0));
+      const baseDeliveryFee = storeOps.isCustomConfigActive ? Number(storeOps.deliveryFee ?? 39) : 39;
+      const freeDeliveryThreshold = storeOps.isCustomConfigActive ? Number(storeOps.freeDeliveryAbove ?? 400) : 400;
+      const distanceExtraFee =
+        storeOps.isCustomConfigActive &&
+        perKmFee > 0 &&
+        reliableDistanceKm !== null &&
+        reliableDistanceKm > baseDistanceKm
+          ? Math.round((reliableDistanceKm - baseDistanceKm) * perKmFee)
+          : 0;
+
       const authoritativeDeliveryFee = caller.isAdmin && order.deliveryFee !== undefined
         ? Math.max(0, Number(order.deliveryFee))
-        : (storeOps.isCustomConfigActive
-            ? (catalogSubtotal > storeOps.freeDeliveryAbove ? 0 : storeOps.deliveryFee)
-            : (catalogSubtotal > 400 ? 0 : 39));
+        : (catalogSubtotal > freeDeliveryThreshold ? 0 : baseDeliveryFee + distanceExtraFee);
 
       const authoritativePackagingFee = caller.isAdmin && order.packagingFee !== undefined
         ? Math.max(0, Number(order.packagingFee))
@@ -2340,7 +2908,7 @@ Current User Query: ${message}`;
             deliveryPartnerStatus: normalizedOrder.deliveryPartnerStatus || addressObj.checkout_data?.deliveryPartnerStatus || null,
             deliveryInstructions: normalizedOrder.deliveryInstructions || normalizedOrder.instructions || null,
             deliveryNotes: normalizedOrder.deliveryInstructions || normalizedOrder.instructions || null,
-            eta: normalizedOrder.eta || 25,
+            eta: normalizedOrder.eta || storeOps.estimatedDeliveryMins || 30,
             scheduledTime: normalizedOrder.scheduledTime || null,
             pointsEarned: normalizedOrder.pointsEarned || 0,
             pointsRedeemed: normalizedOrder.pointsRedeemed || 0,
@@ -3503,6 +4071,10 @@ Current User Query: ${message}`;
         timestamp: n.failed_at || n.updated_at || n.created_at
       }));
 
+      const templateSource = sanitizedTemplates.some((t: any) => t?.source === 'meta_graph_api')
+        ? 'meta_graph_api'
+        : 'local_definition';
+
       const baseAppUrl = resolveCanonicalAppUrl(req);
 
       return res.json({
@@ -3511,7 +4083,10 @@ Current User Query: ${message}`;
         businessRecipientMasked: maskedAdminLabel,
         adminWhatsappNumber: maskedAdminLabel,
         webhookUrl: `${baseAppUrl}/api/webhooks/whatsapp`,
-        templates: sanitizedTemplates,
+        templates: {
+          source: templateSource,
+          items: sanitizedTemplates
+        },
         summaryCounts,
         recentFailedNotifications,
         latestAdminNotification: adminNotifs[0] ? sanitizeAdminNotif(adminNotifs[0]) : null,

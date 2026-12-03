@@ -51,6 +51,8 @@ export interface FoodItem {
   restaurantId?: string;
   is_available?: boolean;
   isAvailable?: boolean;
+  stockQuantity?: number;
+  lowStockThreshold?: number;
   created_at?: string;
 }
 
@@ -558,8 +560,15 @@ export interface StoreOperationsConfig {
   taxRatePercent: number;
   packagingFee: number;
   pauseNewOrders: boolean;
+  acceptNewOrders?: boolean;
   pauseReason?: string;
   openingHoursLabel?: string;
+  deliveryRadiusKm?: number;
+  baseDeliveryDistanceKm?: number;
+  perKmDeliveryFee?: number;
+  estimatedDeliveryMins?: number;
+  supportPhone?: string;
+  supportWhatsapp?: string;
   serviceableAreas: string[];
   lastUpdated?: string;
 }

@@ -19,6 +19,7 @@ import LazyImage from './LazyImage';
 import { FoodItem, Restaurant } from '../types';
 import { Lock } from 'lucide-react';
 import { isSuperAdminRole, hasActiveSuperAdminJwtSession } from '../config/authConfig';
+import { tAdmin } from '../utils/translations';
 
 function AdminCatalogManager() {
   const { 
@@ -32,7 +33,8 @@ function AdminCatalogManager() {
     foodLoading,
     user,
     isSuperAdmin,
-    requestAdminSaveConfirmation
+    requestAdminSaveConfirmation,
+    adminLanguage
   } = useApp();
 
   const canSuperAdminDelete = Boolean(
@@ -205,12 +207,12 @@ function AdminCatalogManager() {
     <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-xs">
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-5">
         <div>
-          <h2 className="text-lg font-black text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+            <h2 className="text-lg font-black text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
             <UtensilsCrossed className="w-5 h-5 text-orange-600 dark:text-orange-500" />
-            Catalog & Menu Management
+            {tAdmin('catalogMgmtTitle', adminLanguage)}
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Manage live dishes, restaurants, and hotel partners in Supabase
+            {tAdmin('catalogMgmtDesc', adminLanguage)}
           </p>
         </div>
 
@@ -221,7 +223,7 @@ function AdminCatalogManager() {
             className="px-3 py-1.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white text-xs font-black rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSeeding ? 'animate-spin' : ''}`} />
-            {isSeeding ? 'Seeding...' : 'Seed Baseline Menu'}
+            {isSeeding ? tAdmin('seeding', adminLanguage) : tAdmin('seedBaselineMenu', adminLanguage)}
           </button>
 
           <button
@@ -243,7 +245,7 @@ function AdminCatalogManager() {
             className="px-3 py-1.5 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-black rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer hover:opacity-90"
           >
             <Plus className="w-3.5 h-3.5" />
-            Add Dish
+            {tAdmin('addDishBtn', adminLanguage)}
           </button>
         </div>
       </div>
@@ -270,7 +272,7 @@ function AdminCatalogManager() {
           }`}
         >
           <UtensilsCrossed className="w-3.5 h-3.5" />
-          Dishes ({foodCatalog.length})
+          {tAdmin('dishesLabel', adminLanguage)} ({foodCatalog.length})
         </button>
 
         <button
@@ -282,7 +284,7 @@ function AdminCatalogManager() {
           }`}
         >
           <Store className="w-3.5 h-3.5" />
-          Restaurants ({restaurants.length})
+          {tAdmin('restaurantsLabel', adminLanguage)} ({restaurants.length})
         </button>
       </div>
 
@@ -293,7 +295,7 @@ function AdminCatalogManager() {
           type="text"
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
-          placeholder="Filter catalog records..."
+          placeholder={tAdmin('filterCatalogPlaceholder', adminLanguage)}
           className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl pl-9 pr-3 py-2 text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-orange-500"
         />
       </div>
@@ -303,7 +305,7 @@ function AdminCatalogManager() {
         <div className="mb-6 p-4 rounded-2xl bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700">
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-sm font-black text-zinc-900 dark:text-zinc-100">
-              {editingDishId ? 'Edit Dish Record' : 'Create New Dish Record'}
+              {editingDishId ? tAdmin('editDishRecord', adminLanguage) : tAdmin('createDishRecord', adminLanguage)}
             </h3>
             <button
               onClick={() => setIsAddingDish(false)}
@@ -315,7 +317,7 @@ function AdminCatalogManager() {
 
           <form onSubmit={handleSaveDish} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] font-bold text-zinc-500 mb-1">Dish Name *</label>
+              <label className="block text-[11px] font-bold text-zinc-500 mb-1">{tAdmin('dishNameLabel', adminLanguage)} *</label>
               <input
                 type="text"
                 value={dishForm.name}
@@ -338,7 +340,7 @@ function AdminCatalogManager() {
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-zinc-500 mb-1">Price (₹) *</label>
+              <label className="block text-[11px] font-bold text-zinc-500 mb-1">{tAdmin('priceLabel', adminLanguage)} *</label>
               <input
                 type="number"
                 value={dishForm.price}
@@ -410,13 +412,13 @@ function AdminCatalogManager() {
                 onClick={() => setIsAddingDish(false)}
                 className="px-3 py-1.5 text-xs font-bold text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer"
               >
-                Cancel
+                {tAdmin('cancelBtn', adminLanguage)}
               </button>
               <button
                 type="submit"
                 className="px-4 py-1.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-black rounded-xl shadow-xs cursor-pointer"
               >
-                {editingDishId ? 'Save Changes' : 'Create Dish'}
+                {editingDishId ? tAdmin('saveChangesBtn', adminLanguage) : tAdmin('createDishBtn', adminLanguage)}
               </button>
             </div>
           </form>
@@ -427,7 +429,7 @@ function AdminCatalogManager() {
       {activeTab === 'dishes' && (
         <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
           {filteredDishes.length === 0 ? (
-            <p className="text-center py-8 text-xs text-zinc-400">No dishes match your filter.</p>
+            <p className="text-center py-8 text-xs text-zinc-400">{tAdmin('noDishesFilter', adminLanguage)}</p>
           ) : (
             filteredDishes.map((dish) => (
               <div
@@ -472,7 +474,7 @@ function AdminCatalogManager() {
                       title="Only Super Admin can delete dishes"
                     >
                       <Lock className="w-3 h-3" />
-                      <span>Locked</span>
+                      <span>{tAdmin('lockedLabel', adminLanguage)}</span>
                     </span>
                   )}
                 </div>
@@ -508,24 +510,24 @@ function AdminCatalogManager() {
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                   rest.isOpen !== false ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-300'
                 }`}>
-                  {rest.isOpen !== false ? 'Open' : 'Closed'}
+                  {rest.isOpen !== false ? tAdmin('openLabel', adminLanguage) : tAdmin('closedLabel', adminLanguage)}
                 </span>
                 {canSuperAdminDelete ? (
                   <button
                     type="button"
                     onClick={() => handleDeleteRestaurant(rest)}
                     className="p-1.5 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-zinc-700 rounded-lg cursor-pointer transition-colors"
-                    title="Delete restaurant (Super Admin)"
+                    title={tAdmin('deleteRestaurant', adminLanguage)}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 ) : (
                   <span
                     className="px-2 py-1 text-[9.5px] font-bold text-zinc-400 bg-slate-100 dark:bg-zinc-800 rounded-lg inline-flex items-center gap-1"
-                    title="Only Super Admin can delete restaurants"
+                    title={tAdmin('superAdminOnly', adminLanguage)}
                   >
                     <Lock className="w-3 h-3" />
-                    <span>Locked</span>
+                    <span>{tAdmin('lockedLabel', adminLanguage)}</span>
                   </span>
                 )}
               </div>

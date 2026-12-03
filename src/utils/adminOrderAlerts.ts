@@ -8,6 +8,14 @@
 
 const ADMIN_ORDER_SOUND_KEY = 'nuvvo_admin_order_sound_enabled';
 const ADMIN_ALERTED_ORDERS_KEY = 'nuvvo_admin_alerted_order_ids';
+const ADMIN_LAST_SYNC_KEY = 'nuvvo_admin_last_order_sync_at';
+const ADMIN_NOTIF_HISTORY_META_KEY = 'nuvvo_admin_order_notif_history_v1';
+
+export interface AdminNotificationHistoryMeta {
+  orderId: string;
+  receivedAt: string;
+  read: boolean;
+}
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -31,21 +39,85 @@ export function setAdminOrderSoundEnabledStorage(enabled: boolean): void {
 
 export function loadPersistedAlertedOrderIds(): string[] {
   if (typeof window === 'undefined') return [];
+  const merged = new Set<string>();
   try {
-    const raw = window.sessionStorage.getItem(ADMIN_ALERTED_ORDERS_KEY);
+    const lsRaw = window.localStorage.getItem(ADMIN_ALERTED_ORDERS_KEY);
+    if (lsRaw) {
+      const parsed = JSON.parse(lsRaw);
+      if (Array.isArray(parsed)) parsed.forEach(id => merged.add(String(id)));
+    }
+  } catch {}
+  try {
+    const ssRaw = window.sessionStorage.getItem(ADMIN_ALERTED_ORDERS_KEY);
+    if (ssRaw) {
+      const parsed = JSON.parse(ssRaw);
+      if (Array.isArray(parsed)) parsed.forEach(id => merged.add(String(id)));
+    }
+  } catch {}
+  return Array.from(merged);
+}
+
+export function persistAlertedOrderIds(ids: Iterable<string>): void {
+  if (typeof window === 'undefined') return;
+  const list = Array.from(ids).slice(-250);
+  const serialized = JSON.stringify(list);
+  try {
+    window.localStorage.setItem(ADMIN_ALERTED_ORDERS_KEY, serialized);
+  } catch {}
+  try {
+    window.sessionStorage.setItem(ADMIN_ALERTED_ORDERS_KEY, serialized);
+  } catch {}
+}
+
+export function getAdminLastOrderSyncAt(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = window.localStorage.getItem(ADMIN_LAST_SYNC_KEY);
+    const parsed = Number(raw || 0);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setAdminLastOrderSyncAt(ts: number = Date.now()): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (Number.isFinite(ts) && ts > 0) {
+      window.localStorage.setItem(ADMIN_LAST_SYNC_KEY, String(Math.floor(ts)));
+    }
+  } catch {}
+}
+
+export function loadAdminNotificationHistoryMeta(): AdminNotificationHistoryMeta[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(ADMIN_NOTIF_HISTORY_META_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(String) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item: any) => item && typeof item.orderId === 'string' && item.orderId.trim())
+      .map((item: any) => ({
+        orderId: String(item.orderId),
+        receivedAt: typeof item.receivedAt === 'string' ? item.receivedAt : new Date().toISOString(),
+        read: Boolean(item.read)
+      }))
+      .slice(0, 50);
   } catch {
     return [];
   }
 }
 
-export function persistAlertedOrderIds(ids: Iterable<string>): void {
+export function persistAdminNotificationHistoryMeta(entries: AdminNotificationHistoryMeta[]): void {
   if (typeof window === 'undefined') return;
   try {
-    const list = Array.from(ids).slice(-250);
-    window.sessionStorage.setItem(ADMIN_ALERTED_ORDERS_KEY, JSON.stringify(list));
+    const compact = entries.slice(0, 50).map(e => ({
+      orderId: String(e.orderId),
+      receivedAt: String(e.receivedAt),
+      read: Boolean(e.read)
+    }));
+    window.localStorage.setItem(ADMIN_NOTIF_HISTORY_META_KEY, JSON.stringify(compact));
   } catch {}
 }
 

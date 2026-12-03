@@ -12,10 +12,27 @@
  * 4. Storage Status — displays actual storage usage via authorized APIs if available, else "Usage unavailable".
  */
 
-import React, { useState } from 'react';
-import { Activity, Sparkles, Trash2, HardDrive, ShieldCheck, RefreshCw, AlertCircle, CheckCircle2, Eraser } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  Activity,
+  Sparkles,
+  Trash2,
+  HardDrive,
+  ShieldCheck,
+  RefreshCw,
+  AlertCircle,
+  CheckCircle2,
+  Eraser,
+  Loader2,
+  Download,
+  BellRing,
+  Volume2,
+  VolumeX,
+  Info
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { isAdminRole } from '../config/authConfig';
+import { tAdmin } from '../utils/translations';
 import { supabase, getActiveAuthToken } from '../utils/supabase/client';
 import { queryClient } from '../utils/apiCache';
 import { tanstackQueryClient } from '../utils/tanstackQuery';
@@ -41,7 +58,14 @@ interface HealthCheckResult {
 interface StorageStatusInfo {
   browserUsageText: string;
   supabaseStorageText: string;
+  usagePercent: number | null;
   checkedAt: string;
+}
+
+interface AppVersionInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
 }
 
 const NON_ESSENTIAL_TEMP_CACHE_PREFIXES = ['nuvvo_api_cache_'];
@@ -56,22 +80,60 @@ export default function AdminMaintenancePanel() {
   const {
     user,
     isAdmin,
+    adminLanguage,
+    orders,
+    restaurants,
+    foodCatalog,
+    couponsList,
+    storeOperationsConfig,
     refetchFoodCatalog,
     requestAdminSaveConfirmation,
-    addAuditLog
+    addAuditLog,
+    adminOrderSoundEnabled,
+    setAdminOrderSoundEnabled,
+    enableAdminOrderSound,
+    testAdminOrderSound
   } = useApp();
 
-  const canManage = Boolean(user && isAdmin && isAdminRole(user.role));
+  const canManage = Boolean(isAdmin && isAdminRole(user?.role));
 
   const [checkingHealth, setCheckingHealth] = useState(false);
   const [healthResult, setHealthResult] = useState<HealthCheckResult | null>(null);
   const [diagnostics, setDiagnostics] = useState<SanitizedDiagnosticEntry[]>([]);
 
   const [clearingCache, setClearingCache] = useState(false);
+  const [clearCacheResult, setClearCacheResult] = useState<{
+    type: 'success' | 'error';
+    text: string;
+    checkedAt: string;
+  } | null>(null);
   const [optimizing, setOptimizing] = useState(false);
   const [checkingStorage, setCheckingStorage] = useState(false);
   const [storageStatus, setStorageStatus] = useState<StorageStatusInfo | null>(null);
+  const [appVersionInfo, setAppVersionInfo] = useState<AppVersionInfo>({
+    currentVersion: '1.0.0',
+    latestVersion: '1.0.0',
+    updateAvailable: false
+  });
+  const [testNotificationBanner, setTestNotificationBanner] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health', { cache: 'no-store' })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (!active || !data) return;
+        const currentVersion = String(data.version || '1.0.0');
+        const latestVersion = String(data.latestVersion || currentVersion);
+        const updateAvailable = Boolean(data.updateAvailable && latestVersion !== currentVersion);
+        setAppVersionInfo({ currentVersion, latestVersion, updateAvailable });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   if (!canManage) return null;
 
@@ -198,23 +260,27 @@ export default function AdminMaintenancePanel() {
 
   const handleClearCache = () => {
     if (!canManage) {
-      setActionNotice({
+      const deniedMsg = 'Unauthorized: Only Admin or Super Admin users can clear application cache.';
+      setActionNotice({ type: 'error', text: deniedMsg });
+      setClearCacheResult({
         type: 'error',
-        text: 'Unauthorized: Only Admin or Super Admin users can clear application cache.'
+        text: deniedMsg,
+        checkedAt: new Date().toLocaleTimeString('en-IN')
       });
       return;
     }
 
     requestAdminSaveConfirmation({
-      title: 'Clear Application Cache',
-      itemType: 'App Cache Maintenance',
-      confirmLabel: 'Clear Cache',
-      description:
-        'Clears ONLY temporary API/UI query caches and temporary CacheStorage entries. Auth sessions, saved passwords, cart, customer data, images, orders, and settings are never touched.',
+      title: tAdmin('clearCacheConfirmTitle', adminLanguage),
+      itemType: tAdmin('clearCacheTitle', adminLanguage),
+      confirmLabel: tAdmin('clearCacheNowBtn', adminLanguage),
+      description: tAdmin('clearCacheConfirmDesc', adminLanguage),
       onConfirm: async () => {
         setClearingCache(true);
         setActionNotice(null);
-        let removedEntries = 0;
+        setClearCacheResult(null);
+        let removedStorageKeys = 0;
+        let removedCacheBuckets = 0;
 
         try {
           if (typeof window !== 'undefined') {
@@ -225,7 +291,7 @@ export default function AdminMaintenancePanel() {
                 NON_ESSENTIAL_TEMP_CACHE_KEYS.includes(key)
               ) {
                 window.localStorage.removeItem(key);
-                removedEntries++;
+                removedStorageKeys++;
               }
             }
 
@@ -236,12 +302,12 @@ export default function AdminMaintenancePanel() {
                 NON_ESSENTIAL_TEMP_CACHE_KEYS.includes(key)
               ) {
                 window.sessionStorage.removeItem(key);
-                removedEntries++;
+                removedStorageKeys++;
               }
             }
           }
 
-          // Reuse existing cache managers (never wipe localStorage or IndexedDB globally)
+          // Reuse existing safe cache managers (never wipe localStorage or IndexedDB globally)
           queryClient.clear();
           tanstackQueryClient.clear();
 
@@ -251,23 +317,37 @@ export default function AdminMaintenancePanel() {
             for (const cacheName of cacheNames) {
               if (NON_ESSENTIAL_BROWSER_CACHE_NAME_REGEX.test(cacheName)) {
                 const deleted = await window.caches.delete(cacheName);
-                if (deleted) removedEntries++;
+                if (deleted) removedCacheBuckets++;
               }
             }
           }
 
+          const totalCleared = removedStorageKeys + removedCacheBuckets;
+          const summaryText = `Temporary cache cleared (${removedStorageKeys} storage key${removedStorageKeys === 1 ? '' : 's'}, ${removedCacheBuckets} temporary browser cache${removedCacheBuckets === 1 ? '' : 's'}, and in-memory query buffers). Auth sessions, accounts, cart, orders, receipts, images, and settings preserved.`;
+
           addAuditLog?.(
             'App Maintenance',
-            `Cleared temporary application cache (${removedEntries} cache entries + in-memory query caches)`
+            `Cleared temporary application cache (${totalCleared} entries + in-memory query caches)`
           );
+          setClearCacheResult({
+            type: 'success',
+            text: summaryText,
+            checkedAt: new Date().toLocaleTimeString('en-IN')
+          });
           setActionNotice({
             type: 'success',
-            text: `Clear Cache completed: ${removedEntries} temporary cache item(s) & memory query buffers cleared. Sessions, passwords, cart, customer data, images, orders & settings preserved.`
+            text: summaryText
           });
         } catch (err: any) {
+          const errText = `Clear Cache failed: ${err?.message || 'Unable to clear temporary cache entries.'}`;
+          setClearCacheResult({
+            type: 'error',
+            text: errText,
+            checkedAt: new Date().toLocaleTimeString('en-IN')
+          });
           setActionNotice({
             type: 'error',
-            text: `Clear Cache failed: ${err?.message || 'Unable to clear temporary cache entries.'}`
+            text: errText
           });
         } finally {
           setClearingCache(false);
@@ -302,6 +382,7 @@ export default function AdminMaintenancePanel() {
     setCheckingStorage(true);
     let browserUsageText = 'Usage unavailable';
     let supabaseStorageText = 'Usage unavailable';
+    let usagePercent: number | null = null;
 
     try {
       if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.estimate === 'function') {
@@ -309,7 +390,9 @@ export default function AdminMaintenancePanel() {
         if (typeof estimate?.usage === 'number' && typeof estimate?.quota === 'number' && estimate.quota > 0) {
           const usedMb = (estimate.usage / (1024 * 1024)).toFixed(2);
           const quotaMb = (estimate.quota / (1024 * 1024)).toFixed(0);
-          browserUsageText = `${usedMb} MB used of ~${quotaMb} MB browser quota`;
+          const pct = Number(((estimate.usage / estimate.quota) * 100).toFixed(1));
+          usagePercent = pct;
+          browserUsageText = `${usedMb} MB used of ~${quotaMb} MB (${pct}%)`;
         }
       }
     } catch {
@@ -319,7 +402,7 @@ export default function AdminMaintenancePanel() {
     try {
       const { data, error } = await supabase.storage.getBucket('images');
       if (!error && data) {
-        supabaseStorageText = `Bucket "${data.name}" accessible (byte usage stats require storage dashboard)`;
+        supabaseStorageText = `Bucket "${data.name}" accessible (byte quota stats managed in Supabase Storage dashboard)`;
       } else {
         supabaseStorageText = 'Usage unavailable';
       }
@@ -330,9 +413,90 @@ export default function AdminMaintenancePanel() {
     setStorageStatus({
       browserUsageText,
       supabaseStorageText,
+      usagePercent,
       checkedAt: new Date().toLocaleTimeString('en-IN')
     });
     setCheckingStorage(false);
+  };
+
+  const handleExportBusinessData = () => {
+    if (!canManage) return;
+    const sanitizedOrders = (orders || []).map(ord => ({
+      id: ord.id,
+      date: ord.date,
+      status: ord.status,
+      customerName: ord.customerName,
+      customerPhone: ord.customerPhone,
+      restaurantId: ord.restaurantId,
+      restaurantName: ord.restaurantName,
+      subtotal: ord.subtotal,
+      discount: ord.discount,
+      deliveryFee: ord.deliveryFee,
+      packagingFee: ord.packagingFee,
+      tax: ord.tax,
+      tip: ord.tip,
+      finalAmount: ord.finalAmount,
+      paymentMethod: ord.paymentMethod,
+      paymentStatus: ord.paymentStatus,
+      receiptArchived: Boolean(ord.receiptArchived),
+      itemsCount: Array.isArray(ord.items) ? ord.items.length : 0
+    }));
+
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      exportScope: 'Sanitized Business Data Export (does NOT include passwords, auth tokens, API keys, or full Supabase database backup)',
+      appVersion: appVersionInfo.currentVersion,
+      storeOperationsConfig,
+      restaurantsCount: restaurants?.length || 0,
+      restaurants: (restaurants || []).map(r => ({
+        id: r.id,
+        name: r.name,
+        cuisines: r.cuisines,
+        isOpen: r.isOpen,
+        isActive: r.isActive,
+        openingTime: r.openingTime,
+        closingTime: r.closingTime
+      })),
+      foodCatalogCount: foodCatalog?.length || 0,
+      foodCatalog: (foodCatalog || []).map(f => ({
+        id: f.id,
+        name: f.name,
+        category: f.category,
+        price: f.price,
+        discountPrice: f.discountPrice,
+        restaurantId: f.restaurantId,
+        isAvailable: f.isAvailable !== false
+      })),
+      coupons: couponsList || [],
+      ordersCount: sanitizedOrders.length,
+      orders: sanitizedOrders
+    };
+
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `nuvvo-business-data-export-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+
+    addAuditLog?.('Business Data Export', `Admin exported sanitized business data JSON (${sanitizedOrders.length} orders, ${foodCatalog?.length || 0} menu items).`);
+    setActionNotice({
+      type: 'success',
+      text: `Exported sanitized business data (${sanitizedOrders.length} orders). Passwords, tokens, and secrets were excluded.`
+    });
+  };
+
+  const handleTestNotification = async () => {
+    const res = await testAdminOrderSound();
+    setTestNotificationBanner(
+      res?.played
+        ? 'Test Notification triggered: visual alert preview + order sound played.'
+        : 'Test Notification preview shown (browser audio playback stayed muted or blocked until tapped).'
+    );
+    setTimeout(() => setTestNotificationBanner(null), 5000);
   };
 
   return (
@@ -348,10 +512,10 @@ export default function AdminMaintenancePanel() {
           </div>
           <div>
             <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-50">
-              App Maintenance (Admin Only)
+              {tAdmin('appMaintenanceTitle', adminLanguage)}
             </h4>
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              Lightweight diagnostics, safe temporary cache cleanup, data refresh &amp; honest storage check.
+              {tAdmin('appMaintenanceDesc', adminLanguage)}
             </p>
           </div>
         </div>
@@ -373,7 +537,76 @@ export default function AdminMaintenancePanel() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+      {/* Clearly Visible Dedicated Clear Cache Subsection */}
+      <div
+        id="admin-clear-cache-section"
+        data-testid="admin-clear-cache-section"
+        className="p-4 rounded-2xl border border-orange-200 dark:border-orange-900/50 bg-orange-50/70 dark:bg-orange-950/20 space-y-3"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-orange-500/15 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
+              <Eraser className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h5 className="text-xs font-black text-zinc-900 dark:text-zinc-50">
+                {tAdmin('clearCacheTitle', adminLanguage)}
+              </h5>
+              <p className="text-[11px] text-zinc-600 dark:text-zinc-300 leading-relaxed">
+                {tAdmin('clearCacheDesc', adminLanguage)}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleClearCache}
+            disabled={clearingCache}
+            data-testid="maintenance-clear-cache-btn"
+            className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white font-black text-xs inline-flex items-center justify-center gap-2 shadow-sm transition cursor-pointer shrink-0 disabled:opacity-70"
+          >
+            {clearingCache ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <Eraser className="w-4 h-4 shrink-0" />
+            )}
+            <span>{clearingCache ? tAdmin('clearingCacheBtn', adminLanguage) : tAdmin('clearCacheNowBtn', adminLanguage)}</span>
+          </button>
+        </div>
+
+        {clearingCache && (
+          <div
+            data-testid="clear-cache-progress"
+            className="p-2.5 rounded-xl bg-white/90 dark:bg-zinc-900/80 border border-orange-200 dark:border-orange-900/50 text-[11px] font-semibold text-orange-800 dark:text-orange-200 flex items-center gap-2"
+          >
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-orange-600" />
+            <span>{tAdmin('clearCacheRunning', adminLanguage)}</span>
+          </div>
+        )}
+
+        {clearCacheResult && !clearingCache && (
+          <div
+            data-testid="clear-cache-status"
+            className={`p-2.5 rounded-xl border text-[11px] font-semibold flex items-start justify-between gap-2 ${
+              clearCacheResult.type === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/50 text-emerald-800 dark:text-emerald-200'
+                : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/50 text-rose-800 dark:text-rose-200'
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              {clearCacheResult.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              )}
+              <span>{clearCacheResult.text}</span>
+            </div>
+            <span className="text-[10px] font-mono opacity-75 shrink-0">{clearCacheResult.checkedAt}</span>
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
         <button
           type="button"
           onClick={handleHealthCheck}
@@ -383,26 +616,10 @@ export default function AdminMaintenancePanel() {
         >
           <div className="flex items-center gap-1.5 text-xs font-black text-zinc-900 dark:text-zinc-100">
             <Activity className="w-4 h-4 text-emerald-600" />
-            <span>{checkingHealth ? 'Checking...' : 'App Health Check'}</span>
+            <span>{checkingHealth ? '...' : tAdmin('appHealthCheck', adminLanguage)}</span>
           </div>
           <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
             Read-only API, DB &amp; storage test
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleClearCache}
-          disabled={clearingCache}
-          data-testid="maintenance-clear-cache-btn"
-          className="p-3 rounded-2xl border border-orange-200 dark:border-orange-900/50 bg-orange-50/70 hover:bg-orange-100/80 dark:bg-orange-950/20 dark:hover:bg-orange-950/40 text-left space-y-1 cursor-pointer transition disabled:opacity-60"
-        >
-          <div className="flex items-center gap-1.5 text-xs font-black text-zinc-900 dark:text-zinc-100">
-            <Eraser className="w-4 h-4 text-orange-600" />
-            <span>{clearingCache ? 'Clearing...' : 'Clear Cache'}</span>
-          </div>
-          <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
-            Clear temporary app cache safely
           </p>
         </button>
 
@@ -414,7 +631,7 @@ export default function AdminMaintenancePanel() {
         >
           <div className="flex items-center gap-1.5 text-xs font-black text-zinc-900 dark:text-zinc-100">
             <Trash2 className="w-4 h-4 text-amber-600" />
-            <span>Clean App</span>
+            <span>{tAdmin('cleanApp', adminLanguage)}</span>
           </div>
           <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
             Clear temporary cache only
@@ -430,7 +647,7 @@ export default function AdminMaintenancePanel() {
         >
           <div className="flex items-center gap-1.5 text-xs font-black text-zinc-900 dark:text-zinc-100">
             {optimizing ? <RefreshCw className="w-4 h-4 text-indigo-600 animate-spin" /> : <Sparkles className="w-4 h-4 text-indigo-600" />}
-            <span>{optimizing ? 'Optimizing...' : 'Optimize App'}</span>
+            <span>{optimizing ? '...' : tAdmin('optimizeApp', adminLanguage)}</span>
           </div>
           <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
             Release buffers &amp; refresh data
@@ -446,7 +663,7 @@ export default function AdminMaintenancePanel() {
         >
           <div className="flex items-center gap-1.5 text-xs font-black text-zinc-900 dark:text-zinc-100">
             <HardDrive className="w-4 h-4 text-blue-600" />
-            <span>{checkingStorage ? 'Reading...' : 'Storage Status'}</span>
+            <span>{checkingStorage ? '...' : tAdmin('storageStatus', adminLanguage)}</span>
           </div>
           <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
             Check real storage metrics
@@ -530,12 +747,22 @@ export default function AdminMaintenancePanel() {
       {storageStatus && (
         <div
           data-testid="maintenance-storage-result"
-          className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/40 border border-slate-200 dark:border-zinc-800 space-y-1.5 text-[11px]"
+          className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/40 border border-slate-200 dark:border-zinc-800 space-y-2 text-[11px]"
         >
           <div className="flex items-center justify-between font-bold text-zinc-700 dark:text-zinc-200">
             <span>Actual Storage Status</span>
             <span className="text-[10px] font-mono text-zinc-400">{storageStatus.checkedAt}</span>
           </div>
+          {storageStatus.usagePercent !== null && storageStatus.usagePercent >= 90 && (
+            <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 font-bold">
+              Critical Storage Warning ({storageStatus.usagePercent}% used): device browser storage is nearly full. Run Clear Cache Now or free device space.
+            </div>
+          )}
+          {storageStatus.usagePercent !== null && storageStatus.usagePercent >= 80 && storageStatus.usagePercent < 90 && (
+            <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 font-bold">
+              Storage Warning ({storageStatus.usagePercent}% used): approaching browser storage limit.
+            </div>
+          )}
           <p className="text-zinc-600 dark:text-zinc-300">
             <strong>App Local Cache Quota:</strong> {storageStatus.browserUsageText}
           </p>
@@ -544,6 +771,97 @@ export default function AdminMaintenancePanel() {
           </p>
         </div>
       )}
+
+      {/* Notification Controls, Sanitized Business Data Export & App Version Information */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/40 border border-slate-200 dark:border-zinc-800 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h5 className="text-xs font-black text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+              <BellRing className="w-4 h-4 text-orange-500" />
+              <span>Alert Sound &amp; Notification Test</span>
+            </h5>
+            <button
+              type="button"
+              onClick={async () => {
+                const next = !adminOrderSoundEnabled;
+                if (next) {
+                  await enableAdminOrderSound();
+                } else {
+                  setAdminOrderSoundEnabled(false);
+                }
+              }}
+              className={`px-2.5 py-1 rounded-xl text-[11px] font-black inline-flex items-center gap-1 cursor-pointer border ${
+                adminOrderSoundEnabled
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700'
+              }`}
+            >
+              {adminOrderSoundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              <span>Sound: {adminOrderSoundEnabled ? 'ON' : 'OFF'}</span>
+            </button>
+          </div>
+          <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
+            Verify foreground Admin order sound and alert banner safely without creating test orders.
+          </p>
+          <button
+            type="button"
+            data-testid="maintenance-test-notification-btn"
+            onClick={handleTestNotification}
+            className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <BellRing className="w-3.5 h-3.5" />
+            <span>Test Notification</span>
+          </button>
+          {testNotificationBanner && (
+            <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
+              {testNotificationBanner}
+            </div>
+          )}
+        </div>
+
+        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/40 border border-slate-200 dark:border-zinc-800 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h5 className="text-xs font-black text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+              <Download className="w-4 h-4 text-emerald-600" />
+              <span>Sanitized Business Data Export</span>
+            </h5>
+          </div>
+          <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
+            Downloads sanitized orders, menu catalog, restaurants, coupons, and settings (excludes passwords, tokens &amp; keys). Full Supabase database backups remain managed in Supabase Dashboard.
+          </p>
+          <button
+            type="button"
+            data-testid="maintenance-export-business-data-btn"
+            onClick={handleExportBusinessData}
+            className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export Business Data (JSON)</span>
+          </button>
+        </div>
+      </div>
+
+      {/* App Version Information */}
+      <div
+        data-testid="maintenance-app-version-info"
+        className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/40 border border-slate-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]"
+      >
+        <div className="flex items-center gap-2 text-zinc-700 dark:text-zinc-200">
+          <Info className="w-4 h-4 text-zinc-500 shrink-0" />
+          <span>
+            <strong>App Version Information:</strong> Current v{appVersionInfo.currentVersion}
+          </span>
+        </div>
+        {appVersionInfo.updateAvailable ? (
+          <span className="font-bold text-amber-700 dark:text-amber-300">
+            Update Available: v{appVersionInfo.latestVersion} (manual install only)
+          </span>
+        ) : (
+          <span className="text-zinc-500 dark:text-zinc-400">
+            Up to date (v{appVersionInfo.latestVersion})
+          </span>
+        )}
+      </div>
     </section>
   );
 }

@@ -29,12 +29,16 @@ import AdminSettings from './AdminSettings';
 import AdminMaintenancePanel from './AdminMaintenancePanel';
 import AdminReceiptManager from './AdminReceiptManager';
 import AdminOrderDetailsModal from './AdminOrderDetailsModal';
+import AdminSalesReportsCard from './AdminSalesReportsCard';
+import ErrorBoundary from './ErrorBoundary';
 import {
   resolveOrderRestaurantLocation,
   resolveOrderDistanceInfo,
   buildGoogleMapsDirectionsUrl
 } from '../utils/orderLocationUtils';
 import OrderStatusFilter, { OrderLifecycleFilter, matchesOrderStatusFilter, getOrderLifecycleBadge } from './OrderStatusFilter';
+import { compressAndDedupeImageFile } from '../utils/imageUploadSafe';
+import { tAdmin } from '../utils/translations';
 
 export default function AdminPanel() {
   const { 
@@ -51,10 +55,11 @@ export default function AdminPanel() {
     toggleCouponActive,
     supportTickets, fetchSupportTickets, updateSupportTicket,
     changeOrderStatus, addAuditLog,
-    unreadAdminOrderCount, requestedAdminTab, setRequestedAdminTab,
-    focusedAdminOrderId, setFocusedAdminOrderId, markAdminOrderAlertRead,
+    unreadAdminOrders, unreadAdminOrderCount, adminOrderNotificationHistory, requestedAdminTab, setRequestedAdminTab,
+    focusedAdminOrderId, setFocusedAdminOrderId, markAdminOrderAlertRead, clearAllAdminOrderAlerts, clearAdminOrderNotificationHistory,
     adminOrderSoundEnabled, setAdminOrderSoundEnabled,
-    adminAudioBlocked, enableAdminOrderSound, testAdminOrderSound
+    adminAudioBlocked, enableAdminOrderSound, testAdminOrderSound,
+    adminLanguage, setAdminLanguage
   } = useApp();
 
   const canManageAdminSettings = Boolean(isAdmin && isAdminRole(user?.role));
@@ -65,8 +70,12 @@ export default function AdminPanel() {
 
   const [selectedOrderForDetailsId, setSelectedOrderForDetailsId] = useState<string | null>(null);
   const selectedOrderForDetails = useMemo(
-    () => orders.find(o => String(o.id) === String(selectedOrderForDetailsId)) || null,
-    [orders, selectedOrderForDetailsId]
+    () =>
+      orders.find(o => String(o.id) === String(selectedOrderForDetailsId)) ||
+      unreadAdminOrders.find(o => String(o.id) === String(selectedOrderForDetailsId)) ||
+      adminOrderNotificationHistory.find(n => String(n.orderId) === String(selectedOrderForDetailsId))?.order ||
+      null,
+    [orders, unreadAdminOrders, adminOrderNotificationHistory, selectedOrderForDetailsId]
   );
   const [soundTestFeedback, setSoundTestFeedback] = useState<string | null>(null);
 
@@ -109,6 +118,7 @@ export default function AdminPanel() {
   const [paymentFormError, setPaymentFormError] = useState<string | null>(null);
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderLifecycleFilter>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'pending' | 'initiated' | 'awaiting_confirmation' | 'confirmed' | 'failed'>('all');
+  const [orderSearchQuery, setOrderSearchQuery] = useState<string>('');
 
   // PhonePe UPI & Bank Account Configuration States
   const [adminPhonePeUpiId, setAdminPhonePeUpiId] = useState(storePaymentSettings?.upiId || 'arjun.gorrepati@axl');
@@ -146,6 +156,7 @@ export default function AdminPanel() {
 
   // Store Operations Config state
   const [opsCustomActive, setOpsCustomActive] = useState<boolean>(Boolean(storeOperationsConfig?.isCustomConfigActive));
+  const [opsAcceptOrders, setOpsAcceptOrders] = useState<boolean>(storeOperationsConfig?.acceptNewOrders !== false && !storeOperationsConfig?.pauseNewOrders);
   const [opsPauseOrders, setOpsPauseOrders] = useState<boolean>(Boolean(storeOperationsConfig?.pauseNewOrders));
   const [opsPauseReason, setOpsPauseReason] = useState<string>(storeOperationsConfig?.pauseReason || '');
   const [opsDeliveryFee, setOpsDeliveryFee] = useState<string>(String(storeOperationsConfig?.deliveryFee ?? 39));
@@ -154,12 +165,19 @@ export default function AdminPanel() {
   const [opsTaxPercent, setOpsTaxPercent] = useState<string>(String(storeOperationsConfig?.taxRatePercent ?? 5));
   const [opsPackagingFee, setOpsPackagingFee] = useState<string>(String(storeOperationsConfig?.packagingFee ?? 0));
   const [opsOpeningHours, setOpsOpeningHours] = useState<string>(storeOperationsConfig?.openingHoursLabel || '07:00 AM - 11:00 PM');
+  const [opsDeliveryRadiusKm, setOpsDeliveryRadiusKm] = useState<string>(String(storeOperationsConfig?.deliveryRadiusKm ?? 15));
+  const [opsBaseDistanceKm, setOpsBaseDistanceKm] = useState<string>(String(storeOperationsConfig?.baseDeliveryDistanceKm ?? 3));
+  const [opsPerKmFee, setOpsPerKmFee] = useState<string>(String(storeOperationsConfig?.perKmDeliveryFee ?? 0));
+  const [opsEstimatedMins, setOpsEstimatedMins] = useState<string>(String(storeOperationsConfig?.estimatedDeliveryMins ?? 30));
+  const [opsSupportPhone, setOpsSupportPhone] = useState<string>(storeOperationsConfig?.supportPhone || '');
+  const [opsSupportWhatsapp, setOpsSupportWhatsapp] = useState<string>(storeOperationsConfig?.supportWhatsapp || '');
   const [opsAreasText, setOpsAreasText] = useState<string>((storeOperationsConfig?.serviceableAreas || []).join(', '));
   const [opsSaveMessage, setOpsSaveMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!storeOperationsConfig) return;
     setOpsCustomActive(Boolean(storeOperationsConfig.isCustomConfigActive));
+    setOpsAcceptOrders(storeOperationsConfig.acceptNewOrders !== false && !storeOperationsConfig.pauseNewOrders);
     setOpsPauseOrders(Boolean(storeOperationsConfig.pauseNewOrders));
     setOpsPauseReason(storeOperationsConfig.pauseReason || '');
     setOpsDeliveryFee(String(storeOperationsConfig.deliveryFee ?? 39));
@@ -168,6 +186,12 @@ export default function AdminPanel() {
     setOpsTaxPercent(String(storeOperationsConfig.taxRatePercent ?? 5));
     setOpsPackagingFee(String(storeOperationsConfig.packagingFee ?? 0));
     setOpsOpeningHours(storeOperationsConfig.openingHoursLabel || '07:00 AM - 11:00 PM');
+    setOpsDeliveryRadiusKm(String(storeOperationsConfig.deliveryRadiusKm ?? 15));
+    setOpsBaseDistanceKm(String(storeOperationsConfig.baseDeliveryDistanceKm ?? 3));
+    setOpsPerKmFee(String(storeOperationsConfig.perKmDeliveryFee ?? 0));
+    setOpsEstimatedMins(String(storeOperationsConfig.estimatedDeliveryMins ?? 30));
+    setOpsSupportPhone(storeOperationsConfig.supportPhone || '');
+    setOpsSupportWhatsapp(storeOperationsConfig.supportWhatsapp || '');
     setOpsAreasText((storeOperationsConfig.serviceableAreas || []).join(', '));
   }, [storeOperationsConfig]);
 
@@ -182,17 +206,17 @@ export default function AdminPanel() {
     applyFn: () => void
   ) => {
     if (!canManageAdminSettings) {
-      setSettingResetNotice('Access Denied: Only authorized Admin can reset or delete settings.');
+      setSettingResetNotice(tAdmin('accessDeniedResetSetting', adminLanguage));
       setTimeout(() => setSettingResetNotice(null), 4000);
       return;
     }
     requestAdminSaveConfirmation({
-      title: `Reset "${label}" Setting`,
-      itemType: 'Admin Settings Reset',
-      description: `Reset "${label}" to its default value (${defaultValueText})? This restores only this individual setting without deleting orders or customer records.`,
+      title: `${tAdmin('resetSetting', adminLanguage)}: "${label}"`,
+      itemType: tAdmin('resetSetting', adminLanguage),
+      description: `${tAdmin('saveWarningBody', adminLanguage)} (${label}: ${defaultValueText})`,
       onConfirm: () => {
         applyFn();
-        setSettingResetNotice(`"${label}" was successfully reset to its default value (${defaultValueText}).`);
+        setSettingResetNotice(`"${label}" → ${defaultValueText}`);
         setTimeout(() => setSettingResetNotice(null), 4500);
       }
     });
@@ -200,19 +224,19 @@ export default function AdminPanel() {
 
   const handleClearApplicationLogs = () => {
     if (!canManageAdminSettings) {
-      setLogNotice('Access Denied: Only authorized Admin can remove application audit logs.');
+      setLogNotice(tAdmin('accessDeniedRemoveLogs', adminLanguage));
       setTimeout(() => setLogNotice(null), 4000);
       return;
     }
     requestAdminSaveConfirmation({
-      title: 'Remove Application Audit Logs',
-      itemType: 'Activity Audit Trail',
+      title: tAdmin('clearLogsConfirmTitle', adminLanguage),
+      itemType: tAdmin('clearLogsConfirmTitle', adminLanguage),
       actionVariant: 'delete',
-      confirmLabel: 'Remove Logs',
-      description: 'Remove all application activity audit logs? This clears temporary in-app audit history without affecting customer orders, receipts, payments, or dishes.',
+      confirmLabel: tAdmin('removeLogsBtn', adminLanguage),
+      description: tAdmin('clearLogsConfirmDesc', adminLanguage),
       onConfirm: () => {
         clearLogs();
-        setLogNotice('Application activity audit logs have been successfully cleared.');
+        setLogNotice(tAdmin('removeLogsBtn', adminLanguage));
         setTimeout(() => setLogNotice(null), 4500);
       }
     });
@@ -368,15 +392,15 @@ export default function AdminPanel() {
     const cleanNew = newPinInput.trim();
     const cleanConfirm = confirmPinInput.trim();
     if (!cleanCurrent || !cleanNew || !cleanConfirm) {
-      setPinChangeMsg({ text: 'All Master Code fields are required.', type: 'error' });
+      setPinChangeMsg({ text: tAdmin('masterCodeAllRequired', adminLanguage), type: 'error' });
       return;
     }
     if (cleanNew !== cleanConfirm) {
-      setPinChangeMsg({ text: 'New Master Code and Confirm Master Code do not match.', type: 'error' });
+      setPinChangeMsg({ text: tAdmin('masterCodeMismatch', adminLanguage), type: 'error' });
       return;
     }
     if (cleanNew.length < 4 || cleanNew.length > 32) {
-      setPinChangeMsg({ text: 'New Master Code must be 4 to 32 characters in length.', type: 'error' });
+      setPinChangeMsg({ text: tAdmin('masterCodeLengthErr', adminLanguage), type: 'error' });
       return;
     }
 
@@ -398,15 +422,15 @@ export default function AdminPanel() {
       });
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !data?.success) {
-        setPinChangeMsg({ text: data?.error || 'Failed to update Master Code. Verify current Master Code.', type: 'error' });
+        setPinChangeMsg({ text: data?.error || tAdmin('masterCodeUpdateFailed', adminLanguage), type: 'error' });
       } else {
-        setPinChangeMsg({ text: 'Master Code updated successfully! Stored strictly as a PBKDF2-SHA512 hash on the server.', type: 'success' });
+        setPinChangeMsg({ text: tAdmin('masterCodeUpdatedSuccess', adminLanguage), type: 'success' });
         setCurrentPinInput('');
         setNewPinInput('');
         setConfirmPinInput('');
       }
     } catch (err: any) {
-      setPinChangeMsg({ text: err?.message || 'Network error updating Master Code.', type: 'error' });
+      setPinChangeMsg({ text: err?.message || tAdmin('masterCodeUpdateFailed', adminLanguage), type: 'error' });
     } finally {
       setPinChangeLoading(false);
     }
@@ -416,13 +440,13 @@ export default function AdminPanel() {
     e.preventDefault();
     setPaymentFormError(null);
     if (!adminPhonePeUpiId.trim()) {
-      setPaymentFormError('Please enter a valid PhonePe UPI ID (e.g. mobile@ybl or username@axl).');
+      setPaymentFormError(tAdmin('enterValidUpiErr', adminLanguage));
       return;
     }
 
     requestAdminSaveConfirmation({
-      title: `Store Payment & Checkout Settings`,
-      itemType: 'Payment Gateway (PhonePe UPI & COD)',
+      title: tAdmin('phonepeSetupTitle', adminLanguage),
+      itemType: tAdmin('phonepeGateway', adminLanguage),
       description: `UPI ID: ${adminPhonePeUpiId.trim().toLowerCase()} • UPI Enabled: ${enableUpi ? 'Yes' : 'No'} • COD Enabled: ${enableCod ? 'Yes' : 'No'}`,
       onConfirm: () => {
         updateStorePaymentSettings({
@@ -535,7 +559,7 @@ export default function AdminPanel() {
     e.preventDefault();
     setCatalogFeedback(null);
     if (!newFoodName.trim()) {
-      setCatalogFeedback({ text: 'Please enter a valid dish name.', type: 'error' });
+      setCatalogFeedback({ text: tAdmin('enterValidDishNameErr', adminLanguage), type: 'error' });
       return;
     }
 
@@ -561,7 +585,7 @@ export default function AdminPanel() {
       }
     } else if (selectedRestaurantId === 'new') {
       if (!newRestaurantName.trim()) {
-        setCatalogFeedback({ text: 'Please provide a valid Restaurant Name.', type: 'error' });
+        setCatalogFeedback({ text: tAdmin('restaurantsLabel', adminLanguage), type: 'error' });
         return;
       }
       // Register new restaurant request
@@ -601,13 +625,13 @@ export default function AdminPanel() {
 
       if (!savedFood?.success) {
         setCatalogFeedback({
-          text: savedFood?.error || 'Could not save dish to menu. Verify your admin session and try again.',
+          text: savedFood?.error || 'Could not save dish to menu.',
           type: 'error'
         });
         return;
       }
 
-      setCatalogFeedback({ text: `Dish "${newFoodName.trim()}" added to live menu.`, type: 'success' });
+      setCatalogFeedback({ text: `Dish "${newFoodName.trim()}" ✓`, type: 'success' });
       setNewFoodName('');
       setNewFoodDesc('');
       setDirectRestaurantNameInput('');
@@ -620,9 +644,9 @@ export default function AdminPanel() {
     };
 
     requestAdminSaveConfirmation({
-      title: `Register New Dish: "${newFoodName}"`,
-      itemType: 'Dish Registration (నూతన వంటకం సేవ్)',
-      description: `Category: ${newFoodCategory} • Price: ₹${newFoodPrice} • Veg/Non-Veg: ${newFoodVeg}`,
+      title: `${tAdmin('injectFoodTitle', adminLanguage)}: "${newFoodName}"`,
+      itemType: tAdmin('dishesAndCatalog', adminLanguage),
+      description: `${newFoodCategory} • ₹${newFoodPrice} • ${newFoodVeg}`,
       onConfirm: executeAddDish
     });
   };
@@ -634,8 +658,8 @@ export default function AdminPanel() {
     const maxUsesNum = newCouponMaxUses.trim() ? Math.max(1, parseInt(newCouponMaxUses, 10) || 0) : undefined;
 
     requestAdminSaveConfirmation({
-      title: `Create Promo Coupon: "${newCouponCode.toUpperCase()}"`,
-      itemType: 'Promotional Discount (కూపన్ కోడ్ సేవ్)',
+      title: `${tAdmin('issueNewCouponTitle', adminLanguage)}: "${newCouponCode.toUpperCase()}"`,
+      itemType: tAdmin('promoCoupons', adminLanguage),
       description: `Value: ${newCouponType === 'flat' ? `₹${newCouponVal}` : `${newCouponVal}%`} Off • Min Order: ₹${minOrderVal} • Expires: ${newCouponExpiry || 'No expiry'}`,
       onConfirm: () => {
         addCoupon({
@@ -666,23 +690,23 @@ export default function AdminPanel() {
           <ShieldAlert className="w-10 h-10" />
         </div>
         <h3 className="text-xl font-black text-rose-600 dark:text-rose-400 uppercase tracking-wider">
-          Admin Access Restricted
+          {tAdmin('adminAccessRestricted', adminLanguage)}
         </h3>
         <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-sm mt-2.5 leading-relaxed">
-          The Admin Portal is strictly reserved for authorized administrators. Customers cannot access this terminal.
+          {tAdmin('adminAccessRestrictedDesc', adminLanguage)}
         </p>
         <button
           onClick={() => setCurrentPage('account')}
           className="mt-6 px-6 py-2.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-black uppercase tracking-wider rounded-2xl shadow-md transition active:scale-95 cursor-pointer"
         >
-          Return to Settings
+          {tAdmin('returnToSettings', adminLanguage)}
         </button>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-24 duration-300">
+    <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] duration-300">
       
       {/* Upper header */}
       <div className="sticky top-0 bg-white dark:bg-zinc-900 border-b p-3 sm:p-4 z-10 flex items-center justify-between gap-2 flex-wrap">
@@ -692,9 +716,9 @@ export default function AdminPanel() {
           </div>
           <div>
             <h2 className="text-lg sm:text-xl font-black text-zinc-950 dark:text-zinc-50 tracking-tight flex items-center gap-1.5">
-              📊 Micro-Region Admin
+              📊 {tAdmin('microRegionAdmin', adminLanguage)}
             </h2>
-            <p className="text-[10px] text-zinc-400 font-bold font-mono tracking-wide mt-0.5">METRIC CONTROL ENGINE</p>
+            <p className="text-[10px] text-zinc-400 font-bold font-mono tracking-wide mt-0.5">{tAdmin('metricControlEngine', adminLanguage)}</p>
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap justify-end">
@@ -704,14 +728,14 @@ export default function AdminPanel() {
               type="button"
               id="admin-whatsapp-failed-alert-badge"
               onClick={handleInterveneFailedWhatsapp}
-              title="View recently failed WhatsApp notifications and retry delivery"
+              title={tAdmin('failedWhatsappAlerts', adminLanguage)}
               className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
             >
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span>
-                {recentFailedWhatsappCount} Failed WhatsApp {recentFailedWhatsappCount === 1 ? 'Alert' : 'Alerts'} (24h)
+                {recentFailedWhatsappCount} {tAdmin('failedWhatsappAlerts', adminLanguage)}
               </span>
-              <span className="underline font-extrabold">Intervene</span>
+              <span className="underline font-extrabold">{tAdmin('intervene', adminLanguage)}</span>
             </button>
           )}
           {unreadAdminOrderCount > 0 && (
@@ -722,10 +746,10 @@ export default function AdminPanel() {
               className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
             >
               <BellRing className="w-3.5 h-3.5 shrink-0" />
-              <span>{unreadAdminOrderCount} New {unreadAdminOrderCount === 1 ? 'Order' : 'Orders'}</span>
+              <span>{unreadAdminOrderCount} {tAdmin('newOrders', adminLanguage)}</span>
             </button>
           )}
-          <span className="text-xs bg-orange-500/10 text-orange-600 px-3 py-1 rounded-full font-bold whitespace-nowrap">Terminal Live</span>
+          <span className="text-xs bg-orange-500/10 text-orange-600 px-3 py-1 rounded-full font-bold whitespace-nowrap">{tAdmin('terminalLive', adminLanguage)}</span>
         </div>
       </div>
 
@@ -738,14 +762,14 @@ export default function AdminPanel() {
         <div id="admin-chamber-portal-bridges" className="bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-3xl p-4 shadow-sm space-y-3">
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-black text-zinc-950 dark:text-zinc-50 tracking-tight uppercase flex items-center gap-1.5">
-              <Settings className="w-4 h-4 text-orange-500" /> Multi-Role Portal Bridges
+              <Settings className="w-4 h-4 text-orange-500" /> {tAdmin('multiRolePortalBridges', adminLanguage)}
             </h4>
             <span className="text-[9px] bg-orange-500/10 text-orange-600 dark:text-orange-400 font-black px-2 py-0.5 rounded-full font-mono uppercase">
-              Admin Chamber
+              {tAdmin('adminChamber', adminLanguage)}
             </span>
           </div>
           <p className="text-[10px] text-zinc-400 leading-snug">
-            Instantly transition your UI view into different sections of the Nuvvo Ecosystem below:
+            {tAdmin('portalBridgesDesc', adminLanguage)}
           </p>
           
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
@@ -755,7 +779,7 @@ export default function AdminPanel() {
               className="p-3 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:hover:bg-emerald-900/40 border border-emerald-200/70 dark:border-emerald-800/40 text-emerald-700 dark:text-emerald-300 rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer transition active:scale-95 flex flex-col items-center gap-1 shadow-2xs"
             >
               <span className="text-base">🛍️</span>
-              <span>Customer</span>
+              <span>{tAdmin('customer', adminLanguage)}</span>
             </button>
 
             <button 
@@ -764,7 +788,7 @@ export default function AdminPanel() {
               className="p-3 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:hover:bg-indigo-900/40 border border-indigo-200/70 dark:border-indigo-800/40 text-indigo-700 dark:text-indigo-300 rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer transition active:scale-95 flex flex-col items-center gap-1 shadow-2xs"
             >
               <span className="text-base">🏍️</span>
-              <span>Partner</span>
+              <span>{tAdmin('partner', adminLanguage)}</span>
             </button>
             
             <button 
@@ -773,7 +797,7 @@ export default function AdminPanel() {
               className="p-3 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/30 dark:hover:bg-amber-900/40 border border-amber-200/70 dark:border-amber-800/40 text-amber-700 dark:text-amber-300 rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer transition active:scale-95 flex flex-col items-center gap-1 shadow-2xs"
             >
               <span className="text-base">🌴</span>
-              <span>Franchise</span>
+              <span>{tAdmin('franchise', adminLanguage)}</span>
             </button>
 
             <button 
@@ -782,7 +806,7 @@ export default function AdminPanel() {
               className="p-3 bg-rose-50 hover:bg-rose-100 dark:bg-red-950/30 dark:hover:bg-red-900/40 border border-rose-200/70 dark:border-red-800/40 text-rose-700 dark:text-red-300 rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer transition active:scale-95 flex flex-col items-center gap-1 shadow-2xs"
             >
               <span className="text-base">👑</span>
-              <span>Super Admin</span>
+              <span>{tAdmin('superAdmin', adminLanguage)}</span>
             </button>
           </div>
         </div>
@@ -790,13 +814,13 @@ export default function AdminPanel() {
         {/* Core panel tabs */}
         <div className="grid grid-cols-3 sm:grid-cols-7 bg-slate-100 dark:bg-zinc-900 p-1 rounded-2xl border text-center text-xs gap-1">
           {[
-            { id: 'settings', label: 'Settings & Admin ⚙️' },
-            { id: 'whatsapp', label: 'WhatsApp 📲' },
-            { id: 'analytics', label: 'Stats 📊' },
-            { id: 'catalog', label: user?.role === 'Customer' ? 'Dishes 🔒' : 'Dishes 🍛' },
-            { id: 'payments', label: 'PhonePe 💳' },
-            { id: 'coupons', label: 'Promos 🏷️' },
-            { id: 'franchise', label: 'Franchise 🏢' }
+            { id: 'settings', label: tAdmin('tabSettings', adminLanguage) },
+            { id: 'whatsapp', label: tAdmin('tabWhatsapp', adminLanguage) },
+            { id: 'analytics', label: tAdmin('tabStats', adminLanguage) },
+            { id: 'catalog', label: user?.role === 'Customer' ? tAdmin('tabDishesLocked', adminLanguage) : tAdmin('tabDishes', adminLanguage) },
+            { id: 'payments', label: tAdmin('tabPayments', adminLanguage) },
+            { id: 'coupons', label: tAdmin('tabPromos', adminLanguage) },
+            { id: 'franchise', label: tAdmin('tabFranchise', adminLanguage) }
           ].map(tab => (
             <button
               key={tab.id}
@@ -810,7 +834,7 @@ export default function AdminPanel() {
               <span className="truncate">{tab.label}</span>
               {tab.id === 'analytics' && unreadAdminOrderCount > 0 && (
                 <span
-                  aria-label={`${unreadAdminOrderCount} unread new food orders`}
+                  aria-label={`${unreadAdminOrderCount} ${tAdmin('newOrders', adminLanguage)}`}
                   className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-black leading-none tabular-nums shrink-0"
                 >
                   {unreadAdminOrderCount}
@@ -818,7 +842,7 @@ export default function AdminPanel() {
               )}
               {tab.id === 'whatsapp' && recentFailedWhatsappCount > 0 && (
                 <span
-                  aria-label={`${recentFailedWhatsappCount} failed WhatsApp notifications`}
+                  aria-label={`${recentFailedWhatsappCount} ${tAdmin('failedWhatsappAlerts', adminLanguage)}`}
                   className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black leading-none tabular-nums shrink-0"
                 >
                   {recentFailedWhatsappCount}
@@ -839,47 +863,118 @@ export default function AdminPanel() {
                     <ShieldCheck className="w-6 h-6" />
                   </div>
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="text-base font-black text-zinc-900 dark:text-zinc-50">
-                        Nuvvo Master Admin Console
+                        {tAdmin('masterAdminConsole', adminLanguage)}
                       </h3>
                       <span className="bg-rose-600 text-white text-[9px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider animate-pulse">
-                        Super Admin
+                        {tAdmin('superAdmin', adminLanguage)}
                       </span>
                     </div>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      Authorized Cell: <span className="font-mono font-bold text-rose-600 dark:text-rose-400">{user?.phone || 'Protected (Server-Verified)'}</span>
+                      {tAdmin('targetPhone', adminLanguage)}: <span className="font-mono font-bold text-rose-600 dark:text-rose-400">{user?.phone || 'Protected (Server-Verified)'}</span>
                     </p>
                   </div>
                 </div>
                 <div className="hidden sm:block text-right">
-                  <span className="text-[10px] font-mono text-zinc-400">Server Authorization: Active</span>
+                  <span className="text-[10px] font-mono text-zinc-400">{tAdmin('serverAuthActive', adminLanguage)}</span>
                 </div>
               </div>
 
               {/* Quick status cards */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2">
                 <div className="bg-white/80 dark:bg-zinc-900/80 p-3 rounded-2xl border border-red-200/50 dark:border-red-900/30">
-                  <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">Access Role</p>
-                  <p className="text-sm font-black text-rose-600 dark:text-rose-400 mt-0.5">Super Master</p>
+                  <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">{tAdmin('accessRole', adminLanguage)}</p>
+                  <p className="text-sm font-black text-rose-600 dark:text-rose-400 mt-0.5">{tAdmin('superMaster', adminLanguage)}</p>
                 </div>
                 <div className="bg-white/80 dark:bg-zinc-900/80 p-3 rounded-2xl border border-red-200/50 dark:border-red-900/30">
-                  <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">Target Phone</p>
+                  <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">{tAdmin('targetPhone', adminLanguage)}</p>
                   <p className="text-sm font-black text-zinc-800 dark:text-zinc-200 font-mono mt-0.5">{user?.phone || 'Protected'}</p>
                 </div>
                 <div className="bg-white/80 dark:bg-zinc-900/80 p-3 rounded-2xl border border-red-200/50 dark:border-red-900/30">
-                  <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">Orders In Hub</p>
+                  <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">{tAdmin('ordersInHub', adminLanguage)}</p>
                   <p className="text-sm font-black text-zinc-800 dark:text-zinc-200 font-mono mt-0.5">{orders.length}</p>
                 </div>
                 <div className="bg-white/80 dark:bg-zinc-900/80 p-3 rounded-2xl border border-red-200/50 dark:border-red-900/30">
-                  <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">Catalog Items</p>
+                  <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">{tAdmin('catalogItems', adminLanguage)}</p>
                   <p className="text-sm font-black text-zinc-800 dark:text-zinc-200 font-mono mt-0.5">{foodCatalog.length}</p>
                 </div>
               </div>
             </div>
 
+            {/* ADMIN LANGUAGE SETTINGS (Independent from Customer App Language) */}
+            <section
+              id="admin-language-settings"
+              data-testid="admin-language-settings-card"
+              className="bg-white dark:bg-zinc-900 border-2 border-indigo-200/80 dark:border-indigo-900/50 rounded-3xl p-5 shadow-sm space-y-3.5 text-left"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                    <Globe className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h4 className="text-sm sm:text-base font-black text-zinc-900 dark:text-zinc-50">
+                        {tAdmin('adminLangTitle', adminLanguage)}
+                      </h4>
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                        {adminLanguage === 'te'
+                          ? tAdmin('langTelugu', adminLanguage)
+                          : adminLanguage === 'hi'
+                          ? tAdmin('langHindi', adminLanguage)
+                          : tAdmin('langEnglish', adminLanguage)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
+                      {tAdmin('adminLangSubtitle', adminLanguage)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {([
+                  { code: 'en', label: tAdmin('langEnglish', adminLanguage), sub: 'English' },
+                  { code: 'te', label: tAdmin('langTelugu', adminLanguage), sub: 'తెలుగు' },
+                  { code: 'hi', label: tAdmin('langHindi', adminLanguage), sub: 'हिन्दी' }
+                ] as const).map(opt => {
+                  const isActive = adminLanguage === opt.code;
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      data-testid={`admin-language-btn-${opt.code}`}
+                      aria-pressed={isActive}
+                      onClick={() => setAdminLanguage(opt.code)}
+                      className={`min-h-[44px] px-4 py-2.5 rounded-2xl border text-left transition flex items-center justify-between gap-2 cursor-pointer active:scale-[0.98] ${
+                        isActive
+                          ? 'bg-orange-600 text-white border-orange-600 shadow-sm'
+                          : 'bg-slate-50 dark:bg-zinc-800/80 text-zinc-800 dark:text-zinc-100 border-slate-200 dark:border-zinc-700 hover:border-orange-400'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <span className="text-xs font-black block truncate">{opt.label}</span>
+                        <span className={`text-[10px] font-semibold block ${isActive ? 'text-orange-100' : 'text-zinc-500 dark:text-zinc-400'}`}>
+                          {opt.sub}
+                        </span>
+                      </div>
+                      {isActive && <CheckCircle2 className="w-4 h-4 shrink-0 text-white" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>{tAdmin('adminLangIndependentNote', adminLanguage)}</span>
+              </p>
+            </section>
+
             {/* Live Supabase Revenue & Orders Dashboard Widget with D3 Bar Chart */}
-            <AdminDashboardSummaryWidget />
+            <ErrorBoundary isolate sectionName="Revenue Analytics Chart">
+              <AdminDashboardSummaryWidget />
+            </ErrorBoundary>
 
             {/* Admin Settings: Super Admin Dish & Restaurant Deletion Governance */}
             <AdminSettings />
@@ -901,10 +996,10 @@ export default function AdminPanel() {
                   </div>
                   <div>
                     <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-50">
-                      Real-Time Order Alert Sound
+                      {tAdmin('orderAlertSoundTitle', adminLanguage)}
                     </h4>
                     <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                      Play a notification chime for Admin/Super Admin when new food orders arrive.
+                      {tAdmin('orderAlertSoundDesc', adminLanguage)}
                     </p>
                   </div>
                 </div>
@@ -912,11 +1007,29 @@ export default function AdminPanel() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    data-testid="admin-settings-enable-sound-btn"
+                    onClick={async () => {
+                      const ok = await enableAdminOrderSound();
+                      setSoundTestFeedback(
+                        ok ? tAdmin('soundEnabledFeedback', adminLanguage) : tAdmin('soundBlockedFeedback', adminLanguage)
+                      );
+                    }}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black transition cursor-pointer ${
+                      adminAudioBlocked
+                        ? 'bg-amber-500 hover:bg-amber-600 text-white'
+                        : 'bg-orange-500 hover:bg-orange-600 text-white'
+                    }`}
+                  >
+                    {adminAudioBlocked ? tAdmin('enableSoundUnlock', adminLanguage) : tAdmin('enableSound', adminLanguage)}
+                  </button>
+
+                  <button
+                    type="button"
                     data-testid="admin-sound-toggle-btn"
                     onClick={() => {
                       const next = !adminOrderSoundEnabled;
                       setAdminOrderSoundEnabled(next);
-                      setSoundTestFeedback(`Order alert sound turned ${next ? 'ON' : 'OFF'}.`);
+                      setSoundTestFeedback(next ? tAdmin('soundTurnedOnFeedback', adminLanguage) : tAdmin('soundTurnedOffFeedback', adminLanguage));
                     }}
                     className={`px-3.5 py-2 rounded-xl text-xs font-black transition cursor-pointer ${
                       adminOrderSoundEnabled
@@ -924,7 +1037,7 @@ export default function AdminPanel() {
                         : 'bg-zinc-200 hover:bg-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100'
                     }`}
                   >
-                    Notification Sound: {adminOrderSoundEnabled ? 'ON' : 'OFF'}
+                    {adminOrderSoundEnabled ? tAdmin('notificationSoundOn', adminLanguage) : tAdmin('notificationSoundOff', adminLanguage)}
                   </button>
 
                   <button
@@ -934,30 +1047,14 @@ export default function AdminPanel() {
                       const res = await testAdminOrderSound();
                       setSoundTestFeedback(
                         res.played
-                          ? 'Test alert chime played successfully.'
-                          : res.reason || 'Audio blocked by browser — tap Enable Sound.'
+                          ? tAdmin('testSoundSuccessFeedback', adminLanguage)
+                          : res.reason || tAdmin('soundBlockedFeedback', adminLanguage)
                       );
                     }}
                     className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-bold transition cursor-pointer"
                   >
-                    Test Sound
+                    {tAdmin('testSound', adminLanguage)}
                   </button>
-
-                  {adminAudioBlocked && (
-                    <button
-                      type="button"
-                      data-testid="admin-settings-enable-sound-btn"
-                      onClick={async () => {
-                        const ok = await enableAdminOrderSound();
-                        setSoundTestFeedback(
-                          ok ? 'Sound unlocked for Admin order alerts.' : 'Audio permission still restricted by browser.'
-                        );
-                      }}
-                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition cursor-pointer"
-                    >
-                      Enable Sound
-                    </button>
-                  )}
                 </div>
               </div>
 
@@ -978,15 +1075,15 @@ export default function AdminPanel() {
                   <KeyRound className="w-5 h-5 text-rose-600" />
                   <div>
                     <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-100">
-                      Change Master Code
+                      {tAdmin('changeMasterCode', adminLanguage)}
                     </h4>
                     <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
-                      Update the administrative Master Code (4-32 characters). Requires current Master Code verification; stored as PBKDF2-SHA512 hash on the server.
+                      {tAdmin('changeMasterCodeDesc', adminLanguage)}
                     </p>
                   </div>
                 </div>
                 <span className="text-[9px] font-mono font-bold bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 px-2 py-0.5 rounded-full uppercase">
-                  PBKDF2 Secured
+                  PBKDF2
                 </span>
               </div>
 
@@ -1005,13 +1102,13 @@ export default function AdminPanel() {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[10px] font-black text-zinc-500 uppercase tracking-wider mb-1">
-                      Current Master Code
+                      {tAdmin('currentMasterCode', adminLanguage)}
                     </label>
                     <input
                       type="password"
                       maxLength={32}
                       required
-                      placeholder="Current code"
+                      placeholder="••••••"
                       value={currentPinInput}
                       onChange={e => setCurrentPinInput(e.target.value)}
                       className="w-full bg-slate-50 dark:bg-zinc-800 text-center font-mono font-black text-lg p-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-rose-500"
@@ -1020,7 +1117,7 @@ export default function AdminPanel() {
 
                   <div>
                     <label className="block text-[10px] font-black text-zinc-500 uppercase tracking-wider mb-1">
-                      New Master Code
+                      {tAdmin('newMasterCode', adminLanguage)}
                     </label>
                     <input
                       type="password"
@@ -1035,13 +1132,13 @@ export default function AdminPanel() {
 
                   <div>
                     <label className="block text-[10px] font-black text-zinc-500 uppercase tracking-wider mb-1">
-                      Confirm Master Code
+                      {tAdmin('confirmMasterCode', adminLanguage)}
                     </label>
                     <input
                       type="password"
                       maxLength={32}
                       required
-                      placeholder="Repeat code"
+                      placeholder="••••••"
                       value={confirmPinInput}
                       onChange={e => setConfirmPinInput(e.target.value)}
                       className="w-full bg-slate-50 dark:bg-zinc-800 text-center font-mono font-black text-lg p-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-rose-500"
@@ -1056,7 +1153,7 @@ export default function AdminPanel() {
                     className="px-5 py-2.5 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 disabled:opacity-50 text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-md transition active:scale-95 cursor-pointer flex items-center gap-2"
                   >
                     <ShieldCheck className="w-4 h-4" />
-                    <span>{pinChangeLoading ? 'Updating...' : 'Change Master Code'}</span>
+                    <span>{pinChangeLoading ? tAdmin('updating', adminLanguage) : tAdmin('updateMasterCodeBtn', adminLanguage)}</span>
                   </button>
                 </div>
               </form>
@@ -1069,17 +1166,17 @@ export default function AdminPanel() {
                   <Smartphone className="w-4 h-4 text-emerald-500" />
                   <div>
                     <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-100">
-                      Cloud Integrations (WhatsApp & PhonePe Gateway)
+                      {tAdmin('cloudIntegrationsTitle', adminLanguage)}
                     </h4>
                     <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
-                      Production server status for customer order notifications & payment processing
+                      {tAdmin('cloudIntegrationsDesc', adminLanguage)}
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
                   {statusLastRefreshedAt && (
                     <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
-                      Updated {statusLastRefreshedAt.toLocaleTimeString()}
+                      {statusLastRefreshedAt.toLocaleTimeString()}
                     </span>
                   )}
                   <button
@@ -1092,7 +1189,7 @@ export default function AdminPanel() {
                     className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 disabled:opacity-50 text-zinc-700 dark:text-zinc-300 rounded-xl text-[10px] font-bold transition flex items-center gap-1 cursor-pointer active:scale-95"
                   >
                     <RefreshCw className={`w-3 h-3 ${whatsappStatusLoading || phonepeStatusLoading ? 'animate-spin text-emerald-500' : ''}`} />
-                    <span>{whatsappStatusLoading || phonepeStatusLoading ? 'Refreshing...' : 'Refresh Status'}</span>
+                    <span>{whatsappStatusLoading || phonepeStatusLoading ? tAdmin('refreshing', adminLanguage) : tAdmin('refreshStatus', adminLanguage)}</span>
                   </button>
                 </div>
               </div>
@@ -1102,14 +1199,14 @@ export default function AdminPanel() {
                 <div className="p-3.5 bg-slate-50 dark:bg-zinc-800/60 rounded-2xl border border-slate-200/80 dark:border-zinc-700/80 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5">
-                      <span>📲 Meta WhatsApp Cloud API</span>
+                      <span>📲 {tAdmin('metaWhatsappApi', adminLanguage)}</span>
                     </span>
                     <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-md ${
                       (whatsappStatus?.isConfigured || whatsappStatus?.configured)
                         ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
                         : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
                     }`}>
-                      {(whatsappStatus?.isConfigured || whatsappStatus?.configured) ? 'Configured' : 'Credentials Pending'}
+                      {(whatsappStatus?.isConfigured || whatsappStatus?.configured) ? tAdmin('configured', adminLanguage) : tAdmin('credentialsPending', adminLanguage)}
                     </span>
                   </div>
                   <p className="text-[10px] text-zinc-500 leading-relaxed">
@@ -1119,14 +1216,14 @@ export default function AdminPanel() {
                   </p>
                   <div className="flex items-center justify-between gap-2 pt-0.5">
                     <span className="text-[9.5px] font-mono text-zinc-400">
-                      Admin: <span className="font-bold text-zinc-700 dark:text-zinc-300">{whatsappStatus?.businessRecipientMasked || 'Protected on Server'}</span>
+                      Admin: <span className="font-bold text-zinc-700 dark:text-zinc-300">{whatsappStatus?.businessRecipientMasked || 'Protected'}</span>
                     </span>
                     <button
                       type="button"
                       onClick={() => setActiveTab('whatsapp')}
                       className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap"
                     >
-                      Open WhatsApp Settings
+                      {tAdmin('openWhatsappSettings', adminLanguage)}
                     </button>
                   </div>
                 </div>
@@ -1135,20 +1232,20 @@ export default function AdminPanel() {
                 <div className="p-3.5 bg-slate-50 dark:bg-zinc-800/60 rounded-2xl border border-slate-200/80 dark:border-zinc-700/80 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5">
-                      <span>💳 PhonePe Payment Gateway</span>
+                      <span>💳 {tAdmin('phonepeGateway', adminLanguage)}</span>
                     </span>
                     <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
                       phonepeStatus?.isConfigured
                         ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
                         : 'bg-purple-100 text-purple-800 dark:bg-purple-950/50 dark:text-purple-300'
                     }`}>
-                      {phonepeStatus?.isConfigured ? '● Official PG Live' : `Dynamic UPI Active`}
+                      {phonepeStatus?.isConfigured ? '● Live' : `UPI Active`}
                     </span>
                   </div>
                   <p className="text-[10px] text-zinc-500 leading-relaxed">
                     {phonepeStatus?.isConfigured
-                      ? `Operating in ${phonepeStatus.environment} environment. Webhook callbacks and server check verification enabled.`
-                      : 'Production UPI checkout active with NPCI dynamic QR generation and instant payment routing.'}
+                      ? `Environment: ${phonepeStatus.environment}`
+                      : tAdmin('dynamicStaticQr', adminLanguage)}
                   </p>
                   <div className="text-[9.5px] font-mono text-zinc-400">
                     VPA: <span className="font-bold text-purple-600 dark:text-purple-400">{storePaymentSettings?.upiId || adminPhonePeUpiId}</span>
@@ -1164,7 +1261,7 @@ export default function AdminPanel() {
             <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-3">
               <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
                 <Settings className="w-4 h-4 text-orange-500" />
-                Admin Operations & Settings Modules
+                {tAdmin('adminOpsModules', adminLanguage)}
               </h4>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <button
@@ -1173,8 +1270,8 @@ export default function AdminPanel() {
                   className="p-3.5 rounded-2xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 text-left cursor-pointer transition active:scale-95"
                 >
                   <ShoppingBag className="w-5 h-5 text-amber-600 mb-1" />
-                  <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100">Dishes & Catalog</div>
-                  <div className="text-[10px] text-zinc-500">Edit menu items & pricing</div>
+                  <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100">{tAdmin('dishesAndCatalog', adminLanguage)}</div>
+                  <div className="text-[10px] text-zinc-500">{tAdmin('editMenuPricing', adminLanguage)}</div>
                 </button>
                 <button
                   type="button"
@@ -1182,8 +1279,8 @@ export default function AdminPanel() {
                   className="p-3.5 rounded-2xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900/40 text-left cursor-pointer transition active:scale-95"
                 >
                   <DollarSign className="w-5 h-5 text-indigo-600 mb-1" />
-                  <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100">PhonePe UPI Gateway</div>
-                  <div className="text-[10px] text-zinc-500">Bank accounts & UPI ID</div>
+                  <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100">{tAdmin('phonepeUpiGateway', adminLanguage)}</div>
+                  <div className="text-[10px] text-zinc-500">{tAdmin('bankAccountsUpi', adminLanguage)}</div>
                 </button>
                 <button
                   type="button"
@@ -1191,8 +1288,8 @@ export default function AdminPanel() {
                   className="p-3.5 rounded-2xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 text-left cursor-pointer transition active:scale-95"
                 >
                   <Tag className="w-5 h-5 text-rose-600 mb-1" />
-                  <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100">Promo Coupons</div>
-                  <div className="text-[10px] text-zinc-500">Discounts & cashback</div>
+                  <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100">{tAdmin('promoCoupons', adminLanguage)}</div>
+                  <div className="text-[10px] text-zinc-500">{tAdmin('discountsCashback', adminLanguage)}</div>
                 </button>
                 <button
                   type="button"
@@ -1200,8 +1297,8 @@ export default function AdminPanel() {
                   className="p-3.5 rounded-2xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/40 text-left cursor-pointer transition active:scale-95"
                 >
                   <Building className="w-5 h-5 text-emerald-600 mb-1" />
-                  <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100">Franchise & Kitchens</div>
-                  <div className="text-[10px] text-zinc-500">Review partner applications</div>
+                  <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100">{tAdmin('franchiseKitchens', adminLanguage)}</div>
+                  <div className="text-[10px] text-zinc-500">{tAdmin('reviewPartnerApps', adminLanguage)}</div>
                 </button>
                 <button
                   type="button"
@@ -1214,8 +1311,8 @@ export default function AdminPanel() {
                   className="p-3.5 rounded-2xl bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-900/40 text-left cursor-pointer transition active:scale-95"
                 >
                   <FileText className="w-5 h-5 text-orange-600 mb-1" />
-                  <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100">Receipt Management</div>
-                  <div className="text-[10px] text-zinc-500">Archive or restore order receipts</div>
+                  <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100">{tAdmin('receiptManagement', adminLanguage)}</div>
+                  <div className="text-[10px] text-zinc-500">{tAdmin('archiveRestoreReceipts', adminLanguage)}</div>
                 </button>
               </div>
             </div>
@@ -1256,17 +1353,17 @@ export default function AdminPanel() {
                   </div>
                   <div>
                     <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-50 flex items-center gap-1.5">
-                      <span>Payment Configuration & Cash on Delivery (COD)</span>
+                      <span>{tAdmin('paymentCodTitle', adminLanguage)}</span>
                     </h4>
                     <p className="text-[10px] text-zinc-400">
-                      Manage checkout payment options • Persisted in Supabase <code className="font-mono text-orange-500">public.app_settings</code>
+                      {tAdmin('paymentCodDesc', adminLanguage)}
                     </p>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-1.5">
                   <span className="text-[9px] bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 font-mono font-bold px-2.5 py-1 rounded-full border border-emerald-200 dark:border-emerald-800">
-                    table: app_settings (key: payment_config)
+                    app_settings
                   </span>
                 </div>
               </div>
@@ -1277,29 +1374,29 @@ export default function AdminPanel() {
                   <div className="space-y-0.5 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-xs font-black text-zinc-900 dark:text-zinc-100 flex items-center gap-1">
-                        <span>💵 Cash on Delivery (COD) Checkout Flow</span>
+                        <span>💵 {tAdmin('codFlowTitle', adminLanguage)}</span>
                       </span>
                       <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
                         enableCod 
                           ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
                           : 'bg-rose-100 text-rose-800 dark:bg-rose-950/50 dark:text-rose-300'
                       }`}>
-                        {enableCod ? '✓ Enabled' : '✕ Disabled'}
+                        {enableCod ? `✓ ${tAdmin('enabled', adminLanguage)}` : `✕ ${tAdmin('disabled', adminLanguage)}`}
                       </span>
                       <button
                         type="button"
-                        onClick={() => handleResetSingleSetting('Cash on Delivery (COD)', 'Enabled (true)', () => handleToggleCod(true))}
+                        onClick={() => handleResetSingleSetting('Cash on Delivery (COD)', tAdmin('enabled', adminLanguage), () => handleToggleCod(true))}
                         className="px-2 py-0.5 text-[9.5px] font-bold text-zinc-600 hover:text-orange-600 bg-white hover:bg-orange-50 dark:bg-zinc-900 dark:hover:bg-zinc-800 rounded-md border border-slate-200 dark:border-zinc-700 transition flex items-center gap-1 cursor-pointer shadow-2xs"
-                        title="Restore COD to default (Enabled)"
+                        title={tAdmin('resetSetting', adminLanguage)}
                       >
                         <RotateCcw className="w-3 h-3 text-orange-500" />
-                        <span>Reset Setting</span>
+                        <span>{tAdmin('resetSetting', adminLanguage)}</span>
                       </button>
                     </div>
                     <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
                       {enableCod 
-                        ? 'Customers can choose Cash on Delivery at checkout and pay the rider upon delivery.'
-                        : 'Cash on Delivery is hidden/disabled at checkout. Customers must pay online via UPI.'}
+                        ? tAdmin('codEnabledDesc', adminLanguage)
+                        : tAdmin('codDisabledDesc', adminLanguage)}
                     </p>
                   </div>
 
@@ -1325,20 +1422,20 @@ export default function AdminPanel() {
                   <div className="p-3 bg-white dark:bg-zinc-900 rounded-xl border border-slate-200/80 dark:border-zinc-700/80 flex items-center justify-between">
                     <div>
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <p className="text-xs font-bold text-zinc-900 dark:text-zinc-100">📱 PhonePe / UPI Payment</p>
+                        <p className="text-xs font-bold text-zinc-900 dark:text-zinc-100">📱 {tAdmin('phonepeUpiPayment', adminLanguage)}</p>
                         <button
                           type="button"
-                          onClick={() => handleResetSingleSetting('UPI / PhonePe Payment', 'Enabled (true)', () => {
+                          onClick={() => handleResetSingleSetting('UPI / PhonePe Payment', tAdmin('enabled', adminLanguage), () => {
                             setEnableUpi(true);
                             updateStorePaymentSettings({ enableUpi: true, enableCod, customerInstructions });
                           })}
                           className="px-1.5 py-0.5 text-[9px] font-bold text-zinc-500 hover:text-purple-600 bg-slate-50 dark:bg-zinc-800 rounded border border-slate-200 dark:border-zinc-700 transition flex items-center gap-0.5 cursor-pointer"
-                          title="Reset UPI Payment to default (Enabled)"
+                          title={tAdmin('resetSetting', adminLanguage)}
                         >
-                          <RotateCcw className="w-2.5 h-2.5 text-purple-500" /> Reset
+                          <RotateCcw className="w-2.5 h-2.5 text-purple-500" /> {tAdmin('resetSetting', adminLanguage)}
                         </button>
                       </div>
-                      <p className="text-[9.5px] text-zinc-400">Dynamic & Static QR Checkout</p>
+                      <p className="text-[9.5px] text-zinc-400">{tAdmin('dynamicStaticQr', adminLanguage)}</p>
                     </div>
                     <button
                       type="button"
@@ -1362,15 +1459,15 @@ export default function AdminPanel() {
                   {/* Quick link to detailed payments tab */}
                   <div className="p-3 bg-white dark:bg-zinc-900 rounded-xl border border-slate-200/80 dark:border-zinc-700/80 flex items-center justify-between">
                     <div>
-                      <p className="text-xs font-bold text-zinc-900 dark:text-zinc-100">Advanced Bank & QR Setup</p>
-                      <p className="text-[9.5px] text-zinc-400">Configure Bank Name, VPA, Tester</p>
+                      <p className="text-xs font-bold text-zinc-900 dark:text-zinc-100">{tAdmin('advancedBankQr', adminLanguage)}</p>
+                      <p className="text-[9.5px] text-zinc-400">{tAdmin('configureBankVpa', adminLanguage)}</p>
                     </div>
                     <button
                       type="button"
                       onClick={() => setActiveTab('payments')}
                       className="px-2.5 py-1 text-[10px] font-bold bg-orange-50 hover:bg-orange-100 text-orange-600 dark:bg-orange-950/40 dark:text-orange-300 rounded-lg transition cursor-pointer"
                     >
-                      Payments Tab →
+                      {tAdmin('paymentsTabBtn', adminLanguage)}
                     </button>
                   </div>
                 </div>
@@ -1379,24 +1476,24 @@ export default function AdminPanel() {
                 <div className="space-y-1 pt-1">
                   <div className="flex items-center justify-between flex-wrap gap-1">
                     <label className="text-[10px] font-bold text-zinc-600 dark:text-zinc-300">
-                      Customer-Facing Checkout Payment Instructions
+                      {tAdmin('checkoutInstructionsLabel', adminLanguage)}
                     </label>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => {
                           const defInst = 'Please complete payment using your preferred method. For UPI, scan QR code or send to our business UPI ID. For Cash on Delivery, please keep exact cash ready upon delivery.';
-                          handleResetSingleSetting('Checkout Instructions', 'Default text', () => {
+                          handleResetSingleSetting(tAdmin('checkoutInstructionsLabel', adminLanguage), 'Default', () => {
                             setCustomerInstructions(defInst);
                             updateStorePaymentSettings({ customerInstructions: defInst, enableCod, enableUpi });
                           });
                         }}
                         className="px-2 py-0.5 text-[9px] font-bold text-zinc-500 hover:text-orange-600 bg-white hover:bg-orange-50 dark:bg-zinc-900 dark:hover:bg-zinc-800 rounded border border-slate-200 dark:border-zinc-700 transition flex items-center gap-1 cursor-pointer"
-                        title="Reset instructions to standard text"
+                        title={tAdmin('resetInstructions', adminLanguage)}
                       >
-                        <RotateCcw className="w-2.5 h-2.5 text-orange-500" /> Reset Instructions
+                        <RotateCcw className="w-2.5 h-2.5 text-orange-500" /> {tAdmin('resetInstructions', adminLanguage)}
                       </button>
-                      <span className="text-[9px] text-zinc-400">Visible on Customer Checkout</span>
+                      <span className="text-[9px] text-zinc-400">{tAdmin('visibleOnCheckout', adminLanguage)}</span>
                     </div>
                   </div>
                   <input
@@ -1416,7 +1513,7 @@ export default function AdminPanel() {
                         <CheckCircle2 className="w-3.5 h-3.5" /> {codSaveMessage}
                       </span>
                     ) : (
-                      <span>Last sync: {storePaymentSettings?.lastUpdated ? new Date(storePaymentSettings.lastUpdated).toLocaleTimeString() : 'Synced with Supabase'}</span>
+                      <span>{tAdmin('savedBadge', adminLanguage)}</span>
                     )}
                   </div>
 
@@ -1427,7 +1524,7 @@ export default function AdminPanel() {
                     className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-sm active:scale-95 disabled:opacity-50"
                   >
                     <Save className="w-3.5 h-3.5" />
-                    <span>Save to Supabase (app_settings)</span>
+                    <span>{tAdmin('saveToSupabase', adminLanguage)}</span>
                   </button>
                 </div>
               </div>
@@ -1439,10 +1536,10 @@ export default function AdminPanel() {
                 <div>
                   <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
                     <Settings className="w-4 h-4 text-orange-500" />
-                    <span>Store Operations, Fees &amp; Serviceable Areas</span>
+                    <span>{tAdmin('storeOpsTitle', adminLanguage)}</span>
                   </h4>
                   <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
-                    Chirala baseline defaults (₹39 delivery, free &gt; ₹400, 5% GST, ₹0 packaging) stay intact unless Custom Overrides are enabled.
+                    {tAdmin('storeOpsDesc', adminLanguage)}
                   </p>
                 </div>
                 <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
@@ -1452,32 +1549,75 @@ export default function AdminPanel() {
                     onChange={e => setOpsCustomActive(e.target.checked)}
                     className="w-4 h-4 accent-orange-600 rounded"
                   />
-                  <span>Enable Custom Operations</span>
+                  <span>{tAdmin('enableCustomOps', adminLanguage)}</span>
                 </label>
               </div>
 
               <div className="p-3 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200/80 dark:border-zinc-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <p className="text-xs font-black text-zinc-900 dark:text-zinc-100">Emergency Order Pause</p>
+                  <p className="text-xs font-black text-zinc-900 dark:text-zinc-100">{tAdmin('acceptStopTitle', adminLanguage)}</p>
                   <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
-                    Temporarily pause new customer checkouts (requires Custom Operations enabled).
+                    {tAdmin('acceptStopDesc', adminLanguage)}
                   </p>
                 </div>
-                <label className="flex items-center gap-2 text-xs font-bold text-rose-600 dark:text-rose-400 cursor-pointer shrink-0">
-                  <input
-                    type="checkbox"
-                    checked={opsPauseOrders}
-                    onChange={e => {
-                      setOpsPauseOrders(e.target.checked);
-                      if (e.target.checked) setOpsCustomActive(true);
+                <div className="flex items-center flex-wrap gap-2 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="ops-accept-orders-toggle"
+                    onClick={() => {
+                      const nextAccept = !opsAcceptOrders;
+                      setOpsAcceptOrders(nextAccept);
+                      setOpsPauseOrders(!nextAccept);
+                      setOpsCustomActive(true);
                     }}
-                    className="w-4 h-4 accent-rose-600 rounded"
-                  />
-                  <span>{opsPauseOrders ? 'Orders Paused' : 'Accepting Orders'}</span>
-                </label>
+                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border ${
+                      opsAcceptOrders && !opsPauseOrders
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                        : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800'
+                    }`}
+                  >
+                    {opsAcceptOrders && !opsPauseOrders ? tAdmin('acceptNewOrdersOn', adminLanguage) : tAdmin('acceptNewOrdersOff', adminLanguage)}
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="ops-emergency-stop-btn"
+                    onClick={() => {
+                      const reasonToUse = opsPauseReason.trim() || 'New orders are temporarily paused due to high kitchen demand.';
+                      requestAdminSaveConfirmation({
+                        title: tAdmin('emergencyStopOrders', adminLanguage),
+                        itemType: tAdmin('storeOpsTitle', adminLanguage),
+                        actionVariant: 'delete',
+                        confirmLabel: tAdmin('emergencyStopOrders', adminLanguage),
+                        description: tAdmin('acceptStopDesc', adminLanguage),
+                        onConfirm: async () => {
+                          setOpsCustomActive(true);
+                          setOpsAcceptOrders(false);
+                          setOpsPauseOrders(true);
+                          setOpsPauseReason(reasonToUse);
+                          const savedOk = await updateStoreOperationsConfig({
+                            isCustomConfigActive: true,
+                            acceptNewOrders: false,
+                            pauseNewOrders: true,
+                            pauseReason: reasonToUse
+                          });
+                          setOpsSaveMessage(
+                            savedOk
+                              ? tAdmin('opsSyncedMsg', adminLanguage)
+                              : tAdmin('opsSyncFailedMsg', adminLanguage)
+                          );
+                          setTimeout(() => setOpsSaveMessage(null), 5000);
+                        }
+                      });
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black transition cursor-pointer"
+                  >
+                    {tAdmin('emergencyStopOrders', adminLanguage)}
+                  </button>
+                </div>
               </div>
 
-              {opsPauseOrders && (
+              {(opsPauseOrders || !opsAcceptOrders) && (
                 <input
                   type="text"
                   value={opsPauseReason}
@@ -1489,33 +1629,60 @@ export default function AdminPanel() {
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
                 <div>
-                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">Delivery Fee (₹)</label>
+                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">{tAdmin('baseDeliveryFee', adminLanguage)}</label>
                   <input type="number" min="0" value={opsDeliveryFee} onChange={e => setOpsDeliveryFee(e.target.value)} className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-mono font-bold" />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">Free Delivery Above (₹)</label>
+                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">{tAdmin('freeDeliveryAbove', adminLanguage)}</label>
                   <input type="number" min="0" value={opsFreeAbove} onChange={e => setOpsFreeAbove(e.target.value)} className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-mono font-bold" />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">Min Order Amount (₹)</label>
+                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">{tAdmin('minOrderAmount', adminLanguage)}</label>
                   <input type="number" min="0" value={opsMinOrder} onChange={e => setOpsMinOrder(e.target.value)} className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-mono font-bold" />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">Tax / GST (%)</label>
+                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">{tAdmin('deliveryRadiusKm', adminLanguage)}</label>
+                  <input type="number" min="1" max="100" value={opsDeliveryRadiusKm} onChange={e => setOpsDeliveryRadiusKm(e.target.value)} className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-mono font-bold" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">{tAdmin('baseDistanceKm', adminLanguage)}</label>
+                  <input type="number" min="0" max="50" step="0.5" value={opsBaseDistanceKm} onChange={e => setOpsBaseDistanceKm(e.target.value)} className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-mono font-bold" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">{tAdmin('extraFeePerKm', adminLanguage)}</label>
+                  <input type="number" min="0" max="200" value={opsPerKmFee} onChange={e => setOpsPerKmFee(e.target.value)} className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-mono font-bold" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">{tAdmin('estDeliveryMins', adminLanguage)}</label>
+                  <input type="number" min="10" max="180" value={opsEstimatedMins} onChange={e => setOpsEstimatedMins(e.target.value)} className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-mono font-bold" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">{tAdmin('taxGstPercent', adminLanguage)}</label>
                   <input type="number" min="0" max="28" step="0.5" value={opsTaxPercent} onChange={e => setOpsTaxPercent(e.target.value)} className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-mono font-bold" />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">Packaging Fee (₹)</label>
+                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">{tAdmin('packagingFee', adminLanguage)}</label>
                   <input type="number" min="0" value={opsPackagingFee} onChange={e => setOpsPackagingFee(e.target.value)} className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-mono font-bold" />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div>
-                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">Operating Hours</label>
+                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">{tAdmin('businessHours', adminLanguage)}</label>
                   <input type="text" value={opsOpeningHours} onChange={e => setOpsOpeningHours(e.target.value)} className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-bold" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">{tAdmin('supportMobile', adminLanguage)}</label>
+                  <input type="tel" value={opsSupportPhone} onChange={e => setOpsSupportPhone(e.target.value)} placeholder="+91 9XXXXXXXXX" className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-mono font-bold" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-zinc-500 mb-1">{tAdmin('supportWhatsapp', adminLanguage)}</label>
+                  <input type="tel" value={opsSupportWhatsapp} onChange={e => setOpsSupportWhatsapp(e.target.value)} placeholder="919XXXXXXXXX" className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-mono font-bold" />
                 </div>
               </div>
 
               <div>
-                <label className="block text-[10px] font-bold text-zinc-500 mb-1">Serviceable Areas (comma-separated)</label>
+                <label className="block text-[10px] font-bold text-zinc-500 mb-1">{tAdmin('serviceableAreas', adminLanguage)}</label>
                 <input
                   type="text"
                   value={opsAreasText}
@@ -1526,7 +1693,7 @@ export default function AdminPanel() {
               </div>
 
               <div className="flex items-center justify-between gap-2 pt-1">
-                <span className={`text-[11px] font-bold ${opsSaveMessage?.startsWith('Failed') ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                <span className={`text-[11px] font-bold ${opsSaveMessage === tAdmin('opsSyncFailedMsg', adminLanguage) ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
                   {opsSaveMessage || ''}
                 </span>
                 <button
@@ -1534,13 +1701,14 @@ export default function AdminPanel() {
                   onClick={() => {
                     const areas = opsAreasText.split(',').map(s => s.trim()).filter(Boolean);
                     requestAdminSaveConfirmation({
-                      title: 'Save Store Operations Configuration',
-                      itemType: 'Store Operations',
-                      description: `Custom Active: ${opsCustomActive ? 'Yes' : 'No (Baseline ₹39 / >₹400 free / 5% GST)'} • Pause: ${opsPauseOrders ? 'Yes' : 'No'}`,
+                      title: tAdmin('saveOpsConfig', adminLanguage),
+                      itemType: tAdmin('storeOpsTitle', adminLanguage),
+                      description: `Custom: ${opsCustomActive ? tAdmin('enabled', adminLanguage) : tAdmin('disabled', adminLanguage)} • ${opsAcceptOrders && !opsPauseOrders ? tAdmin('acceptNewOrdersOn', adminLanguage) : tAdmin('acceptNewOrdersOff', adminLanguage)} • ${opsDeliveryRadiusKm || 15} km`,
                       onConfirm: async () => {
                         const savedOk = await updateStoreOperationsConfig({
                           isCustomConfigActive: opsCustomActive,
-                          pauseNewOrders: opsPauseOrders,
+                          acceptNewOrders: opsAcceptOrders,
+                          pauseNewOrders: !opsAcceptOrders || opsPauseOrders,
                           pauseReason: opsPauseReason.trim(),
                           deliveryFee: Math.max(0, Number(opsDeliveryFee) || 0),
                           freeDeliveryAbove: Math.max(0, Number(opsFreeAbove) || 0),
@@ -1548,12 +1716,18 @@ export default function AdminPanel() {
                           taxRatePercent: Math.max(0, Number(opsTaxPercent) || 0),
                           packagingFee: Math.max(0, Number(opsPackagingFee) || 0),
                           openingHoursLabel: opsOpeningHours.trim() || '07:00 AM - 11:00 PM',
+                          deliveryRadiusKm: Math.max(1, Number(opsDeliveryRadiusKm) || 15),
+                          baseDeliveryDistanceKm: Math.max(0, Number(opsBaseDistanceKm) || 3),
+                          perKmDeliveryFee: Math.max(0, Number(opsPerKmFee) || 0),
+                          estimatedDeliveryMins: Math.max(10, Number(opsEstimatedMins) || 30),
+                          supportPhone: opsSupportPhone.trim(),
+                          supportWhatsapp: opsSupportWhatsapp.trim(),
                           serviceableAreas: areas
                         });
                         setOpsSaveMessage(
                           savedOk
-                            ? 'Store operations synced to backend.'
-                            : 'Failed to sync store operations to backend. Verify your admin session.'
+                            ? tAdmin('opsSyncedMsg', adminLanguage)
+                            : tAdmin('opsSyncFailedMsg', adminLanguage)
                         );
                         setTimeout(() => setOpsSaveMessage(null), 5000);
                       }
@@ -1562,7 +1736,7 @@ export default function AdminPanel() {
                   className="px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-black transition flex items-center gap-1.5 cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  <span>Save Operations Config</span>
+                  <span>{tAdmin('saveOpsConfig', adminLanguage)}</span>
                 </button>
               </div>
             </div>
@@ -1573,9 +1747,9 @@ export default function AdminPanel() {
                 <div>
                   <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
                     <MessageSquare className="w-4 h-4 text-orange-500" />
-                    <span>Customer Support Tickets Desk ({supportTickets.length})</span>
+                    <span>{tAdmin('supportTicketsDesk', adminLanguage)} ({supportTickets.length})</span>
                   </h4>
-                  <p className="text-[10px] text-zinc-400">Review customer issues, reply directly, and resolve tickets</p>
+                  <p className="text-[10px] text-zinc-400">{tAdmin('supportTicketsDesc', adminLanguage)}</p>
                 </div>
                 <button
                   type="button"
@@ -1583,7 +1757,7 @@ export default function AdminPanel() {
                   className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-zinc-800 text-xs font-bold text-zinc-600 dark:text-zinc-300 flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  <span>Refresh</span>
+                  <span>{tAdmin('refresh', adminLanguage)}</span>
                 </button>
               </div>
 
@@ -1594,7 +1768,7 @@ export default function AdminPanel() {
               )}
 
               {supportTickets.length === 0 ? (
-                <p className="text-xs text-zinc-500 py-4 text-center">No customer support tickets submitted yet.</p>
+                <p className="text-xs text-zinc-500 py-4 text-center">{tAdmin('noSupportTickets', adminLanguage)}</p>
               ) : (
                 <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
                   {supportTickets.map(ticket => (
@@ -1711,10 +1885,13 @@ export default function AdminPanel() {
                     <div key={lg.id} className="p-2 bg-slate-50 dark:bg-zinc-800/60 rounded-xl border border-slate-200/60 dark:border-zinc-700/60 flex items-start gap-2 text-[10.5px]">
                       <span className="text-orange-500 font-bold shrink-0 mt-0.5">•</span>
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between gap-1">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
                           <span className="font-bold text-zinc-800 dark:text-zinc-200 truncate">{lg.action}</span>
-                          <span className="text-[9px] text-zinc-400 font-mono shrink-0">{new Date(lg.timestamp).toLocaleTimeString()}</span>
+                          <span className="text-[9px] text-zinc-400 font-mono shrink-0">{new Date(lg.timestamp).toLocaleString('en-IN')}</span>
                         </div>
+                        <p className="text-[10px] text-zinc-600 dark:text-zinc-300 font-semibold">
+                          Actor: {lg.userRole || 'Admin'} ({lg.userPhone || 'System'})
+                        </p>
                         <p className="text-[10px] text-zinc-500 dark:text-zinc-400 truncate">{lg.details}</p>
                       </div>
                     </div>
@@ -2175,14 +2352,14 @@ export default function AdminPanel() {
                       ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20' 
                       : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500'
                   }`}>
-                    {orders.length > 0 ? '● Active Stats' : '○ Stats Cleared (₹0)'}
+                    {orders.length > 0 ? `● ${tAdmin('activeStats', adminLanguage)}` : `○ ${tAdmin('statsCleared', adminLanguage)}`}
                   </span>
                   <span className="text-xs font-mono text-zinc-400">
-                    {orders.length} orders recorded
+                    {orders.length} {tAdmin('ordersRecorded', adminLanguage)}
                   </span>
                 </div>
                 <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-100 mt-1">
-                  Chirala Territory Performance Stats
+                  {tAdmin('territoryPerfStats', adminLanguage)}
                 </h4>
               </div>
 
@@ -2192,10 +2369,10 @@ export default function AdminPanel() {
                     type="button"
                     onClick={() => seedSampleOrders()}
                     className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
-                    title="Seed Sample Orders"
+                    title={tAdmin('seedSampleStats', adminLanguage)}
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Seed Sample Stats</span>
+                    <span>{tAdmin('seedSampleStats', adminLanguage)}</span>
                   </button>
                 ) : (
                   <button
@@ -2203,43 +2380,141 @@ export default function AdminPanel() {
                     disabled={!canManageAdminSettings}
                     onClick={() => {
                       if (!canManageAdminSettings) {
-                        setSettingResetNotice('Access Denied: Only authorized Admin can clear territory stats.');
+                        setSettingResetNotice(tAdmin('accessDeniedClearStats', adminLanguage));
                         setTimeout(() => setSettingResetNotice(null), 4000);
                         return;
                       }
                       requestAdminSaveConfirmation({
-                        title: 'Clear Territory Statistics',
-                        itemType: 'Analytics Reset (గణాంకాలు రీసెట్)',
+                        title: tAdmin('clearStatsConfirmTitle', adminLanguage),
+                        itemType: tAdmin('clearAllStats', adminLanguage),
                         actionVariant: 'delete',
-                        confirmLabel: 'Clear Stats',
-                        description: 'Are you sure you want to clear all territory sales stats and order history? All metrics will reset to ₹0.',
+                        confirmLabel: tAdmin('clearStatsConfirmLabel', adminLanguage),
+                        description: tAdmin('clearStatsConfirmDesc', adminLanguage),
                         onConfirm: () => {
                           clearStats();
                         }
                       });
                     }}
                     className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
-                    title={canManageAdminSettings ? "Clear All Stats & Orders" : "Admin access required"}
+                    title={canManageAdminSettings ? tAdmin('clearAllStats', adminLanguage) : tAdmin('adminAccessRestricted', adminLanguage)}
                   >
                     <Trash2 className="w-3.5 h-3.5 text-rose-500" />
-                    <span>Clear All Stats</span>
+                    <span>{tAdmin('clearAllStats', adminLanguage)}</span>
                   </button>
                 )}
               </div>
             </div>
 
             {/* LIVE SUPABASE REVENUE & ORDER COUNT SUMMARY WITH D3 BAR CHART */}
-            <AdminDashboardSummaryWidget />
+            <ErrorBoundary isolate sectionName="Revenue Analytics Chart">
+              <AdminDashboardSummaryWidget />
+            </ErrorBoundary>
+
+            {/* COMPLETE SALES & ORDER REPORTS (DAILY/WEEKLY/MONTHLY + CSV/EXCEL & PDF EXPORT) */}
+            <ErrorBoundary isolate sectionName="Sales & Order Reports">
+              <AdminSalesReportsCard />
+            </ErrorBoundary>
+
+            {/* REAL-TIME ORDER NOTIFICATION HISTORY (CLICK ANY ROW TO OPEN ORDER DETAILS) */}
+            <div
+              data-testid="admin-order-notification-history"
+              className="bg-white dark:bg-zinc-900 rounded-3xl p-4 border border-slate-200/90 dark:border-zinc-800 shadow-sm space-y-3 text-left"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-zinc-800">
+                <div className="flex items-center gap-2">
+                  <BellRing className="w-4 h-4 text-emerald-600" />
+                  <div>
+                    <h4 className="text-xs font-black text-zinc-900 dark:text-zinc-50 uppercase">
+                      {tAdmin('realtimeNotifHistory', adminLanguage)}
+                    </h4>
+                    <p className="text-[10px] text-zinc-400">
+                      {tAdmin('realtimeNotifDesc', adminLanguage)} ({unreadAdminOrderCount})
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {unreadAdminOrderCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearAllAdminOrderAlerts}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold cursor-pointer hover:bg-emerald-100 transition"
+                    >
+                      {tAdmin('markAllRead', adminLanguage)} ({unreadAdminOrderCount})
+                    </button>
+                  )}
+                  {adminOrderNotificationHistory.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearAdminOrderNotificationHistory}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 text-[10px] font-bold cursor-pointer hover:bg-slate-200 transition"
+                    >
+                      {tAdmin('clearHistory', adminLanguage)}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {adminOrderNotificationHistory.length === 0 ? (
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 py-2">
+                  {tAdmin('noNotifAlertsYet', adminLanguage)}
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                  {adminOrderNotificationHistory.slice(0, 20).map(entry => {
+                    const ord = entry.order;
+                    const amt = ord.finalAmount ?? ord.totalAmount ?? ord.subtotal ?? 0;
+                    return (
+                      <button
+                        key={entry.orderId}
+                        type="button"
+                        data-testid={`admin-notif-history-item-${entry.orderId}`}
+                        onClick={() => {
+                          markAdminOrderAlertRead(entry.orderId);
+                          setSelectedOrderForDetailsId(entry.orderId);
+                        }}
+                        className={`w-full text-left p-2.5 rounded-xl border transition flex items-center justify-between gap-2 cursor-pointer ${
+                          !entry.read
+                            ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800/60'
+                            : 'bg-slate-50 dark:bg-zinc-800/50 border-slate-200/70 dark:border-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[10.5px] font-black text-emerald-700 dark:text-emerald-400 uppercase">
+                              {tAdmin('newFoodBooking', adminLanguage)}
+                            </span>
+                            <span className="text-[10px] font-mono font-bold text-zinc-700 dark:text-zinc-300">
+                              #{entry.orderId.slice(-6).toUpperCase()}
+                            </span>
+                            {!entry.read && (
+                              <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-rose-600 text-white">
+                                {tAdmin('unreadBadge', adminLanguage)}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] font-bold text-zinc-900 dark:text-zinc-100 truncate mt-0.5">
+                            {ord.customerName || 'Customer'} • {ord.restaurantName || 'Nuvvo Kitchen'} • ₹{amt}
+                          </p>
+                        </div>
+                        <span className="text-[10px] font-mono text-zinc-400 shrink-0">
+                          {new Date(entry.receivedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
             {/* RECENT ORDERS LOG LIST WITH PAYMENT STATUS FILTERS */}
             <div className="bg-white dark:bg-zinc-900 rounded-3xl p-4 border shadow-sm space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-zinc-800 pb-2.5">
                 <div>
-                  <h4 className="text-xs font-black text-zinc-900 dark:text-zinc-50 uppercase">Territory Orders & Payments Console</h4>
-                  <p className="text-[10px] text-zinc-400">Manage orders and manually verify direct UPI transactions</p>
+                  <h4 className="text-xs font-black text-zinc-900 dark:text-zinc-50 uppercase">{tAdmin('territoryOrdersConsole', adminLanguage)}</h4>
+                  <p className="text-[10px] text-zinc-400">{tAdmin('territoryOrdersDesc', adminLanguage)}</p>
                 </div>
                 <span className="text-[10px] font-mono font-bold text-zinc-500">
-                  Total: {orders.length} orders
+                  {tAdmin('totalLabel', adminLanguage)}: {orders.length}
                 </span>
               </div>
 
@@ -2249,22 +2524,22 @@ export default function AdminPanel() {
                 value={orderStatusFilter}
                 onChange={setOrderStatusFilter}
                 compact
-                title="Order Lifecycle Stage"
+                title={tAdmin('orderLifecycleStage', adminLanguage)}
               />
 
               {/* Requirement #13: Payment Status Filters */}
               <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-zinc-800/70">
                 <span className="text-[10px] font-black uppercase tracking-wider text-zinc-500 dark:text-zinc-400 block">
-                  Payment Status
+                  {tAdmin('paymentStatusLabel', adminLanguage)}
                 </span>
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-[10px]">
                   {[
-                    { id: 'all', label: 'All Payments', count: orders.length },
-                    { id: 'pending', label: '⏳ Payment Pending', count: orders.filter(o => o.paymentStatus === 'pending').length },
-                    { id: 'initiated', label: '🚀 Initiated', count: orders.filter(o => o.paymentStatus === 'initiated').length },
-                    { id: 'awaiting_confirmation', label: '🔍 Awaiting Confirmation', count: orders.filter(o => o.paymentStatus === 'awaiting_confirmation').length },
-                    { id: 'confirmed', label: '✅ Payment Confirmed', count: orders.filter(o => o.paymentStatus === 'confirmed' || o.paymentStatus === 'success').length },
-                    { id: 'failed', label: '❌ Failed / Cancelled', count: orders.filter(o => o.paymentStatus === 'failed' || o.paymentStatus === 'cancelled').length }
+                    { id: 'all', label: tAdmin('allPayments', adminLanguage), count: orders.length },
+                    { id: 'pending', label: `⏳ ${tAdmin('paymentPendingStatus', adminLanguage)}`, count: orders.filter(o => o.paymentStatus === 'pending').length },
+                    { id: 'initiated', label: `🚀 ${tAdmin('paymentInitiatedStatus', adminLanguage)}`, count: orders.filter(o => o.paymentStatus === 'initiated').length },
+                    { id: 'awaiting_confirmation', label: `🔍 ${tAdmin('awaitingConfirmationStatus', adminLanguage)}`, count: orders.filter(o => o.paymentStatus === 'awaiting_confirmation').length },
+                    { id: 'confirmed', label: `✅ ${tAdmin('paymentConfirmedStatus', adminLanguage)}`, count: orders.filter(o => o.paymentStatus === 'confirmed' || o.paymentStatus === 'success').length },
+                    { id: 'failed', label: `❌ ${tAdmin('failedCancelledStatus', adminLanguage)}`, count: orders.filter(o => o.paymentStatus === 'failed' || o.paymentStatus === 'cancelled').length }
                   ].map(tab => (
                     <button
                       key={tab.id}
@@ -2282,9 +2557,65 @@ export default function AdminPanel() {
                 </div>
               </div>
               
+              {/* Pending Order Reminder Banner */}
               {(() => {
+                const pendingOrders = orders.filter(
+                  o => o.status === 'placed' || o.status === 'accepted' || o.status === 'preparing'
+                );
+                const awaitingAcceptance = orders.filter(o => o.status === 'placed' || o.status === 'accepted');
+                if (pendingOrders.length === 0) return null;
+                return (
+                  <div
+                    data-testid="admin-pending-order-reminder"
+                    className="p-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                  >
+                    <span className="font-bold text-amber-800 dark:text-amber-200">
+                      {tAdmin('pendingOrderReminder', adminLanguage)}: {awaitingAcceptance.length} / {pendingOrders.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOrderForDetailsId(pendingOrders[0].id)}
+                      className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-black text-[10px] cursor-pointer"
+                    >
+                      {tAdmin('openLatestPending', adminLanguage)}
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* Order Search Input */}
+              <div className="flex items-center gap-2">
+                <input
+                  type="search"
+                  data-testid="admin-order-search-input"
+                  value={orderSearchQuery}
+                  onChange={e => setOrderSearchQuery(e.target.value)}
+                  placeholder={tAdmin('searchOrdersPlaceholder', adminLanguage)}
+                  className="w-full bg-slate-50 dark:bg-zinc-800/80 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-500"
+                />
+                {orderSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setOrderSearchQuery('')}
+                    className="px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-zinc-800 text-[10px] font-bold text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0"
+                  >
+                    {tAdmin('clear', adminLanguage)}
+                  </button>
+                )}
+              </div>
+
+              {(() => {
+                const q = orderSearchQuery.trim().toLowerCase();
                 const filteredOrders = orders.filter(or => {
                   if (!matchesOrderStatusFilter(or.status, orderStatusFilter)) return false;
+                  if (q) {
+                    const matchId = String(or.id || '').toLowerCase().includes(q);
+                    const matchName = String(or.customerName || '').toLowerCase().includes(q);
+                    const matchPhone = String(or.customerPhone || '').toLowerCase().includes(q);
+                    const matchRest = String(or.restaurantName || '').toLowerCase().includes(q);
+                    const matchItem = Array.isArray(or.items) && or.items.some(i => String(i?.foodItem?.name || '').toLowerCase().includes(q));
+                    if (!matchId && !matchName && !matchPhone && !matchRest && !matchItem) return false;
+                  }
                   if (paymentFilter === 'all') return true;
                   if (paymentFilter === 'pending') return or.paymentStatus === 'pending';
                   if (paymentFilter === 'initiated') return or.paymentStatus === 'initiated';
@@ -2298,20 +2629,19 @@ export default function AdminPanel() {
                   return (
                     <div className="py-8 text-center border border-dashed rounded-2xl dark:border-zinc-800 space-y-2">
                       <p className="text-xs text-zinc-400 font-bold">
-                        No orders match the selected filters
-                        {orderStatusFilter !== 'all' ? ` (Stage: "${orderStatusFilter.replace(/_/g, ' ')}")` : ''}
-                        {paymentFilter !== 'all' ? ` (Payment: "${paymentFilter.replace(/_/g, ' ')}")` : ''}.
+                        {tAdmin('noOrdersMatchFilter', adminLanguage)}
                       </p>
-                      {(orderStatusFilter !== 'all' || paymentFilter !== 'all') && (
+                      {(orderStatusFilter !== 'all' || paymentFilter !== 'all' || orderSearchQuery) && (
                         <button
                           type="button"
                           onClick={() => {
                             setOrderStatusFilter('all');
                             setPaymentFilter('all');
+                            setOrderSearchQuery('');
                           }}
                           className="px-3 py-1 bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 rounded-lg text-[10px] font-extrabold uppercase tracking-wider cursor-pointer hover:bg-orange-100 transition"
                         >
-                          Clear Filters
+                          {tAdmin('clearFiltersBtn', adminLanguage)}
                         </button>
                       )}
                     </div>
@@ -2339,7 +2669,7 @@ export default function AdminPanel() {
                             <div className="min-w-0">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <h4 className="font-extrabold text-zinc-900 dark:text-zinc-50">
-                                  Order #{or.id.replace('order_', '').slice(-6).toUpperCase()}
+                                  {tAdmin('completeOrderDetailsTitle', adminLanguage)} #{or.id.replace('order_', '').slice(-6).toUpperCase()}
                                 </h4>
                                 <span className={`text-[8.5px] font-black uppercase px-2 py-0.5 rounded-full ${
                                   isAwaiting
@@ -2352,16 +2682,16 @@ export default function AdminPanel() {
                                     ? 'bg-red-500/15 text-red-700 dark:text-red-400 border border-red-500/30'
                                     : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300'
                                 }`}>
-                                  {isAwaiting && '🔍 Awaiting Payment Confirmation'}
-                                  {isConfirmed && '✅ Payment Confirmed'}
-                                  {isInitiated && '🚀 Payment Initiated'}
-                                  {or.paymentStatus === 'pending' && '⏳ Payment Pending'}
-                                  {or.paymentStatus === 'failed' && '❌ Payment Failed'}
+                                  {isAwaiting && `🔍 ${tAdmin('awaitingConfirmationStatus', adminLanguage)}`}
+                                  {isConfirmed && `✅ ${tAdmin('paymentConfirmedStatus', adminLanguage)}`}
+                                  {isInitiated && `🚀 ${tAdmin('paymentInitiatedStatus', adminLanguage)}`}
+                                  {or.paymentStatus === 'pending' && `⏳ ${tAdmin('paymentPendingStatus', adminLanguage)}`}
+                                  {or.paymentStatus === 'failed' && `❌ ${tAdmin('failedCancelledStatus', adminLanguage)}`}
                                 </span>
                               </div>
                               <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                                {or.customerName} ({or.customerPhone || or.address?.mobileNumber || 'N/A'}) • {restLoc.name} • {or.items.length} items • {or.paymentMethod || 'UPI'}
-                                {or.scheduledTime && <span className="text-orange-500 font-bold block mt-0.5">⏰ Scheduled: {or.scheduledTime}</span>}
+                                {or.customerName} ({or.customerPhone || or.address?.mobileNumber || 'N/A'}) • {restLoc.name} • {or.items.length} • {or.paymentMethod || 'UPI'}
+                                {or.scheduledTime && <span className="text-orange-500 font-bold block mt-0.5">⏰ {or.scheduledTime}</span>}
                               </p>
                             </div>
                             <div className="text-right shrink-0">
@@ -2383,7 +2713,7 @@ export default function AdminPanel() {
                               }}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-bold text-[10px] cursor-pointer transition"
                             >
-                              <Eye className="w-3 h-3" /> Complete Details
+                              <Eye className="w-3 h-3" /> {tAdmin('completeDetailsBtn', adminLanguage)}
                             </button>
 
                             {mapsUrl && (
@@ -2393,7 +2723,7 @@ export default function AdminPanel() {
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600/10 hover:bg-blue-600 hover:text-white text-blue-700 dark:text-blue-300 font-bold text-[10px] transition"
                               >
-                                <Navigation className="w-3 h-3" /> Directions ({distanceInfo.label})
+                                <Navigation className="w-3 h-3" /> {tAdmin('directionsBtn', adminLanguage)} ({distanceInfo.label})
                               </a>
                             )}
 
@@ -2407,26 +2737,26 @@ export default function AdminPanel() {
                                   }}
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] cursor-pointer transition"
                                 >
-                                  <CheckCircle2 className="w-3 h-3" /> Accept
+                                  <CheckCircle2 className="w-3 h-3" /> {tAdmin('acceptOrderBtn', adminLanguage)}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => {
                                     requestAdminSaveConfirmation({
-                                      title: `Reject Order #${or.id.slice(-6).toUpperCase()}`,
-                                      itemType: 'Order Rejection',
+                                      title: `${tAdmin('rejectOrderBtn', adminLanguage)} #${or.id.slice(-6).toUpperCase()}`,
+                                      itemType: tAdmin('rejectOrderBtn', adminLanguage),
                                       actionVariant: 'delete',
-                                      confirmLabel: 'Reject Order',
-                                      description: `Reject Order #${or.id} for ${or.customerName}?`,
+                                      confirmLabel: tAdmin('rejectOrderBtn', adminLanguage),
+                                      description: `${tAdmin('rejectOrderBtn', adminLanguage)} #${or.id} (${or.customerName})`,
                                       onConfirm: () => {
-                                        changeOrderStatus(or.id, 'cancelled');
-                                        addAuditLog?.('Admin Order Action', `Rejected Order #${or.id}`);
+                                        changeOrderStatus(or.id, 'cancelled', false, 'Rejected by store administrator');
+                                        addAuditLog?.('Admin Order Action', `Rejected Order #${or.id} (Rejected by store administrator)`);
                                       }
                                     });
                                   }}
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-600 hover:text-white text-rose-600 font-bold text-[10px] cursor-pointer transition"
                                 >
-                                  <XCircle className="w-3 h-3" /> Reject
+                                  <XCircle className="w-3 h-3" /> {tAdmin('rejectOrderBtn', adminLanguage)}
                                 </button>
                               </>
                             )}
@@ -2437,7 +2767,7 @@ export default function AdminPanel() {
                                 onClick={() => changeOrderStatus(or.id, 'picked')}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[10px] cursor-pointer transition"
                               >
-                                <Truck className="w-3 h-3" /> Dispatch
+                                <Truck className="w-3 h-3" /> {tAdmin('dispatchRiderBtn', adminLanguage)}
                               </button>
                             )}
 
@@ -2447,7 +2777,7 @@ export default function AdminPanel() {
                                 onClick={() => changeOrderStatus(or.id, 'delivered')}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] cursor-pointer transition"
                               >
-                                <CheckCircle2 className="w-3 h-3" /> Deliver
+                                <CheckCircle2 className="w-3 h-3" /> {tAdmin('markDeliveredBtn', adminLanguage)}
                               </button>
                             )}
                           </div>
@@ -2455,16 +2785,15 @@ export default function AdminPanel() {
                           {/* UPI Transaction Details & Requirement #14: Manual Admin Confirmation */}
                           <div className="bg-slate-50 dark:bg-zinc-850 p-2.5 rounded-xl border border-slate-100 dark:border-zinc-800 text-[10.5px] space-y-1.5">
                             <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-zinc-500 dark:text-zinc-400">
-                              <span>Receiver UPI ID: <strong className="text-zinc-800 dark:text-zinc-200 font-mono">{or.upiDetails?.upiId || storePaymentSettings?.upiId || 'arjun.gorrepati@axl'}</strong></span>
+                              <span>UPI ID: <strong className="text-zinc-800 dark:text-zinc-200 font-mono">{or.upiDetails?.upiId || storePaymentSettings?.upiId || 'arjun.gorrepati@axl'}</strong></span>
                               {(or.upiDetails?.transactionRef || or.paymentDetails?.transactionRef) && (
-                                <span>Txn Ref: <strong className="font-mono text-zinc-700 dark:text-zinc-300">{or.upiDetails?.transactionRef || or.paymentDetails?.transactionRef}</strong></span>
+                                <span>Ref: <strong className="font-mono text-zinc-700 dark:text-zinc-300">{or.upiDetails?.transactionRef || or.paymentDetails?.transactionRef}</strong></span>
                               )}
                             </div>
 
                             {(or.upiDetails?.customerUtr || or.paymentDetails?.customerUtr) && (
                               <div className="p-1.5 bg-blue-500/10 border border-blue-500/20 rounded-lg text-blue-800 dark:text-blue-300 text-[10px] flex items-center justify-between">
-                                <span>Customer Submitted UTR: <strong className="font-mono font-black">{or.upiDetails?.customerUtr || or.paymentDetails?.customerUtr}</strong></span>
-                                <span className="text-[9px] uppercase font-bold">Verify in Bank App</span>
+                                <span>UTR: <strong className="font-mono font-black">{or.upiDetails?.customerUtr || or.paymentDetails?.customerUtr}</strong></span>
                               </div>
                             )}
 
@@ -2475,9 +2804,9 @@ export default function AdminPanel() {
                                   type="button"
                                   onClick={() => {
                                     requestAdminSaveConfirmation({
-                                      title: `Verify & Confirm Payment: ₹${amount}`,
-                                      itemType: 'Payment Verification (చెల్లింపు ధృవీకరణ)',
-                                      description: `Verify and confirm UPI payment of ₹${amount} received from ${or.customerName} for Order #${or.id.slice(-6).toUpperCase()}?`,
+                                      title: `${tAdmin('verifyConfirmPayBtn', adminLanguage)}: ₹${amount}`,
+                                      itemType: tAdmin('paymentInfoLabel', adminLanguage),
+                                      description: `${or.customerName} • #${or.id.slice(-6).toUpperCase()} • ₹${amount}`,
                                       onConfirm: () => {
                                         updateOrderPaymentStatus(or.id, 'confirmed', 'Admin confirmed payment externally on bank app');
                                       }
@@ -2485,15 +2814,15 @@ export default function AdminPanel() {
                                   }}
                                   className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-black text-[10px] uppercase tracking-wider transition cursor-pointer flex items-center gap-1 shadow-xs active:scale-95"
                                 >
-                                  ✓ Verify & Confirm Payment
+                                  ✓ {tAdmin('verifyConfirmPayBtn', adminLanguage)}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => {
                                     requestAdminSaveConfirmation({
-                                      title: `Mark Payment Failed: #${or.id.slice(-6).toUpperCase()}`,
-                                      itemType: 'Payment Status Update (చెల్లింపు స్థితి)',
-                                      description: `Mark payment as failed for Order #${or.id.slice(-6).toUpperCase()}?`,
+                                      title: `${tAdmin('markFailedBtn', adminLanguage)}: #${or.id.slice(-6).toUpperCase()}`,
+                                      itemType: tAdmin('paymentStatusLabel', adminLanguage),
+                                      description: `#${or.id.slice(-6).toUpperCase()}`,
                                       onConfirm: () => {
                                         updateOrderPaymentStatus(or.id, 'failed', 'Admin marked as payment failed');
                                       }
@@ -2501,14 +2830,14 @@ export default function AdminPanel() {
                                   }}
                                   className="px-2.5 py-1.5 bg-rose-500/10 hover:bg-rose-500 hover:text-white text-rose-600 rounded-lg font-bold text-[10px] uppercase transition cursor-pointer"
                                 >
-                                  ✕ Mark Failed
+                                  ✕ {tAdmin('markFailedBtn', adminLanguage)}
                                 </button>
                               </div>
                             )}
 
                             {isConfirmed && (
                               <div className="text-[9.5px] text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1">
-                                <span>✓ Payment Confirmed by Admin</span>
+                                <span>✓ {tAdmin('paymentConfirmedByAdmin', adminLanguage)}</span>
                                 {or.upiDetails?.confirmedAt && (
                                   <span className="text-zinc-400 font-mono">({new Date(or.upiDetails.confirmedAt).toLocaleTimeString()})</span>
                                 )}
@@ -2551,13 +2880,13 @@ export default function AdminPanel() {
                 <ShieldAlert className="w-8 h-8 font-black text-rose-500" />
               </div>
               <div className="space-y-1">
-                <h4 className="text-sm font-black text-rose-600 dark:text-rose-400 uppercase tracking-wider">Access Restricted to Customers</h4>
+                <h4 className="text-sm font-black text-rose-600 dark:text-rose-400 uppercase tracking-wider">{tAdmin('adminAccessRestricted', adminLanguage)}</h4>
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400 max-w-sm mx-auto leading-relaxed">
-                  The live culinary dish catalog of exactly <strong className="text-zinc-805 dark:text-zinc-200">200 active menus</strong> is encrypted and restricted to <strong className="text-zinc-900 dark:text-zinc-100">Super Admin Authorized Terminals only</strong>.
+                  {tAdmin('adminAccessRestrictedDesc', adminLanguage)}
                 </p>
               </div>
               <div className="p-3 bg-zinc-50 dark:bg-zinc-950 rounded-2xl border text-[10px] text-zinc-450 dark:text-zinc-500 font-mono leading-relaxed">
-                Security Pass: REQ-CATALOG-RESTRICTED-CUSTOMER
+                REQ-CATALOG-RESTRICTED-CUSTOMER
               </div>
             </div>
           ) : (
@@ -2585,15 +2914,45 @@ export default function AdminPanel() {
               </div>
             )}
             
+            {/* LOW STOCK & OUT-OF-STOCK ALERTS */}
+            {(() => {
+              const outOfStockItems = foodCatalog.filter(d => d.isAvailable === false || d.is_available === false);
+              const lowStockItems = foodCatalog.filter(
+                d => d.stockQuantity !== undefined && d.stockQuantity <= (d.lowStockThreshold ?? 5)
+              );
+              if (outOfStockItems.length === 0 && lowStockItems.length === 0) return null;
+              return (
+                <div
+                  data-testid="admin-low-stock-alerts"
+                  className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-1 text-xs"
+                >
+                  <p className="font-black text-amber-800 dark:text-amber-200">
+                    {tAdmin('lowStockAlerts', adminLanguage)}
+                  </p>
+                  {outOfStockItems.length > 0 && (
+                    <p className="text-[11px] text-amber-900 dark:text-amber-300">
+                      {tAdmin('outOfStockLabel', adminLanguage)} ({outOfStockItems.length}): {outOfStockItems.slice(0, 6).map(i => i.name).join(', ')}
+                      {outOfStockItems.length > 6 ? ` +${outOfStockItems.length - 6}` : ''}
+                    </p>
+                  )}
+                  {lowStockItems.length > 0 && (
+                    <p className="text-[11px] text-amber-900 dark:text-amber-300">
+                      {tAdmin('lowStockLabel', adminLanguage)} ({lowStockItems.length}): {lowStockItems.slice(0, 6).map(i => `${i.name} (${i.stockQuantity})`).join(', ')}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* ADD FOOD FORM */}
             <SuperAdminGuard showBadge={true}>
               <div className="bg-white dark:bg-zinc-900 p-5 rounded-3xl border shadow-sm">
-                <h4 className="text-xs font-black text-zinc-900 dark:text-zinc-50 tracking-tight uppercase mb-3 text-orange-500">Inject customized food package</h4>
+                <h4 className="text-xs font-black text-zinc-900 dark:text-zinc-50 tracking-tight uppercase mb-3 text-orange-500">{tAdmin('injectFoodTitle', adminLanguage)}</h4>
                 
                 <form onSubmit={handleAddFood} className="space-y-3 text-xs">
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-zinc-500 mb-0.5 font-bold">Dish Name</label>
+                      <label className="block text-zinc-500 mb-0.5 font-bold">{tAdmin('dishNameLabel', adminLanguage)}</label>
                       <input 
                         type="text" 
                         required 
@@ -2604,7 +2963,7 @@ export default function AdminPanel() {
                       />
                     </div>
                     <div>
-                      <label className="block text-zinc-500 mb-0.5 font-bold">Price (₹)</label>
+                      <label className="block text-zinc-500 mb-0.5 font-bold">{tAdmin('priceLabel', adminLanguage)}</label>
                       <input 
                         type="number" 
                         required 
@@ -2836,16 +3195,17 @@ export default function AdminPanel() {
                                     type="file" 
                                     accept="image/*" 
                                     className="hidden" 
-                                    onChange={(e) => {
+                                    onChange={async (e) => {
                                       const file = e.target.files?.[0];
-                                      if (file) {
-                                        const reader = new FileReader();
-                                        reader.onloadend = () => {
-                                          if (typeof reader.result === 'string') {
-                                            setNewFoodImg(reader.result);
-                                          }
-                                        };
-                                        reader.readAsDataURL(file);
+                                      if (!file) return;
+                                      const res = await compressAndDedupeImageFile(file);
+                                      if (res.ok && res.dataUrl) {
+                                        setNewFoodImg(res.dataUrl);
+                                        if (res.deduplicated) {
+                                          setCatalogFeedback({ text: 'Duplicate image detected; reused optimized compressed copy.', type: 'success' });
+                                        }
+                                      } else {
+                                        setCatalogFeedback({ text: res.error || 'Image upload failed; previous image preserved.', type: 'error' });
                                       }
                                     }}
                                   />
@@ -2863,21 +3223,22 @@ export default function AdminPanel() {
                             <label className="flex flex-col items-center justify-center w-full h-24 border-2 border-dashed border-slate-300 dark:border-zinc-700 rounded-xl cursor-pointer hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition">
                               <Upload className="w-5 h-5 text-orange-505 mb-1" />
                               <p className="text-[10px] font-bold text-zinc-700 dark:text-zinc-300">Upload Dish File</p>
-                              <p className="text-[8px] text-zinc-400">PNG, JPG or WebP image</p>
+                              <p className="text-[8px] text-zinc-400">PNG, JPG or WebP (auto-compressed &amp; deduped)</p>
                               <input 
                                 type="file" 
                                 accept="image/*" 
                                 className="hidden" 
-                                onChange={(e) => {
+                                onChange={async (e) => {
                                   const file = e.target.files?.[0];
-                                  if (file) {
-                                    const reader = new FileReader();
-                                    reader.onloadend = () => {
-                                      if (typeof reader.result === 'string') {
-                                        setNewFoodImg(reader.result);
-                                      }
-                                    };
-                                    reader.readAsDataURL(file);
+                                  if (!file) return;
+                                  const res = await compressAndDedupeImageFile(file);
+                                  if (res.ok && res.dataUrl) {
+                                    setNewFoodImg(res.dataUrl);
+                                    if (res.deduplicated) {
+                                      setCatalogFeedback({ text: 'Duplicate image detected; reused optimized compressed copy.', type: 'success' });
+                                    }
+                                  } else {
+                                    setCatalogFeedback({ text: res.error || 'Image processing failed; previous image preserved.', type: 'error' });
                                   }
                                 }}
                               />
@@ -3324,27 +3685,27 @@ export default function AdminPanel() {
                   </div>
                   <div>
                     <h3 className="text-sm font-black text-zinc-900 dark:text-zinc-50 flex items-center gap-1.5">
-                      PhonePe UPI & Bank Setup
+                      {tAdmin('phonepeSetupTitle', adminLanguage)}
                     </h3>
                     <p className="text-[10.5px] text-zinc-400 font-medium">
-                      PhonePe పేమెంట్ & బ్యాంక్ ఖాతా కనెక్ట్
+                      {tAdmin('phonepeSetupSubtitle', adminLanguage)}
                     </p>
                   </div>
                 </div>
 
                 <span className="text-[9px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-extrabold uppercase px-2.5 py-1 rounded-full border border-emerald-500/20">
-                  ● Realtime Live Sync
+                  ● {tAdmin('terminalLive', adminLanguage)}
                 </span>
               </div>
 
-              {/* Telugu instructions */}
+              {/* Localized instructions */}
               <div className="p-3 bg-purple-500/5 border border-purple-500/20 rounded-2xl text-[11px] text-purple-900 dark:text-purple-300 space-y-1">
                 <p className="font-bold flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-purple-600 shrink-0" />
-                  <span>డైరెక్ట్ బ్యాంక్ అకౌంట్ బదిలీ గ్యారెంటీ:</span>
+                  <span>{tAdmin('phonepeBankGuaranteeTitle', adminLanguage)}</span>
                 </p>
                 <p className="text-[10px] leading-relaxed text-zinc-600 dark:text-zinc-300">
-                  మీరు ఇక్కడ నమోదు చేసిన PhonePe UPI ID మరియు బ్యాంక్ అకౌంట్‌తో కస్టమర్ల QR కోడ్ స్వయంచాలకంగా అనుసంధానించబడుతుంది. కస్టమర్ PhonePe లో QR స్కాన్ చేసిన వెంటనే ఫుడ్ బిల్ అమౌంట్ ఆటోమేటిక్‌గా ఫిల్ అయి, ఎటువంటి ఎర్రర్ లేకుండా నేరుగా మీ బ్యాంక్ ఖాతాకు అమౌంట్ ట్రాన్స్‌ఫర్ అవుతుంది.
+                  {tAdmin('phonepeBankGuaranteeDesc', adminLanguage)}
                 </p>
               </div>
             </div>
@@ -3354,11 +3715,11 @@ export default function AdminPanel() {
               <div className="flex items-center justify-between">
                 <h4 className="text-xs font-black uppercase text-zinc-900 dark:text-zinc-50 tracking-wider flex items-center gap-1.5">
                   <Settings className="w-4 h-4 text-orange-500" />
-                  <span>PhonePe Account Details</span>
+                  <span>{tAdmin('phonepeAccountDetails', adminLanguage)}</span>
                 </h4>
                 {isSavedSuccess && (
                   <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full flex items-center gap-1">
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Saved!
+                    <CheckCircle2 className="w-3.5 h-3.5" /> {tAdmin('savedBadge', adminLanguage)}
                   </span>
                 )}
               </div>
@@ -3936,7 +4297,7 @@ export default function AdminPanel() {
                   </span>
                 </div>
                 <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-100 mt-1 flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-orange-500" /> Promotional Codes & Campaigns
+                  <Sparkles className="w-4 h-4 text-orange-500" /> {tAdmin('promoCampaignsTitle', adminLanguage)}
                 </h4>
               </div>
 
@@ -3946,10 +4307,10 @@ export default function AdminPanel() {
                     type="button"
                     onClick={() => resetDefaultCoupons()}
                     className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
-                    title="Restore default mock promo codes"
+                    title={tAdmin('restorePromoCodesBtn', adminLanguage)}
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Restore Promo Codes</span>
+                    <span>{tAdmin('restorePromoCodesBtn', adminLanguage)}</span>
                   </button>
                 ) : (
                   <button
@@ -3957,26 +4318,26 @@ export default function AdminPanel() {
                     disabled={!canManageAdminSettings}
                     onClick={() => {
                       if (!canManageAdminSettings) {
-                        setSettingResetNotice('Access Denied: Only authorized Admin can clear promotional coupons.');
+                        setSettingResetNotice(tAdmin('accessDeniedClearCoupons', adminLanguage));
                         setTimeout(() => setSettingResetNotice(null), 4000);
                         return;
                       }
                       requestAdminSaveConfirmation({
-                        title: 'Clear Promotional Coupons',
-                        itemType: 'Coupons Reset (కూపన్లు తొలగింపు)',
+                        title: tAdmin('clearAllPromoCodesBtn', adminLanguage),
+                        itemType: tAdmin('promoCoupons', adminLanguage),
                         actionVariant: 'delete',
-                        confirmLabel: 'Clear Promo Codes',
-                        description: 'Are you sure you want to clear all active promotional coupon codes? Users will not be able to apply promo codes until new ones are created.',
+                        confirmLabel: tAdmin('clearAllPromoCodesBtn', adminLanguage),
+                        description: tAdmin('deleteWarningBody', adminLanguage),
                         onConfirm: () => {
                           clearAllCoupons();
                         }
                       });
                     }}
                     className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
-                    title={canManageAdminSettings ? "Clear All Promo Voucher Codes" : "Admin access required"}
+                    title={canManageAdminSettings ? tAdmin('clearAllPromoCodesBtn', adminLanguage) : tAdmin('adminAccessRestricted', adminLanguage)}
                   >
                     <Trash2 className="w-3.5 h-3.5 text-rose-500" />
-                    <span>Clear All Promo Codes</span>
+                    <span>{tAdmin('clearAllPromoCodesBtn', adminLanguage)}</span>
                   </button>
                 )}
               </div>
@@ -3985,7 +4346,7 @@ export default function AdminPanel() {
             {/* ISSUE NEW PROMO VOUCHER FORM (DIRECT ADMIN ACCESS) */}
             <div className="bg-white dark:bg-zinc-900 p-5 rounded-3xl border border-slate-200/90 dark:border-zinc-800 shadow-sm">
               <h4 className="text-xs font-black uppercase text-orange-500 mb-3 flex items-center gap-1.5">
-                <Tag className="w-4 h-4" /> Issue New Promo Voucher Code
+                <Tag className="w-4 h-4" /> {tAdmin('issueNewCouponTitle', adminLanguage)}
               </h4>
               
               <form onSubmit={handleAddCoupon} className="space-y-3 text-xs">
@@ -4544,17 +4905,17 @@ export default function AdminPanel() {
             {/* KPI METRICS OVERVIEW */}
             <div className="grid grid-cols-3 gap-2">
               <div className="bg-white dark:bg-zinc-900 border p-3 rounded-2xl shadow-xs">
-                <span className="text-[8.5px] text-zinc-400 font-bold uppercase block">Total applications</span>
+                <span className="text-[8.5px] text-zinc-400 font-bold uppercase block">{tAdmin('totalApplications', adminLanguage)}</span>
                 <p className="text-sm font-black text-zinc-900 dark:text-zinc-50 mt-1">{franchiseApplications.length}</p>
               </div>
               <div className="bg-white dark:bg-zinc-900 border p-3 rounded-2xl shadow-xs">
-                <span className="text-[8.5px] text-zinc-400 font-bold uppercase block">Active franchise</span>
+                <span className="text-[8.5px] text-zinc-400 font-bold uppercase block">{tAdmin('activeFranchise', adminLanguage)}</span>
                 <p className="text-sm font-black text-emerald-500 mt-1">
                   {franchiseApplications.filter(a => a.status === 'Active Franchise').length}
                 </p>
               </div>
               <div className="bg-white dark:bg-zinc-900 border p-3 rounded-2xl shadow-xs">
-                <span className="text-[8.5px] text-zinc-400 font-bold uppercase block">Under Review</span>
+                <span className="text-[8.5px] text-zinc-400 font-bold uppercase block">{tAdmin('underReview', adminLanguage)}</span>
                 <p className="text-sm font-black text-amber-500 mt-1">
                   {franchiseApplications.filter(a => a.status === 'Under Review' || a.status === 'Verification Pending').length}
                 </p>
@@ -4564,8 +4925,8 @@ export default function AdminPanel() {
             {/* COMMISSION SYSTEM CONFIGURATION (Only Super Admin edits) */}
             <div className="bg-white dark:bg-zinc-900 border rounded-3xl p-5 shadow-sm space-y-3.5">
               <h4 className="text-xs font-black uppercase tracking-wider text-orange-500 flex items-center justify-between">
-                <span>⚙️ Localized Commission & Incentive Setup</span>
-                <span className="text-[9px] text-zinc-400 font-mono">Parameters lock</span>
+                <span>⚙️ {tAdmin('commissionSetupTitle', adminLanguage)}</span>
+                <span className="text-[9px] text-zinc-400 font-mono">{tAdmin('lockedLabel', adminLanguage)}</span>
               </h4>
 
               <div className="grid grid-cols-3 gap-2 text-[10px]">
@@ -4640,14 +5001,14 @@ export default function AdminPanel() {
             {/* CANDIDATE INQUIRIES & ACCOUNTS */}
             <div className="bg-white dark:bg-zinc-900 border rounded-3xl p-5 shadow-sm space-y-4">
               <h3 className="text-xs font-black uppercase text-zinc-900 dark:text-zinc-50 border-b pb-2 tracking-wider flex items-center justify-between">
-                <span>🏢 View All Applications & Accounts</span>
-                <span className="text-[9.5px] font-mono tracking-normal bg-orange-100 dark:bg-orange-950/20 text-orange-605 px-2 py-0.5 rounded uppercase">Verified OTP mandatory</span>
+                <span>🏢 {tAdmin('viewAllApplications', adminLanguage)}</span>
+                <span className="text-[9.5px] font-mono tracking-normal bg-orange-100 dark:bg-orange-950/20 text-orange-605 px-2 py-0.5 rounded uppercase">OTP</span>
               </h3>
 
               {franchiseApplications.length === 0 ? (
                 <div className="py-12 text-center text-zinc-400 space-y-2">
                   <Building className="w-10 h-10 mx-auto text-zinc-300" />
-                  <p>No investment candidates filed records in regional system database yet.</p>
+                  <p>{tAdmin('noOrdersMatchFilter', adminLanguage)}</p>
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -4660,8 +5021,8 @@ export default function AdminPanel() {
 
                     const handleSaveTerritory = () => {
                       requestAdminSaveConfirmation({
-                        title: `Territory Assignment: "${app.fullName}"`,
-                        itemType: 'Franchise Geographic Territory (ప్రాంతీయ కేటాయింపు)',
+                        title: `${tAdmin('franchise', adminLanguage)}: "${app.fullName}"`,
+                        itemType: tAdmin('franchiseKitchens', adminLanguage),
                         description: `City: ${localTerritory.city} • District: ${localTerritory.district} • State: ${localTerritory.state}`,
                         onConfirm: () => {
                           setTerritoryUpdates(prev => ({

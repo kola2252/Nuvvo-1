@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { ShieldAlert, AlertTriangle, CheckCircle2, X, Database, Lock, Clock, UserCheck } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { tAdmin } from '../utils/translations';
 
 export const AdminSaveWarningModal: React.FC = () => {
   const { 
@@ -9,6 +10,7 @@ export const AdminSaveWarningModal: React.FC = () => {
     confirmAdminSave, 
     cancelAdminSave, 
     isSavingConfirmedAction,
+    adminLanguage,
     user
   } = useApp();
 
@@ -58,10 +60,7 @@ export const AdminSaveWarningModal: React.FC = () => {
             </span>
             <div>
               <span className="text-[10px] font-black uppercase tracking-wider block leading-tight">
-                {isDeleteAction ? 'Delete Confirmation Dialog' : 'Admin / Super Admin Warning'}
-              </span>
-              <span className="text-[9px] text-amber-100 font-medium leading-none block">
-                {isDeleteAction ? 'శాశ్వత తొలగింపు నిర్ధారణ హెచ్చరిక' : 'అడ్మిన్ సెక్యూరిటీ భద్రతా హెచ్చరిక'}
+                {isDeleteAction ? tAdmin('confirmDeleteDialog', adminLanguage) : tAdmin('adminWarningDialog', adminLanguage)}
               </span>
             </div>
           </div>
@@ -69,7 +68,7 @@ export const AdminSaveWarningModal: React.FC = () => {
             onClick={cancelAdminSave}
             disabled={isSavingConfirmedAction}
             className="p-1 text-white/80 hover:text-white hover:bg-black/20 rounded-lg transition cursor-pointer"
-            title="Cancel and review"
+            title={tAdmin('cancelBtn', adminLanguage)}
           >
             <X className="w-4 h-4" />
           </button>
@@ -90,14 +89,12 @@ export const AdminSaveWarningModal: React.FC = () => {
               <h4 id="admin-warning-title" className={`font-extrabold text-sm ${
                 isDeleteAction ? 'text-rose-900 dark:text-rose-200' : 'text-amber-900 dark:text-amber-200'
               }`}>
-                {isDeleteAction ? 'Confirm Delete Action' : 'Confirm Save Request'}
+                {isDeleteAction ? tAdmin('confirmDeleteAction', adminLanguage) : tAdmin('confirmSaveRequest', adminLanguage)}
               </h4>
               <p className={`text-[11px] mt-0.5 leading-relaxed font-medium ${
                 isDeleteAction ? 'text-rose-800 dark:text-rose-300/90' : 'text-amber-800 dark:text-amber-300/90'
               }`}>
-                {isDeleteAction
-                  ? 'You are about to permanently remove or clear live system records. Please verify carefully before confirming deletion.'
-                  : 'మీరు లైవ్ సిస్టమ్‌లో డేటాను సేవ్ చేయబోతున్నారు. సేవ్ చేసిన వెంటనే ఇది సర్వర్‌లో మరియు కస్టమర్లకు లైవ్‌గా మారుతుంది.'}
+                {isDeleteAction ? tAdmin('deleteWarningBody', adminLanguage) : tAdmin('saveWarningBody', adminLanguage)}
               </p>
             </div>
           </div>
@@ -113,12 +110,12 @@ export const AdminSaveWarningModal: React.FC = () => {
                 {itemType}
               </span>
               <span className="text-zinc-400 dark:text-zinc-500 flex items-center gap-1 font-medium text-[9.5px]">
-                <Clock className="w-3 h-3" /> {isDeleteAction ? 'Awaiting delete confirmation' : 'Ready to commit'}
+                <Clock className="w-3 h-3" />
               </span>
             </div>
             <div>
               <p className="text-[10px] text-zinc-500 dark:text-zinc-400 font-bold uppercase tracking-wider">
-                {isDeleteAction ? 'Target Item to Delete:' : 'Target Item / Setting:'}
+                {isDeleteAction ? tAdmin('targetDelete', adminLanguage) : tAdmin('targetSave', adminLanguage)}
               </p>
               <h5 className="text-sm font-black text-zinc-900 dark:text-white mt-0.5">
                 {title}
@@ -135,15 +132,15 @@ export const AdminSaveWarningModal: React.FC = () => {
           <div className="space-y-1.5 text-[10px] text-zinc-600 dark:text-zinc-400 bg-slate-50/50 dark:bg-zinc-800/40 p-3 rounded-2xl border border-slate-100 dark:border-zinc-800">
             <div className="flex items-center gap-2">
               <Database className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-              <span>Direct production Supabase & Local DB synchronisation</span>
+              <span>{tAdmin('dbSyncCheckpoint', adminLanguage)}</span>
             </div>
             <div className="flex items-center gap-2">
               <Lock className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-              <span>Logged permanently into Super Admin Security Audit stream</span>
+              <span>{tAdmin('auditStreamCheckpoint', adminLanguage)}</span>
             </div>
             <div className="flex items-center gap-2">
               <UserCheck className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-              <span>Operator: <strong className="text-zinc-800 dark:text-zinc-200">{user?.name || user?.phone || 'Authorized Super Admin'}</strong></span>
+              <span>{tAdmin('operatorLabel', adminLanguage)}: <strong className="text-zinc-800 dark:text-zinc-200">{user?.name || user?.phone || 'Authorized Super Admin'}</strong></span>
             </div>
           </div>
 
@@ -155,7 +152,7 @@ export const AdminSaveWarningModal: React.FC = () => {
               disabled={isSavingConfirmedAction}
               className="flex-1 py-3 px-3 rounded-2xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-750 text-zinc-700 dark:text-zinc-300 font-bold text-xs transition active:scale-95 cursor-pointer disabled:opacity-50"
             >
-              ❌ Cancel (రద్దు చేయి)
+              ✕ {tAdmin('cancelBtn', adminLanguage)}
             </button>
 
             <button
@@ -171,12 +168,12 @@ export const AdminSaveWarningModal: React.FC = () => {
               {isSavingConfirmedAction ? (
                 <>
                   <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>{isDeleteAction ? 'Deleting...' : 'Saving Live...'}</span>
+                  <span>{isDeleteAction ? tAdmin('deletingLive', adminLanguage) : tAdmin('savingLive', adminLanguage)}</span>
                 </>
               ) : (
                 <>
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>{confirmLabel || (isDeleteAction ? 'Confirm Delete' : '✓ Confirm & Save (సేవ్ చేయి)')}</span>
+                  <span>{confirmLabel || (isDeleteAction ? tAdmin('confirmDeleteBtn', adminLanguage) : tAdmin('confirmSaveBtn', adminLanguage))}</span>
                 </>
               )}
             </button>
@@ -188,7 +185,7 @@ export const AdminSaveWarningModal: React.FC = () => {
 };
 
 export const AdminSaveAlertBanner: React.FC = () => {
-  const { adminSaveAlert, dismissAdminSaveAlert } = useApp();
+  const { adminSaveAlert, dismissAdminSaveAlert, adminLanguage } = useApp();
 
   useEffect(() => {
     if (adminSaveAlert) {
@@ -216,7 +213,7 @@ export const AdminSaveAlertBanner: React.FC = () => {
         <div className="flex-1 min-w-0 text-left">
           <div className="flex items-center justify-between">
             <span className="text-[9px] font-black uppercase tracking-wider text-amber-400 flex items-center gap-1 font-mono">
-              ⚠️ Admin Warning: Saved To Live Database
+              ⚠️ {tAdmin('savedLiveBanner', adminLanguage)}
             </span>
             <button
               onClick={dismissAdminSaveAlert}

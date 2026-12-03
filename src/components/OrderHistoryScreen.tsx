@@ -1571,12 +1571,12 @@ function OrderHistoryScreen() {
                     <h3 className="font-extrabold text-zinc-900 dark:text-zinc-100 text-xs uppercase tracking-wider flex items-center justify-between">
                       <span>Items Ordered ({totalModalItems})</span>
                       <span className="text-zinc-400 font-mono text-[11px] font-normal">
-                        {selectedOrderForModal.items.length} {selectedOrderForModal.items.length === 1 ? 'Dish' : 'Dishes'}
+                        {(selectedOrderForModal.items?.length || 0)} {(selectedOrderForModal.items?.length || 0) === 1 ? 'Dish' : 'Dishes'}
                       </span>
                     </h3>
 
                     <div className="bg-slate-50 dark:bg-zinc-850/50 rounded-2xl p-3 border border-slate-200/70 dark:border-zinc-800 space-y-2.5">
-                      {selectedOrderForModal.items.map((item, idx) => (
+                      {(Array.isArray(selectedOrderForModal.items) ? selectedOrderForModal.items : []).map((item, idx) => (
                         <div key={idx} className="flex items-center justify-between gap-3 text-xs">
                           <div className="flex items-center gap-2">
                             <span 

@@ -63,7 +63,12 @@ import {
   playAdminOrderAlertSound,
   unlockAdminOrderAudio,
   loadPersistedAlertedOrderIds,
-  persistAlertedOrderIds
+  persistAlertedOrderIds,
+  getAdminLastOrderSyncAt,
+  setAdminLastOrderSyncAt,
+  loadAdminNotificationHistoryMeta,
+  persistAdminNotificationHistoryMeta,
+  AdminNotificationHistoryMeta
 } from '../utils/adminOrderAlerts';
 
 function safeParse<T>(key: string, fallback: T): T {
@@ -113,6 +118,8 @@ interface AppContextProps {
   // Theme & App Settings
   darkMode: boolean;
   toggleDarkMode: () => void;
+  slowInternetMode: boolean;
+  toggleSlowInternetMode: () => void;
   currentTheme: AppTheme;
   setThemeId: (id: string) => void;
   themesList: AppTheme[];
@@ -130,6 +137,8 @@ interface AppContextProps {
   user: User | null;
   language: AppLanguage;
   setLanguage: (lang: AppLanguage) => void;
+  adminLanguage: AppLanguage;
+  setAdminLanguage: (lang: AppLanguage) => void;
   otpCode: string;
   setOtpCode: (code: string) => void;
   isPasswordRecoveryMode: boolean;
@@ -228,7 +237,7 @@ interface AppContextProps {
     priceAdjustedCount: number;
     priceAdjustedNames: string[];
   }>;
-  changeOrderStatus: (orderId: string, status: OrderStatus, isSystemSimulation?: boolean) => void;
+  changeOrderStatus: (orderId: string, status: OrderStatus, isSystemSimulation?: boolean, cancellationReason?: string) => void;
   cancelOrder: (orderId: string, clearFromHistory?: boolean) => Promise<{ success: boolean; cleared?: boolean; error?: string }>;
   removeOrder: (orderId: string) => Promise<{ success: boolean; error?: string }>;
   clearOrderHistory: (phone?: string) => Promise<{ success: boolean; count?: number; error?: string }>;
@@ -480,8 +489,10 @@ interface AppContextProps {
   // Real-Time Admin Order Alerts & Complete Details Navigation
   unreadAdminOrders: Order[];
   unreadAdminOrderCount: number;
+  adminOrderNotificationHistory: { orderId: string; order: Order; receivedAt: string; read: boolean }[];
   markAdminOrderAlertRead: (orderId: string) => void;
   clearAllAdminOrderAlerts: () => void;
+  clearAdminOrderNotificationHistory: () => void;
   focusedAdminOrderId: string | null;
   setFocusedAdminOrderId: (orderId: string | null) => void;
   requestedAdminTab: 'settings' | 'whatsapp' | 'analytics' | 'catalog' | 'payments' | 'coupons' | 'franchise' | null;
@@ -562,6 +573,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Real-Time Admin Order Alert States & Sound Governance
   const [unreadAdminOrders, setUnreadAdminOrders] = useState<Order[]>([]);
+  const [adminOrderNotificationHistory, setAdminOrderNotificationHistory] = useState<
+    { orderId: string; order: Order; receivedAt: string; read: boolean }[]
+  >([]);
   const [focusedAdminOrderId, setFocusedAdminOrderId] = useState<string | null>(null);
   const [requestedAdminTab, setRequestedAdminTab] = useState<'settings' | 'whatsapp' | 'analytics' | 'catalog' | 'payments' | 'coupons' | 'franchise' | null>(null);
   const [adminOrderSoundEnabled, setAdminOrderSoundEnabledState] = useState<boolean>(() => getAdminOrderSoundEnabled());
@@ -576,6 +590,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const knownAdminOrderIdsRef = useRef<Set<string>>(new Set());
   const alertedAdminOrderIdsRef = useRef<Set<string>>(new Set(loadPersistedAlertedOrderIds()));
   const hasInitializedAdminBaselineRef = useRef<boolean>(false);
+  const lastOrderCreationRef = useRef<{ fingerprint: string; order: Order; createdAt: number } | null>(null);
 
   const setAdminOrderSoundEnabled = (enabled: boolean) => {
     setAdminOrderSoundEnabledState(enabled);
@@ -600,10 +615,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const markAdminOrderAlertRead = (orderId: string) => {
     setUnreadAdminOrders(prev => prev.filter(o => String(o.id) !== String(orderId)));
+    setAdminOrderNotificationHistory(prev => {
+      const next = prev.map(entry =>
+        String(entry.orderId) === String(orderId) ? { ...entry, read: true } : entry
+      );
+      persistAdminNotificationHistoryMeta(
+        next.map(e => ({ orderId: e.orderId, receivedAt: e.receivedAt, read: e.read }))
+      );
+      return next;
+    });
   };
 
   const clearAllAdminOrderAlerts = () => {
     setUnreadAdminOrders([]);
+    setAdminOrderNotificationHistory(prev => {
+      const next = prev.map(entry => ({ ...entry, read: true }));
+      persistAdminNotificationHistoryMeta(
+        next.map(e => ({ orderId: e.orderId, receivedAt: e.receivedAt, read: e.read }))
+      );
+      return next;
+    });
+  };
+
+  const clearAdminOrderNotificationHistory = () => {
+    setAdminOrderNotificationHistory([]);
+    persistAdminNotificationHistoryMeta([]);
   };
 
   const clearConfirmedPlacementOrderId = () => {
@@ -696,6 +732,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  // Independent Admin Panel Language State (English, Telugu, Hindi) persisted per-Admin
+  const resolveAdminLangStorageKey = (u: User | null | undefined): string => {
+    const rawId = u?.id || u?.phone || u?.email || '';
+    const clean = String(rawId).trim().toLowerCase().replace(/[^a-z0-9_@.-]/g, '_');
+    return clean ? `nuvvo_admin_language_${clean}` : 'nuvvo_admin_language';
+  };
+
+  const readSavedAdminLanguage = (u: User | null | undefined): AppLanguage => {
+    try {
+      const specificKey = resolveAdminLangStorageKey(u);
+      const specificVal = localStorage.getItem(specificKey) as AppLanguage | null;
+      if (specificVal === 'en' || specificVal === 'te' || specificVal === 'hi') return specificVal;
+      const globalAdminVal = localStorage.getItem('nuvvo_admin_language') as AppLanguage | null;
+      if (globalAdminVal === 'en' || globalAdminVal === 'te' || globalAdminVal === 'hi') return globalAdminVal;
+    } catch {}
+    return 'en';
+  };
+
+  const [adminLanguage, setAdminLanguageState] = useState<AppLanguage>(() => {
+    const initialUser = safeParse<User | null>('nuvvo_user', null);
+    return readSavedAdminLanguage(initialUser);
+  });
+
+  useEffect(() => {
+    if (!user) return;
+    const saved = readSavedAdminLanguage(user);
+    setAdminLanguageState(saved);
+  }, [user?.id, user?.phone, user?.email, user?.role]);
+
+  const setAdminLanguage = (lang: AppLanguage) => {
+    const validLang: AppLanguage = lang === 'te' || lang === 'hi' ? lang : 'en';
+    setAdminLanguageState(validLang);
+    try {
+      localStorage.setItem('nuvvo_admin_language', validLang);
+      localStorage.setItem(resolveAdminLangStorageKey(user), validLang);
+    } catch {}
+  };
+
   // Admin-Only Referral Settings & Control
   const [referralSettings, setReferralSettings] = useState<ReferralSettings>(() => {
     return safeParse<ReferralSettings>('nuvvo_referral_settings', {
@@ -727,6 +801,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const DEFAULT_STORE_OPERATIONS_CONFIG: StoreOperationsConfig = {
     isCustomConfigActive: false,
     pauseNewOrders: false,
+    acceptNewOrders: true,
     pauseReason: '',
     deliveryFee: 39,
     freeDeliveryAbove: 400,
@@ -734,6 +809,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     taxRatePercent: 5,
     packagingFee: 0,
     openingHoursLabel: '07:00 AM - 11:00 PM',
+    deliveryRadiusKm: 15,
+    baseDeliveryDistanceKm: 3,
+    perKmDeliveryFee: 0,
+    estimatedDeliveryMins: 30,
+    supportPhone: '',
+    supportWhatsapp: '',
     serviceableAreas: ['Chirala Town', 'Perala', 'Kothapet', 'Ramapuram Beach', 'Vodarevu', 'Vetapalem']
   };
 
@@ -2687,6 +2768,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       hasInitializedAdminBaselineRef.current = false;
       knownAdminOrderIdsRef.current.clear();
       setUnreadAdminOrders([]);
+      setAdminOrderNotificationHistory([]);
     }
 
     const isVisibleToCurrentUser = (ord: Order) => {
@@ -2694,6 +2776,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!activeUserId) return false;
       if (ord.customerId) return ord.customerId === activeUserId;
       return Boolean(activeUserPhone && ord.customerPhone === activeUserPhone);
+    };
+
+    const appendHistoryForOrders = (incoming: Order[], markUnread: boolean) => {
+      if (!incoming.length) return;
+      const nowIso = new Date().toISOString();
+      setAdminOrderNotificationHistory(prev => {
+        const byId = new Map<string, { orderId: string; order: Order; receivedAt: string; read: boolean }>();
+        for (const existing of prev) {
+          byId.set(String(existing.orderId), existing);
+        }
+        for (const ord of incoming) {
+          const oid = String(ord.id);
+          const prevEntry = byId.get(oid);
+          byId.set(oid, {
+            orderId: oid,
+            order: ord,
+            receivedAt: prevEntry?.receivedAt || ord.date || nowIso,
+            read: prevEntry ? (markUnread ? false : prevEntry.read) : !markUnread
+          });
+        }
+        const merged = Array.from(byId.values())
+          .sort((a, b) => {
+            const ta = new Date(a.order?.date || a.receivedAt || 0).getTime();
+            const tb = new Date(b.order?.date || b.receivedAt || 0).getTime();
+            return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+          })
+          .slice(0, 50);
+        persistAdminNotificationHistoryMeta(
+          merged.map(e => ({ orderId: e.orderId, receivedAt: e.receivedAt, read: e.read }))
+        );
+        return merged;
+      });
     };
 
     const notifyAdminForIncomingOrders = (incomingOrders: Order[], allowAlert: boolean) => {
@@ -2714,6 +2828,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (brandNewOrders.length > 0) {
         persistAlertedOrderIds(alertedAdminOrderIdsRef.current);
+        appendHistoryForOrders(brandNewOrders, true);
         setUnreadAdminOrders(prev => {
           const existingIds = new Set(prev.map(o => String(o.id)));
           const uniqueIncoming = brandNewOrders.filter(o => !existingIds.has(String(o.id)));
@@ -2748,14 +2863,69 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         if (hasAdminAccess) {
           if (!hasInitializedAdminBaselineRef.current) {
-            // Establish initial known order IDs without triggering false alerts for past orders
+            const lastSyncAt = getAdminLastOrderSyncAt();
+            const nowTs = Date.now();
+            const recentWindowMs = 24 * 60 * 60 * 1000;
+            const missedOrdersToRecover: Order[] = [];
+
+            // Hydrate saved non-PII notification history metadata against real fetched orders
+            const savedMeta = loadAdminNotificationHistoryMeta();
+            const metaById = new Map<string, AdminNotificationHistoryMeta>(
+              savedMeta.map(m => [String(m.orderId), m])
+            );
+            const hydratedHistory: { orderId: string; order: Order; receivedAt: string; read: boolean }[] = [];
+
             for (const ord of result.data) {
-              if (ord?.id) knownAdminOrderIdsRef.current.add(String(ord.id));
+              const oid = String(ord?.id || '').trim();
+              if (!oid) continue;
+              const ordTs = ord?.date ? new Date(ord.date).getTime() : 0;
+              const isMissedSinceLastSync =
+                lastSyncAt > 0 &&
+                Number.isFinite(ordTs) &&
+                ordTs > lastSyncAt &&
+                nowTs - ordTs <= recentWindowMs &&
+                !alertedAdminOrderIdsRef.current.has(oid) &&
+                (ord.status === 'placed' || ord.status === 'accepted' || ord.status === 'preparing');
+
+              if (isMissedSinceLastSync) {
+                missedOrdersToRecover.push(ord);
+              } else {
+                knownAdminOrderIdsRef.current.add(oid);
+              }
+
+              const meta = metaById.get(oid);
+              if (meta) {
+                hydratedHistory.push({
+                  orderId: oid,
+                  order: ord,
+                  receivedAt: meta.receivedAt,
+                  read: meta.read
+                });
+              }
             }
+
+            if (hydratedHistory.length > 0) {
+              setAdminOrderNotificationHistory(hydratedHistory);
+              const unreadFromHistory = hydratedHistory
+                .filter(h => !h.read)
+                .map(h => h.order);
+              if (unreadFromHistory.length > 0) {
+                setUnreadAdminOrders(prev => {
+                  const existingIds = new Set(prev.map(o => String(o.id)));
+                  const extra = unreadFromHistory.filter(o => !existingIds.has(String(o.id)));
+                  return extra.length > 0 ? [...prev, ...extra] : prev;
+                });
+              }
+            }
+
             hasInitializedAdminBaselineRef.current = true;
+            if (missedOrdersToRecover.length > 0) {
+              notifyAdminForIncomingOrders(missedOrdersToRecover, true);
+            }
           } else {
             notifyAdminForIncomingOrders(result.data, true);
           }
+          setAdminLastOrderSyncAt(Date.now());
         }
 
         setOrders(prev => {
@@ -2875,6 +3045,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return () => {
       isMounted = false;
+      if (hasAdminAccess) setAdminLastOrderSyncAt(Date.now());
       if (adminPollingInterval) clearInterval(adminPollingInterval);
       window.removeEventListener('focus', handleWindowFocusRefresh);
       window.removeEventListener('online', handleReconnectRefresh);
@@ -3305,8 +3476,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Submit dynamic Reviews system
+  // Submit dynamic Reviews system (restricted to genuinely delivered orders belonging to customer)
   const submitRestaurantReview = (review: Omit<RestaurantReview, 'id' | 'date'>) => {
+    const targetOrder = orders.find(o => o.id === review.orderId);
+    if (!targetOrder || targetOrder.status !== 'delivered') {
+      console.warn('[Reviews] Blocked review submission: reviews are restricted to genuinely delivered orders.');
+      return;
+    }
+    if (user?.id && targetOrder.customerId && targetOrder.customerId !== user.id) {
+      console.warn('[Reviews] Blocked review submission: customer does not own the target order.');
+      return;
+    }
+
     const newId = `rev_${Date.now()}`;
     const newDate = new Date().toISOString();
     const newReview: RestaurantReview = {
@@ -3699,11 +3880,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  // General Logging
+  const [slowInternetMode, setSlowInternetMode] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('nuvvo_slow_internet_mode');
+      if (saved === 'true' || saved === 'false') return saved === 'true';
+      const conn = (navigator as any)?.connection;
+      if (conn && (conn.saveData || conn.effectiveType === '2g' || conn.effectiveType === 'slow-2g')) {
+        return true;
+      }
+    } catch {}
+    return false;
+  });
+
+  const toggleSlowInternetMode = () => {
+    setSlowInternetMode(prev => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('nuvvo_slow_internet_mode', next ? 'true' : 'false');
+      } catch {}
+      return next;
+    });
+  };
+
+  // General Logging (records actual actor role, phone, action, and ISO timestamp)
   const addAuditLog = (action: string, details: string) => {
     const newLog: AuditLog = {
       id: `log_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
-      userPhone: user?.phone || 'Guest Operator',
+      userPhone: user?.phone || user?.email || 'Guest Operator',
       userRole: user?.role || 'Guest',
       action,
       timestamp: new Date().toISOString(),
@@ -3711,19 +3914,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setLogs(prev => {
       const updated = [newLog, ...prev];
-      return updated.slice(0, 100); // Cap at 100 logs to optimize memory, state updates, and storage serialization
+      return updated.slice(0, 100);
     });
   };
+
+  const ESSENTIAL_AUDIT_PATTERN = /(master code|auth|payment|receipt|order|export|stats|refund|wallet|franchise|admin)/i;
 
   const clearLogs = () => {
     if (!isStrictAdminSession()) {
       console.warn('Access Denied: Only authorized Admin can clear activity audit logs.');
       return;
     }
-    try {
-      localStorage.removeItem('nuvvo_audit_logs');
-    } catch {}
-    setLogs([]);
+    // Preserve essential security and financial audit records while removing non-critical operational UI logs
+    setLogs(prev => {
+      const retained = prev.filter(
+        lg => ESSENTIAL_AUDIT_PATTERN.test(lg.action) || ESSENTIAL_AUDIT_PATTERN.test(lg.details)
+      );
+      try {
+        localStorage.setItem('nuvvo_audit_logs', JSON.stringify(retained));
+      } catch {}
+      return retained;
+    });
   };
 
   // --- ADMIN & SUPER ADMIN SAVE WARNING SYSTEM ---
@@ -5684,6 +5895,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ): Order | null => {
     if (!user || cart.length === 0 || !currentAddress) return null;
 
+    // 4-second idempotent duplicate guard for accidental rapid double-taps
+    const cartFingerprint = `${user.id}|${paymentMethod}|${cart.map(c => `${c.foodItem.id}:${c.quantity}`).join(',')}`;
+    const lastCreated = lastOrderCreationRef.current;
+    if (lastCreated && lastCreated.fingerprint === cartFingerprint && Date.now() - lastCreated.createdAt < 4000) {
+      return lastCreated.order;
+    }
+
     const subtotal = cart.reduce((sum, item) => sum + (item.foodItem.discountPrice || item.foodItem.price) * item.quantity, 0);
     let discount = 0;
     if (appliedCoupon) {
@@ -5712,10 +5930,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const opsFreeAbove = useCustomOps ? Number(storeOperationsConfig.freeDeliveryAbove ?? 400) : 400;
     const opsPackagingFee = useCustomOps ? Number(storeOperationsConfig.packagingFee ?? 0) : 0;
     const opsTaxRate = useCustomOps ? Number(storeOperationsConfig.taxRatePercent ?? 5) : 5;
+    const baseDistKm = Math.max(0, Number(storeOperationsConfig?.baseDeliveryDistanceKm ?? 3));
+    const perKmRate = Math.max(0, Number(storeOperationsConfig?.perKmDeliveryFee ?? 0));
+    let distanceExtraFee = 0;
+    if (useCustomOps && perKmRate > 0 && currentAddress?.gpsCoordinates) {
+      const { lat, lng } = currentAddress.gpsCoordinates;
+      if (lat && lng && !(Math.abs(lat - 17.4483) < 0.5 && Math.abs(lng - 78.3741) < 0.5)) {
+        const toRad = (deg: number) => (deg * Math.PI) / 180;
+        const dLat = toRad(lat - 15.8270);
+        const dLng = toRad(lng - 80.3551);
+        const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(15.8270)) * Math.cos(toRad(lat)) * Math.sin(dLng / 2) ** 2;
+        const distKm = 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        if (distKm > baseDistKm) {
+          distanceExtraFee = Math.round((distKm - baseDistKm) * perKmRate);
+        }
+      }
+    }
 
     const deliveryFee = paymentDetailsObj?.deliveryFee !== undefined
       ? paymentDetailsObj.deliveryFee
-      : (subtotal > opsFreeAbove ? 0 : opsDeliveryFee);
+      : (subtotal > opsFreeAbove ? 0 : opsDeliveryFee + distanceExtraFee);
     const packagingFee = opsPackagingFee;
     const tax = Math.round(subtotal * (opsTaxRate / 100));
     const calculatedFinalAmount = finalAmountAfterPoints + deliveryFee + packagingFee + tax + deliveryPartnerTip;
@@ -5790,7 +6024,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       paymentDetails: paymentDetailsObj,
       upiDetails: paymentDetailsObj?.upiDetails,
       date: new Date().toISOString(),
-      eta: 25,
+      eta: Math.max(10, Number(storeOperationsConfig?.estimatedDeliveryMins ?? 30)),
       trackingHistory: [
         { status: 'accepted', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
       ],
@@ -5862,6 +6096,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     setPointsToRedeem(0);
+
+    lastOrderCreationRef.current = {
+      fingerprint: cartFingerprint,
+      order: newOrder,
+      createdAt: Date.now()
+    };
 
     setOrders(prev => {
       const next = [newOrder, ...prev.filter(o => String(o.id) !== String(newOrder.id))];
@@ -6268,7 +6508,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const changeOrderStatus = (orderId: string, status: OrderStatus, isSystemSimulation: boolean = false) => {
+  const changeOrderStatus = (
+    orderId: string,
+    status: OrderStatus,
+    isSystemSimulation: boolean = false,
+    cancellationReason?: string
+  ) => {
     const targetOrder = orders.find(o => o.id === orderId) || activeTrackingOrder;
     const isCustomerCancellingOwnOrder = 
       status === 'cancelled' && 
@@ -6296,7 +6541,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const newPaymentStatus = status === 'cancelled'
             ? (o.paymentMethod === 'COD' || o.paymentMethod === 'Pay on Delivery' ? 'cancelled' : 'refund_initiated')
             : o.paymentStatus;
-          return { ...o, status, paymentStatus: newPaymentStatus, trackingHistory: nextHist };
+          return {
+            ...o,
+            status,
+            paymentStatus: newPaymentStatus,
+            trackingHistory: nextHist,
+            ...(cancellationReason ? { cancellationReason } : {})
+          };
         }
         return o;
       });
@@ -6304,6 +6555,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const patchPayload: Partial<Order> = {
       status,
+      ...(cancellationReason ? { cancellationReason } : {}),
       ...(targetOrder ? {
         customerName: targetOrder.customerName,
         customerPhone: targetOrder.customerPhone,
@@ -7954,9 +8206,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
-  // Live support Click to WhatsApp Redirection (uses optional public support env; never leaks admin mobile)
+  // Live support Click to WhatsApp Redirection (uses admin-configured public support number or env fallback)
   const clickToWhatsAppSupport = (message: string) => {
-    const publicSupportNo = String((import.meta as any).env?.VITE_SUPPORT_WHATSAPP_NUMBER || '').replace(/\D/g, '');
+    const rawConfigured = String(storeOperationsConfig?.supportWhatsapp || '').replace(/\D/g, '');
+    const normalizedConfigured = rawConfigured.length === 10 ? `91${rawConfigured}` : rawConfigured;
+    const envSupportNo = String((import.meta as any).env?.VITE_SUPPORT_WHATSAPP_NUMBER || '').replace(/\D/g, '');
+    const publicSupportNo = normalizedConfigured || envSupportNo;
     const escapedText = encodeURIComponent(`[Nuvvo Support Alert] ${message}`);
     const whatsappUrl = publicSupportNo
       ? `https://wa.me/${publicSupportNo}?text=${escapedText}`
@@ -8279,14 +8534,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return true;
     }
 
-    // Extended Chirala operational zone (covers up to 25km radius from Chirala Center)
+    // Extended Chirala operational zone (respects admin-configured deliveryRadiusKm when Custom Operations is active)
     const chiralaCenterLat = 15.8270;
     const chiralaCenterLng = 80.3551;
     const dLat = (lat - chiralaCenterLat) * 111.32;
     const dLng = (lng - chiralaCenterLng) * 111.32 * Math.cos((chiralaCenterLat * Math.PI) / 180);
     const distToChirala = Math.sqrt(dLat * dLat + dLng * dLng);
-    if (distToChirala <= 25) {
+    const configuredRadius =
+      storeOperationsConfig?.isCustomConfigActive && Number(storeOperationsConfig.deliveryRadiusKm) > 0
+        ? Number(storeOperationsConfig.deliveryRadiusKm)
+        : 25;
+    if (distToChirala <= configuredRadius) {
       return true;
+    }
+    if (storeOperationsConfig?.isCustomConfigActive && Number(storeOperationsConfig.deliveryRadiusKm) > 0) {
+      return false;
     }
 
     return delivery_locations.some(loc => {
@@ -8298,12 +8560,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const contextValue = useMemo(() => ({
-      darkMode, toggleDarkMode, currentPage, setCurrentPage, selectedFoodItem, setSelectedFoodItem,
+      darkMode, toggleDarkMode, slowInternetMode, toggleSlowInternetMode, currentPage, setCurrentPage, selectedFoodItem, setSelectedFoodItem,
       pageHistory, goBack, closePage,
       currentTheme, setThemeId, themesList,
       cartSuccessAnimation, setCartSuccessAnimation,
       isOffline,
-      user, language, setLanguage, otpCode, setOtpCode, isPasswordRecoveryMode, authRecoveryError, clearAuthRecoveryError, cancelPasswordRecoveryMode,
+      user, language, setLanguage, adminLanguage, setAdminLanguage, otpCode, setOtpCode, isPasswordRecoveryMode, authRecoveryError, clearAuthRecoveryError, cancelPasswordRecoveryMode,
       loginWithPhone, verifyOtpAndLogin, directLoginWithPhone, 
       sendCustomerEmailOtp, verifyCustomerEmailOtp, setupCustomerProfile,
       registerCustomerWithPassword, loginCustomerWithPassword, resendCustomerVerificationEmail,
@@ -8390,8 +8652,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // Real-Time Admin Order Alerts & Complete Details Navigation
       unreadAdminOrders,
       unreadAdminOrderCount: unreadAdminOrders.length,
+      adminOrderNotificationHistory,
       markAdminOrderAlertRead,
       clearAllAdminOrderAlerts,
+      clearAdminOrderNotificationHistory,
       focusedAdminOrderId,
       setFocusedAdminOrderId,
       requestedAdminTab,
@@ -8405,7 +8669,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       clearConfirmedPlacementOrderId
   }), [
     darkMode, currentPage, selectedFoodItem, pageHistory, currentTheme, cartSuccessAnimation, isOffline,
-    user, language, otpCode, isPasswordRecoveryMode, authRecoveryError, referralSettings, storePaymentSettings,
+    user, language, adminLanguage, otpCode, isPasswordRecoveryMode, authRecoveryError, referralSettings, storePaymentSettings,
     currentAddress, foodCatalogList, foodLoading, foodError, supabaseConnected, restaurantsList, searchQuery,
     favoriteFoods, favoriteRestaurants, cart, appliedCoupon, deliveryPartnerTip, orderInstructions,
     orders, activeTrackingOrder, deliveryRouteProgress, deliveryPartner, deliveryPartners, incentiveSettings,
@@ -8414,7 +8678,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deliveryUpdatesEnabled, scheduledNotifications, nuvvoPoints, pointsToRedeem, pointsHistory, restaurantReviews,
     addresses, payoutEmails, merchantPayouts, adminSaveConfirmation, isSavingConfirmedAction, adminSaveAlert,
     storeOperationsConfig, supportTickets,
-    unreadAdminOrders, focusedAdminOrderId, requestedAdminTab, adminOrderSoundEnabled, adminAudioBlocked,
+    unreadAdminOrders, adminOrderNotificationHistory, focusedAdminOrderId, requestedAdminTab, adminOrderSoundEnabled, adminAudioBlocked,
     lastConfirmedPlacementOrderId
   ]);
 

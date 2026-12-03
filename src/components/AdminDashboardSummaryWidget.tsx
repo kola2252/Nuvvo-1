@@ -15,6 +15,7 @@ import { fetchAllOrdersFromSupabase, LIVE_ORDERS_CHANNEL } from '../services/sup
 import { getAppSettingFromSupabase, saveAppSettingToSupabase } from '../services/supabaseSettings';
 import { Order } from '../types';
 import { useApp } from '../context/AppContext';
+import { tAdmin } from '../utils/translations';
 
 const DASHBOARD_ZERO_BASELINE_KEY = 'nuvvo_dashboard_zero_baseline_at';
 
@@ -68,7 +69,7 @@ type TimeGrouping = 'daily_7' | 'daily_14' | 'hourly_today';
 type MetricView = 'revenue' | 'orders' | 'combined';
 
 function AdminDashboardSummaryWidget() {
-  const { orders: localContextOrders, seedSampleOrders, user } = useApp();
+  const { orders: localContextOrders, seedSampleOrders, user, adminLanguage } = useApp();
   
   const [supabaseOrders, setSupabaseOrders] = useState<Order[]>([]);
   const [hasSyncedSupabase, setHasSyncedSupabase] = useState<boolean>(false);
@@ -758,22 +759,22 @@ function AdminDashboardSummaryWidget() {
               <BarChart3 className="w-5 h-5" />
             </span>
             <h3 className="text-base font-black tracking-tight">
-              Supabase Revenue & Orders Dashboard
+              {tAdmin('revenueDashboardTitle', adminLanguage)}
             </h3>
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
               <Database className="w-3 h-3 animate-pulse" />
-              Live Supabase
+              {tAdmin('liveSupabaseBadge', adminLanguage)}
             </span>
           </div>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-            Real-time aggregate sales analytics and order frequency powered by D3.js visualization.
+            {tAdmin('revenueDashboardDesc', adminLanguage)}
           </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           {lastSyncedAt && (
             <span className="text-[10.5px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
-              Synced: {lastSyncedAt.toLocaleTimeString()}
+              {lastSyncedAt.toLocaleTimeString()}
             </span>
           )}
           {errorMsg && (
@@ -786,10 +787,10 @@ function AdminDashboardSummaryWidget() {
             onClick={() => fetchLiveSupabaseMetrics(true)}
             disabled={loading}
             className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 disabled:opacity-50 text-zinc-700 dark:text-zinc-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs active:scale-95"
-            title="Refresh metrics directly from Supabase public.orders"
+            title={tAdmin('liveRefreshBtn', adminLanguage)}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-orange-500' : ''}`} />
-            <span>{loading ? 'Fetching...' : 'Live Refresh'}</span>
+            <span>{loading ? tAdmin('fetchingBtn', adminLanguage) : tAdmin('liveRefreshBtn', adminLanguage)}</span>
           </button>
         </div>
       </div>
@@ -800,7 +801,7 @@ function AdminDashboardSummaryWidget() {
         <div className="relative overflow-hidden p-4 rounded-2xl bg-gradient-to-br from-amber-500/10 via-orange-500/5 to-transparent border border-orange-200/60 dark:border-orange-900/30">
           <div className="flex items-center justify-between">
             <span className="text-[10.5px] uppercase font-black tracking-wider text-orange-600 dark:text-orange-400">
-              Total Live Revenue
+              {tAdmin('totalLiveRevenue', adminLanguage)}
             </span>
             <div className="w-8 h-8 rounded-xl bg-orange-500/15 text-orange-600 dark:text-orange-400 flex items-center justify-center">
               <IndianRupee className="w-4 h-4" />
@@ -811,7 +812,7 @@ function AdminDashboardSummaryWidget() {
               ₹{totalRevenue.toLocaleString('en-IN')}
             </p>
             <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5 flex items-center gap-1">
-              <span>From {totalOrdersCount} verified orders in Supabase</span>
+              <span>{totalOrdersCount} {tAdmin('ordersRecorded', adminLanguage)}</span>
             </p>
           </div>
         </div>
@@ -820,7 +821,7 @@ function AdminDashboardSummaryWidget() {
         <div className="relative overflow-hidden p-4 rounded-2xl bg-gradient-to-br from-blue-500/10 via-indigo-500/5 to-transparent border border-blue-200/60 dark:border-blue-900/30">
           <div className="flex items-center justify-between">
             <span className="text-[10.5px] uppercase font-black tracking-wider text-blue-600 dark:text-blue-400">
-              Total Order Count
+              {tAdmin('totalOrderCount', adminLanguage)}
             </span>
             <div className="w-8 h-8 rounded-xl bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center">
               <ShoppingBag className="w-4 h-4" />
@@ -831,7 +832,7 @@ function AdminDashboardSummaryWidget() {
               {totalOrdersCount}
             </p>
             <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-              Across all Chirala territory hubs
+              {tAdmin('liveSupabaseBadge', adminLanguage)}
             </p>
           </div>
         </div>
@@ -840,7 +841,7 @@ function AdminDashboardSummaryWidget() {
         <div className="relative overflow-hidden p-4 rounded-2xl bg-gradient-to-br from-emerald-500/10 via-teal-500/5 to-transparent border border-emerald-200/60 dark:border-emerald-900/30">
           <div className="flex items-center justify-between">
             <span className="text-[10.5px] uppercase font-black tracking-wider text-emerald-600 dark:text-emerald-400">
-              Average Order Value (AOV)
+              {tAdmin('avgOrderValue', adminLanguage)}
             </span>
             <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
               <TrendingUp className="w-4 h-4" />
@@ -851,7 +852,7 @@ function AdminDashboardSummaryWidget() {
               ₹{avgOrderValue.toLocaleString('en-IN')}
             </p>
             <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-              Average customer transaction ticket
+              {tAdmin('avgOrderValue', adminLanguage)}
             </p>
           </div>
         </div>
@@ -870,7 +871,7 @@ function AdminDashboardSummaryWidget() {
                 : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900'
             }`}
           >
-            💰 Revenue (₹)
+            💰 {tAdmin('revenueFilterBtn', adminLanguage)}
           </button>
           <button
             type="button"
@@ -881,7 +882,7 @@ function AdminDashboardSummaryWidget() {
                 : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900'
             }`}
           >
-            📦 Order Count
+            📦 {tAdmin('orderCountFilterBtn', adminLanguage)}
           </button>
           <button
             type="button"
@@ -892,7 +893,7 @@ function AdminDashboardSummaryWidget() {
                 : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900'
             }`}
           >
-            📊 Both (Dual Bar)
+            📊 {tAdmin('bothFilterBtn', adminLanguage)}
           </button>
         </div>
 
@@ -907,7 +908,7 @@ function AdminDashboardSummaryWidget() {
                 : 'text-zinc-500 dark:text-zinc-400'
             }`}
           >
-            Last 7 Days
+            {tAdmin('last7DaysBtn', adminLanguage)}
           </button>
           <button
             type="button"
@@ -918,7 +919,7 @@ function AdminDashboardSummaryWidget() {
                 : 'text-zinc-500 dark:text-zinc-400'
             }`}
           >
-            14 Days
+            {tAdmin('days14Btn', adminLanguage)}
           </button>
           <button
             type="button"
@@ -929,7 +930,7 @@ function AdminDashboardSummaryWidget() {
                 : 'text-zinc-500 dark:text-zinc-400'
             }`}
           >
-            Today (24h)
+            {tAdmin('today24hBtn', adminLanguage)}
           </button>
         </div>
       </div>
@@ -943,7 +944,7 @@ function AdminDashboardSummaryWidget() {
           <div className="py-12 text-center space-y-3">
             <ShoppingBag className="w-10 h-10 mx-auto text-zinc-300 dark:text-zinc-600" />
             <p className="text-xs text-zinc-500 dark:text-zinc-400 font-medium">
-              No orders have been recorded in Supabase yet.
+              {tAdmin('noOrdersSupabase', adminLanguage)}
             </p>
             <button
               type="button"
@@ -964,7 +965,7 @@ function AdminDashboardSummaryWidget() {
               className="px-4 py-2 bg-orange-500 hover:bg-orange-600 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer inline-flex items-center gap-1.5"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Seed Sample Orders for Dashboard</span>
+              <span>{tAdmin('seedSampleOrdersBtn', adminLanguage)}</span>
             </button>
           </div>
         ) : (
@@ -985,16 +986,16 @@ function AdminDashboardSummaryWidget() {
                 </div>
                 <div className="space-y-0.5 text-[11px]">
                   <div className="flex justify-between gap-3">
-                    <span className="text-zinc-400">Revenue:</span>
+                    <span className="text-zinc-400">{tAdmin('revenueCol', adminLanguage)}:</span>
                     <span className="font-mono font-black text-emerald-400">₹{activeTooltip.revenue.toLocaleString()}</span>
                   </div>
                   <div className="flex justify-between gap-3">
-                    <span className="text-zinc-400">Orders:</span>
+                    <span className="text-zinc-400">{tAdmin('ordersCol', adminLanguage)}:</span>
                     <span className="font-mono font-bold text-blue-400">{activeTooltip.orderCount}</span>
                   </div>
                   {activeTooltip.orderCount > 0 && (
                     <div className="flex justify-between gap-3 text-[10px] text-zinc-400 pt-0.5">
-                      <span>Avg Ticket:</span>
+                      <span>AOV:</span>
                       <span className="font-mono text-zinc-200">₹{activeTooltip.avgOrderValue}</span>
                     </div>
                   )}
@@ -1010,12 +1011,12 @@ function AdminDashboardSummaryWidget() {
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-1.5">
             <span className="w-3 h-3 rounded-sm bg-gradient-to-t from-orange-600 to-orange-400 inline-block shadow-2xs" />
-            <span className="font-medium text-zinc-700 dark:text-zinc-300">Revenue (₹)</span>
+            <span className="font-medium text-zinc-700 dark:text-zinc-300">{tAdmin('revenueFilterBtn', adminLanguage)}</span>
           </div>
           {metricView === 'combined' && (
             <div className="flex items-center gap-1.5">
               <span className="w-3 h-3 rounded-sm bg-gradient-to-t from-blue-700 to-blue-500 inline-block shadow-2xs" />
-              <span className="font-medium text-zinc-700 dark:text-zinc-300">Order Count</span>
+              <span className="font-medium text-zinc-700 dark:text-zinc-300">{tAdmin('orderCountFilterBtn', adminLanguage)}</span>
             </div>
           )}
         </div>

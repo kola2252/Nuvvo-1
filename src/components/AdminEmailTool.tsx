@@ -18,6 +18,7 @@ import {
 import { getStoredAuthToken, isAdminRole } from '../config/authConfig';
 import { getActiveAuthToken } from '../utils/supabase/client';
 import { useApp } from '../context/AppContext';
+import { tAdmin } from '../utils/translations';
 
 interface SmtpLogEntry {
   timestamp: string;
@@ -73,7 +74,7 @@ function extractEmailAddress(raw?: string | null): string {
 }
 
 export function AdminEmailTool() {
-  const { orders, user, isAdmin } = useApp();
+  const { orders, user, isAdmin, adminLanguage } = useApp();
   const canUseAdminEmailTool = Boolean(isAdmin && isAdminRole(user?.role));
 
   const [adminSenderEmail, setAdminSenderEmail] = useState<string>('officialnuvvo@gmail.com');
@@ -477,18 +478,18 @@ export function AdminEmailTool() {
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h4 className="text-base font-black text-zinc-900 dark:text-zinc-100">
-                Admin Receipt &amp; Client Email Tool
+                {tAdmin('emailToolTitle', adminLanguage)}
               </h4>
               <span className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${
                 isConfigured
                   ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
                   : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
               }`}>
-                {isConfigured ? '● SMTP Connected' : '○ Action Needed (App Password)'}
+                {isConfigured ? `● ${tAdmin('smtpConnected', adminLanguage)}` : `○ ${tAdmin('actionNeededAppPass', adminLanguage)}`}
               </span>
             </div>
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              Send itemized order receipts from Admin email directly to Client email
+              {tAdmin('emailToolDesc', adminLanguage)}
             </p>
           </div>
         </div>
@@ -501,7 +502,7 @@ export function AdminEmailTool() {
             className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 font-bold text-xs rounded-xl border border-indigo-200 dark:border-indigo-800 transition flex items-center gap-1.5 cursor-pointer"
           >
             <KeyRound className="w-3.5 h-3.5" />
-            <span>{showConfigDrawer ? 'Close Settings' : 'Configure Credentials'}</span>
+            <span>{showConfigDrawer ? tAdmin('closeSettingsBtn', adminLanguage) : tAdmin('configureCredentialsBtn', adminLanguage)}</span>
           </button>
 
           <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-600 dark:text-zinc-400 bg-slate-50 dark:bg-zinc-800/80 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700">

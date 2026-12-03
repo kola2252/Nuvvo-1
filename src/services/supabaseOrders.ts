@@ -312,7 +312,7 @@ export async function fetchAllOrdersFromSupabase(force: boolean = false): Promis
  * Saves placed order to authenticated backend (/api/orders which enforces ownership,
  * Supabase persistence, and automatic WhatsApp Cloud API dispatch) with RLS-scoped sync fallback.
  */
-export async function saveOrderToSupabase(order: Order): Promise<{ success: boolean; error?: string; whatsappNotification?: any; order?: Order }> {
+export async function saveOrderToSupabase(order: Order): Promise<{ success: boolean; supabaseSaved?: boolean; error?: string; whatsappNotification?: any; order?: Order }> {
   try {
     const token = await getActiveAuthToken();
     const basePayload = buildSupabaseOrderPayload(order);
@@ -343,6 +343,7 @@ export async function saveOrderToSupabase(order: Order): Promise<{ success: bool
 
     // 2. Direct Supabase database upsert if backend didn't already persist it
     let error: any = null;
+    let directSupabaseSaved = false;
     if (!backendResJson?.supabaseSaved) {
       const extendedPayload = {
         ...basePayload,
@@ -364,20 +365,32 @@ export async function saveOrderToSupabase(order: Order): Promise<{ success: bool
           .upsert([basePayload], { onConflict: 'id' });
         error = fallbackRes.error;
       }
+
+      if (!error) {
+        directSupabaseSaved = true;
+      }
     }
 
-    if (error && !backendResJson?.supabaseSaved) {
+    const isSupabasePersisted = Boolean(backendResJson?.supabaseSaved || directSupabaseSaved);
+
+    if (error && !isSupabasePersisted) {
       console.warn('[Supabase Orders] Direct upsert notice:', error.message);
-      if (error.code === 'PGRST205') {
+      if (backendResJson?.success && backendResJson?.order) {
+        const serverSyncedOrder = mapSupabaseRowToOrder({ ...backendResJson.order, items: order.items });
+        broadcastOrderMutation('INSERT', serverSyncedOrder).catch(() => {});
+        invalidateOrders();
         return {
-          success: Boolean(backendResJson?.success),
-          error: 'orders_table_unmigrated',
-          whatsappNotification: backendResJson?.whatsappNotification
+          success: true,
+          supabaseSaved: false,
+          error: error.code === 'PGRST205' ? 'orders_table_unmigrated' : error.message,
+          whatsappNotification: backendResJson?.whatsappNotification,
+          order: serverSyncedOrder
         };
       }
       return {
-        success: Boolean(backendResJson?.success),
-        error: error.message,
+        success: false,
+        supabaseSaved: false,
+        error: error.code === 'PGRST205' ? 'orders_table_unmigrated' : error.message,
         whatsappNotification: backendResJson?.whatsappNotification
       };
     }
@@ -393,13 +406,14 @@ export async function saveOrderToSupabase(order: Order): Promise<{ success: bool
     invalidateOrders();
 
     return {
-      success: Boolean(backendResJson?.success ?? true),
+      success: Boolean(backendResJson?.success ?? isSupabasePersisted),
+      supabaseSaved: isSupabasePersisted,
       whatsappNotification: backendResJson?.whatsappNotification,
       order: syncedOrder
     };
   } catch (err: any) {
     console.warn('[Supabase Orders] saveOrderToSupabase exception notice:', err?.message || err);
-    return { success: false, error: err?.message || 'Database error' };
+    return { success: false, supabaseSaved: false, error: err?.message || 'Database error' };
   }
 }
 

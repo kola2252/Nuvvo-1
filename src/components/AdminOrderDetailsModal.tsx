@@ -37,6 +37,7 @@ import {
   getCustomerApprovedCoordinates
 } from '../utils/orderLocationUtils';
 import { getOrderLifecycleBadge } from './OrderStatusFilter';
+import { tAdmin } from '../utils/translations';
 
 interface AdminOrderDetailsModalProps {
   order: Order | null;
@@ -49,7 +50,12 @@ function resolveUnitPrice(item: any): number {
   const reg = Number(food.price ?? item?.price ?? 0);
   const base = Number.isFinite(disc) && disc > 0 && disc < reg ? disc : (Number.isFinite(reg) ? reg : 0);
   let extra = 0;
-  if (item?.selectedCustomizations && typeof item.selectedCustomizations === 'object' && !Array.isArray(item.selectedCustomizations)) {
+  if (Array.isArray(item?.selectedCustomizations)) {
+    for (const choice of item.selectedCustomizations) {
+      const p = Number(choice?.price || 0);
+      if (Number.isFinite(p) && p > 0) extra += p;
+    }
+  } else if (item?.selectedCustomizations && typeof item.selectedCustomizations === 'object') {
     for (const choice of Object.values(item.selectedCustomizations) as any[]) {
       const p = Number(choice?.price || 0);
       if (Number.isFinite(p) && p > 0) extra += p;
@@ -61,6 +67,7 @@ function resolveUnitPrice(item: any): number {
 export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDetailsModalProps) {
   const {
     restaurants,
+    adminLanguage,
     changeOrderStatus,
     updateOrderPaymentStatus,
     requestAdminSaveConfirmation,
@@ -164,7 +171,7 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200/70 dark:border-zinc-700/60 space-y-1.5">
               <div className="text-[10px] font-black uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                <UserIcon className="w-3.5 h-3.5 text-orange-500" /> Customer Details
+                <UserIcon className="w-3.5 h-3.5 text-orange-500" /> {tAdmin('customerDetailsLabel', adminLanguage)}
               </div>
               <p className="text-sm font-black text-zinc-900 dark:text-zinc-50">{customerName}</p>
               <div className="flex items-center justify-between gap-2">
@@ -185,7 +192,7 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
 
             <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200/70 dark:border-zinc-700/60 space-y-1.5">
               <div className="text-[10px] font-black uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                <Store className="w-3.5 h-3.5 text-orange-500" /> Restaurant &amp; Pickup
+                <Store className="w-3.5 h-3.5 text-orange-500" /> {tAdmin('restaurantPickupLabel', adminLanguage)}
               </div>
               <p className="text-sm font-black text-zinc-900 dark:text-zinc-50">{details.restLoc.name}</p>
               <p className="text-[11px] text-zinc-600 dark:text-zinc-300 leading-snug">
@@ -198,7 +205,7 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
           <div className="p-3.5 rounded-2xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-900/50 space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="text-[10px] font-black uppercase tracking-wider text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
-                <MapPin className="w-3.5 h-3.5" /> Complete Delivery Address &amp; Location
+                <MapPin className="w-3.5 h-3.5" /> {tAdmin('deliveryAddressLocationLabel', adminLanguage)}
               </div>
               <span
                 data-testid="order-details-distance"
@@ -242,7 +249,7 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] shadow-xs transition"
                 >
                   <Navigation className="w-3.5 h-3.5" />
-                  <span>Google Maps Directions</span>
+                  <span>{tAdmin('googleMapsDirectionsBtn', adminLanguage)}</span>
                   <ExternalLink className="w-3 h-3" />
                 </a>
               )}
@@ -252,7 +259,7 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
           {/* Food Items & Prices */}
           <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200/70 dark:border-zinc-700/60 space-y-2.5">
             <div className="text-[10px] font-black uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-              <Utensils className="w-3.5 h-3.5 text-orange-500" /> Saved Food Items ({liveOrder.items?.length || 0})
+              <Utensils className="w-3.5 h-3.5 text-orange-500" /> {tAdmin('savedFoodItemsLabel', adminLanguage)} ({liveOrder.items?.length || 0})
             </div>
 
             <div className="divide-y divide-slate-200/70 dark:divide-zinc-700/60">
@@ -307,8 +314,8 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
                   <span className="font-mono">-₹{liveOrder.discount}</span>
                 </div>
               )}
-              <div className="flex justify-between pt-1.5 border-t border-slate-200 dark:border-zinc-700 text-sm font-black text-zinc-950 dark:text-zinc-50">
-                <span>Total Amount</span>
+                <div className="flex justify-between pt-1.5 border-t border-slate-200 dark:border-zinc-700 text-sm font-black text-zinc-950 dark:text-zinc-50">
+                <span>{tAdmin('totalRevenue', adminLanguage)}</span>
                 <span className="font-mono">₹{amount}</span>
               </div>
             </div>
@@ -318,10 +325,10 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
           <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200/70 dark:border-zinc-700/60 space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-[10px] font-black uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                <CreditCard className="w-3.5 h-3.5 text-orange-500" /> Payment Information
+                <CreditCard className="w-3.5 h-3.5 text-orange-500" /> {tAdmin('paymentInfoLabel', adminLanguage)}
               </span>
               <span className="text-[10.5px] font-bold uppercase px-2 py-0.5 rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-800 dark:text-zinc-100">
-                Status: {String(liveOrder.paymentStatus || 'pending').replace(/_/g, ' ')}
+                {tAdmin('paymentStatusLabel', adminLanguage)}: {String(liveOrder.paymentStatus || 'pending').replace(/_/g, ' ')}
               </span>
             </div>
             <p className="text-xs font-bold text-zinc-800 dark:text-zinc-200">
@@ -349,17 +356,17 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer transition"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Accept Order
+                  <CheckCircle2 className="w-3.5 h-3.5" /> {tAdmin('acceptOrderBtn', adminLanguage)}
                 </button>
                 <button
                   type="button"
                   data-testid="order-details-reject-btn"
                   onClick={() => {
                     requestAdminSaveConfirmation({
-                      title: `Reject / Cancel Order #${liveOrder.id.slice(-6).toUpperCase()}`,
-                      itemType: 'Order Rejection',
+                      title: `${tAdmin('rejectOrderBtn', adminLanguage)} #${liveOrder.id.slice(-6).toUpperCase()}`,
+                      itemType: tAdmin('rejectOrderBtn', adminLanguage),
                       actionVariant: 'delete',
-                      confirmLabel: 'Reject Order',
+                      confirmLabel: tAdmin('rejectOrderBtn', adminLanguage),
                       description: `Are you sure you want to reject Order #${liveOrder.id}?`,
                       onConfirm: () => {
                         changeOrderStatus(liveOrder.id, 'cancelled');
@@ -369,7 +376,7 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600/10 hover:bg-rose-600 hover:text-white text-rose-600 font-bold text-xs cursor-pointer transition"
                 >
-                  <XCircle className="w-3.5 h-3.5" /> Reject Order
+                  <XCircle className="w-3.5 h-3.5" /> {tAdmin('rejectOrderBtn', adminLanguage)}
                 </button>
               </>
             )}
@@ -380,7 +387,7 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
                 onClick={() => changeOrderStatus(liveOrder.id, 'picked')}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs cursor-pointer transition"
               >
-                <Truck className="w-3.5 h-3.5" /> Dispatch Rider
+                <Truck className="w-3.5 h-3.5" /> {tAdmin('dispatchRiderBtn', adminLanguage)}
               </button>
             )}
 
@@ -390,7 +397,7 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
                 onClick={() => changeOrderStatus(liveOrder.id, 'delivered')}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer transition"
               >
-                <CheckCircle2 className="w-3.5 h-3.5" /> Mark Delivered
+                <CheckCircle2 className="w-3.5 h-3.5" /> {tAdmin('markDeliveredBtn', adminLanguage)}
               </button>
             )}
 
@@ -399,8 +406,8 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
                 type="button"
                 onClick={() => {
                   requestAdminSaveConfirmation({
-                    title: `Verify & Confirm Payment: ₹${amount}`,
-                    itemType: 'Payment Verification',
+                    title: `${tAdmin('verifyPaymentBtn', adminLanguage)}: ₹${amount}`,
+                    itemType: tAdmin('paymentInfoLabel', adminLanguage),
                     description: `Confirm payment of ₹${amount} for Order #${liveOrder.id}?`,
                     onConfirm: () => {
                       updateOrderPaymentStatus(liveOrder.id, 'confirmed', 'Admin verified payment in Order Details');
@@ -409,7 +416,7 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs cursor-pointer transition"
               >
-                <ShieldCheck className="w-3.5 h-3.5" /> Verify Payment
+                <ShieldCheck className="w-3.5 h-3.5" /> {tAdmin('verifyPaymentBtn', adminLanguage)}
               </button>
             )}
           </div>
@@ -419,7 +426,7 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
             onClick={onClose}
             className="px-4 py-2 rounded-xl bg-zinc-200 hover:bg-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100 font-bold text-xs cursor-pointer"
           >
-            Close
+            {tAdmin('closeBtn', adminLanguage)}
           </button>
         </div>
       </div>

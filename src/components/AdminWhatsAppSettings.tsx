@@ -36,6 +36,8 @@ import {
   X
 } from 'lucide-react';
 import { getStoredAuthToken } from '../config/authConfig';
+import { useApp } from '../context/AppContext';
+import { tAdmin } from '../utils/translations';
 
 interface TemplateStatusItem {
   key: string;
@@ -88,12 +90,14 @@ interface WhatsAppStatusResponse {
   missingVars: string[];
   requiredSetupSteps: string[];
   webhookUrl: string;
-  templates: {
-    source: string;
-    items: TemplateStatusItem[];
-    error?: string;
-  };
-  summaryCounts: {
+  templates?:
+    | {
+        source?: string;
+        items?: TemplateStatusItem[];
+        error?: string;
+      }
+    | TemplateStatusItem[];
+  summaryCounts?: {
     total: number;
     pending: number;
     submitted: number;
@@ -117,6 +121,11 @@ interface WhatsAppStatusResponse {
     timestamp: string;
   } | null;
   error?: string;
+}
+
+interface NormalizedTemplateStatusItem extends TemplateStatusItem {
+  rejectedReason?: string;
+  source?: string;
 }
 
 interface RawWebhookEventItem {
@@ -228,6 +237,7 @@ export default function AdminWhatsAppSettings({
   focusFailedTrigger = 0,
   onNotificationRetried
 }: AdminWhatsAppSettingsProps = {}) {
+  const { adminLanguage } = useApp();
   const [statusData, setStatusData] = useState<WhatsAppStatusResponse | null>(null);
   const [history, setHistory] = useState<NotificationHistoryItem[]>([]);
   const [webhookEvents, setWebhookEvents] = useState<RawWebhookEventItem[]>([]);
@@ -457,25 +467,52 @@ export default function AdminWhatsAppSettings({
 
   const filteredHistory = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return history.filter(item => {
+    return (Array.isArray(history) ? history : []).filter(item => {
+      if (!item) return false;
       if (roleFilter !== 'all' && item.recipient_role !== roleFilter) return false;
       if (statusFilter === 'failed' && item.status !== 'failed') return false;
       if (statusFilter === 'delivered' && !['sent', 'delivered', 'read', 'submitted'].includes(item.status)) return false;
       if (statusFilter === 'skipped_no_consent' && item.status !== 'skipped_no_consent') return false;
       if (q) {
-        const matchOrder = item.order_id.toLowerCase().includes(q);
-        const matchRecip = item.recipient.toLowerCase().includes(q);
-        const matchTpl = item.template_name.toLowerCase().includes(q);
-        const matchWamid = (item.message_id || '').toLowerCase().includes(q);
+        const matchOrder = String(item.order_id || '').toLowerCase().includes(q);
+        const matchRecip = String(item.recipient || '').toLowerCase().includes(q);
+        const matchTpl = String(item.template_name || '').toLowerCase().includes(q);
+        const matchWamid = String(item.message_id || '').toLowerCase().includes(q);
         if (!matchOrder && !matchRecip && !matchTpl && !matchWamid) return false;
       }
       return true;
     });
   }, [history, roleFilter, statusFilter, searchQuery]);
 
+  const templatesInfo = useMemo(() => {
+    const raw = statusData?.templates as any;
+    const items: NormalizedTemplateStatusItem[] = Array.isArray(raw)
+      ? raw
+      : Array.isArray(raw?.items)
+        ? raw.items
+        : [];
+    const source =
+      (raw && !Array.isArray(raw) && typeof raw.source === 'string' ? raw.source : '') ||
+      (items.some(t => t?.source === 'meta_graph_api') ? 'meta_graph_api' : 'local_definition');
+    const error = raw && !Array.isArray(raw) && typeof raw.error === 'string' ? raw.error : undefined;
+    return { source, items, error };
+  }, [statusData]);
+
+  const missingVarsList = useMemo(
+    () => (Array.isArray(statusData?.missingVars) ? statusData!.missingVars : []),
+    [statusData]
+  );
+
+  const requiredSetupStepsList = useMemo(
+    () => (Array.isArray(statusData?.requiredSetupSteps) ? statusData!.requiredSetupSteps : []),
+    [statusData]
+  );
+
   const filteredWebhookEvents = useMemo(() => {
     const q = webhookSearch.trim().toLowerCase();
-    return webhookEvents.filter(ev => {
+    const list = Array.isArray(webhookEvents) ? webhookEvents : [];
+    return list.filter(ev => {
+      if (!ev) return false;
       if (webhookTypeFilter !== 'all' && ev.event_type !== webhookTypeFilter) return false;
       if (webhookSignatureFilter === 'verified' && ev.signature_valid !== true) return false;
       if (webhookSignatureFilter === 'failed' && ev.signature_valid !== false) return false;
@@ -526,7 +563,8 @@ export default function AdminWhatsAppSettings({
     let verified = 0;
     let failed = 0;
     let unsigned = 0;
-    for (const ev of webhookEvents) {
+    for (const ev of (Array.isArray(webhookEvents) ? webhookEvents : [])) {
+      if (!ev) continue;
       if (ev.signature_valid === true) verified += 1;
       else if (ev.signature_valid === false) failed += 1;
       else unsigned += 1;
@@ -573,10 +611,10 @@ export default function AdminWhatsAppSettings({
             </div>
             <div>
               <h3 className="text-sm sm:text-base font-black text-zinc-950 dark:text-zinc-50 tracking-tight">
-                WhatsApp Notification Settings (Meta Cloud API)
+                {tAdmin('whatsappSettingsTitle', adminLanguage)}
               </h3>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Automatic backend order dispatch, webhook delivery tracking, and template compliance
+                {tAdmin('whatsappSettingsSubtitle', adminLanguage)}
               </p>
             </div>
           </div>
@@ -589,7 +627,7 @@ export default function AdminWhatsAppSettings({
               className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 hover:bg-slate-100 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              <span>{refreshing ? 'Syncing Meta...' : 'Refresh & Check Templates'}</span>
+              <span>{refreshing ? tAdmin('syncingMeta', adminLanguage) : tAdmin('refreshCheckTemplates', adminLanguage)}</span>
             </button>
           </div>
         </div>
@@ -601,13 +639,29 @@ export default function AdminWhatsAppSettings({
           </div>
         )}
 
+        {!statusData && !authError && (
+          <div className="p-4 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-200 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+              <span>Meta WhatsApp Cloud API status could not be loaded yet. Click Refresh to retry.</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => fetchAll(true)}
+              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer shrink-0"
+            >
+              {tAdmin('refresh', adminLanguage)}
+            </button>
+          </div>
+        )}
+
         {/* Top Summary KPI Strip (4 core metrics required) */}
         {statusData && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {/* 1. Meta API Config Status */}
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-zinc-800/50 border border-slate-200/80 dark:border-zinc-800 space-y-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                Meta API Configuration
+                {tAdmin('metaApiConfig', adminLanguage)}
               </span>
               <div className="flex items-center justify-between gap-2 pt-0.5">
                 <strong className="text-sm font-black text-zinc-900 dark:text-zinc-50">
@@ -622,9 +676,9 @@ export default function AdminWhatsAppSettings({
                 </span>
               </div>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono truncate tabular-nums">
-                {statusData.missingVars.length === 0
-                  ? `Phone ID: ${statusData.phoneNumberIdMasked}`
-                  : `${statusData.missingVars.length} env var${statusData.missingVars.length === 1 ? '' : 's'} missing`}
+                {missingVarsList.length === 0
+                  ? `Phone ID: ${statusData.phoneNumberIdMasked || 'Not configured'}`
+                  : `${missingVarsList.length} env var${missingVarsList.length === 1 ? '' : 's'} missing`}
               </p>
             </div>
 
@@ -654,7 +708,7 @@ export default function AdminWhatsAppSettings({
               <div className="flex items-center justify-between gap-2 pt-0.5">
                 <strong className="text-sm font-black text-zinc-900 dark:text-zinc-50 capitalize">
                   {statusData.latestAdminNotification
-                    ? statusData.latestAdminNotification.status.replace(/_/g, ' ')
+                    ? String(statusData.latestAdminNotification.status || 'unknown').replace(/_/g, ' ')
                     : 'No Orders Yet'}
                 </strong>
                 {statusData.latestAdminNotification && (
@@ -665,7 +719,7 @@ export default function AdminWhatsAppSettings({
               </div>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums truncate">
                 {statusData.latestAdminNotification
-                  ? `Order ${statusData.latestAdminNotification.order_id.slice(-8)}`
+                  ? `Order ${String(statusData.latestAdminNotification.order_id || '').slice(-8)}`
                   : 'Dispatches automatically on order'}
               </p>
             </div>
@@ -678,7 +732,7 @@ export default function AdminWhatsAppSettings({
               <div className="flex items-center justify-between gap-2 pt-0.5">
                 <strong className="text-sm font-black text-zinc-900 dark:text-zinc-50 capitalize">
                   {statusData.latestCustomerNotification
-                    ? statusData.latestCustomerNotification.status.replace(/_/g, ' ')
+                    ? String(statusData.latestCustomerNotification.status || 'unknown').replace(/_/g, ' ')
                     : 'No Opted Orders'}
                 </strong>
                 {statusData.latestCustomerNotification && (
@@ -688,7 +742,7 @@ export default function AdminWhatsAppSettings({
                 )}
               </div>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
-                Sent/Delivered: {statusData.summaryCounts.sent + statusData.summaryCounts.delivered + statusData.summaryCounts.read} • Failed: {statusData.summaryCounts.failed}
+                Sent/Delivered: {(statusData.summaryCounts?.sent ?? 0) + (statusData.summaryCounts?.delivered ?? 0) + (statusData.summaryCounts?.read ?? 0)} • Failed: {statusData.summaryCounts?.failed ?? 0}
               </p>
             </div>
           </div>
@@ -771,7 +825,7 @@ export default function AdminWhatsAppSettings({
               Orders still save safely in Supabase and never fail due to missing WhatsApp credentials. Dispatch attempts log honest <code className="font-mono font-bold">failed</code> diagnostic records until you complete these steps:
             </p>
             <ol className="list-decimal pl-5 space-y-1 text-[11px] text-amber-900 dark:text-amber-200">
-              {statusData.requiredSetupSteps.map((step, i) => (
+              {requiredSetupStepsList.map((step, i) => (
                 <li key={i}>{step}</li>
               ))}
             </ol>
@@ -786,8 +840,8 @@ export default function AdminWhatsAppSettings({
                 <XCircle className="w-4 h-4 shrink-0" />
                 <span>
                   Last Notification Error
-                  {(statusData.summaryCounts.recentFailed24h ?? statusData.summaryCounts.failed) > 0 && (
-                    <> ({statusData.summaryCounts.recentFailed24h ?? statusData.summaryCounts.failed} recent in 24h)</>
+                  {(statusData.summaryCounts?.recentFailed24h ?? statusData.summaryCounts?.failed ?? 0) > 0 && (
+                    <> ({statusData.summaryCounts?.recentFailed24h ?? statusData.summaryCounts?.failed ?? 0} recent in 24h)</>
                   )}
                 </span>
               </div>
@@ -827,67 +881,77 @@ export default function AdminWhatsAppSettings({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-zinc-800">
             <div>
               <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-50">
-                Template Approval Status (7 Meta Utility Templates)
+                {tAdmin('templateApprovalTitle', adminLanguage)}
               </h4>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                {statusData.templates.source === 'meta_graph_api'
+                {templatesInfo.source === 'meta_graph_api'
                   ? 'Live template approval states synchronized from your WhatsApp Business Account.'
                   : 'Connect WHATSAPP_ACCESS_TOKEN and WHATSAPP_BUSINESS_ACCOUNT_ID to verify live Meta approval statuses.'}
               </p>
             </div>
             <span className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-[10px] font-mono font-bold text-zinc-600 dark:text-zinc-300 self-start sm:self-auto whitespace-nowrap">
-              Source: {statusData.templates.source === 'meta_graph_api' ? 'Meta Graph API' : 'Local Registry'}
+              Source: {templatesInfo.source === 'meta_graph_api' ? 'Meta Graph API' : 'Local Registry'}
             </span>
           </div>
 
-          {statusData.templates.error && (
+          {templatesInfo.error && (
             <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
-              Template lookup notice: {statusData.templates.error}
+              Template lookup notice: {templatesInfo.error}
             </p>
           )}
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-zinc-800 text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                  <th className="py-2.5 pr-3">Workflow Event</th>
-                  <th className="py-2.5 px-3">Template Name</th>
-                  <th className="py-2.5 px-3">Recipient</th>
-                  <th className="py-2.5 px-3">Variables</th>
-                  <th className="py-2.5 pl-3 text-right">Meta Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
-                {statusData.templates.items.map(tpl => (
-                  <tr key={tpl.key} className="hover:bg-slate-50/70 dark:hover:bg-zinc-800/30">
-                    <td className="py-2.5 pr-3">
-                      <div className="font-bold text-zinc-900 dark:text-zinc-100">{tpl.label}</div>
-                      <div className="text-[10.5px] text-zinc-500 dark:text-zinc-400">{tpl.description}</div>
-                    </td>
-                    <td className="py-2.5 px-3 font-mono text-[11px] text-zinc-700 dark:text-zinc-300">
-                      {tpl.templateName}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <span className="px-2 py-0.5 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-[10px] font-bold uppercase text-zinc-700 dark:text-zinc-300">
-                        {tpl.recipientRole}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 font-mono text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
-                      {tpl.parameterLabels.length} fields ({tpl.language})
-                    </td>
-                    <td className="py-2.5 pl-3 text-right">
-                      <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase whitespace-nowrap ${getStatusBadgeStyle(tpl.approvalStatus)}`}>
-                        {tpl.approvalStatus.replace(/_/g, ' ')}
-                      </span>
-                      {tpl.rejectionReason && (
-                        <div className="text-[10px] text-rose-600 mt-0.5">{tpl.rejectionReason}</div>
-                      )}
-                    </td>
+          {templatesInfo.items.length === 0 ? (
+            <div className="p-5 rounded-xl bg-slate-50 dark:bg-zinc-800/40 border border-dashed border-slate-200 dark:border-zinc-800 text-center text-xs text-zinc-500 dark:text-zinc-400">
+              No WhatsApp template definitions returned. Click "{tAdmin('refreshCheckTemplates', adminLanguage)}" to synchronize template statuses.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-zinc-800 text-[10px] font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                    <th className="py-2.5 pr-3">{tAdmin('workflowEventCol', adminLanguage)}</th>
+                    <th className="py-2.5 px-3">{tAdmin('templateNameCol', adminLanguage)}</th>
+                    <th className="py-2.5 px-3">{tAdmin('recipientCol', adminLanguage)}</th>
+                    <th className="py-2.5 px-3">{tAdmin('variablesCol', adminLanguage)}</th>
+                    <th className="py-2.5 pl-3 text-right">{tAdmin('metaStatusCol', adminLanguage)}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
+                  {templatesInfo.items.map((tpl, idx) => {
+                    const rejectionMsg = tpl?.rejectionReason || tpl?.rejectedReason;
+                    const paramCount = Array.isArray(tpl?.parameterLabels) ? tpl.parameterLabels.length : 0;
+                    return (
+                      <tr key={tpl?.key || tpl?.templateName || idx} className="hover:bg-slate-50/70 dark:hover:bg-zinc-800/30">
+                        <td className="py-2.5 pr-3">
+                          <div className="font-bold text-zinc-900 dark:text-zinc-100">{tpl?.label || tpl?.templateName || 'Template'}</div>
+                          <div className="text-[10.5px] text-zinc-500 dark:text-zinc-400">{tpl?.description || ''}</div>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-zinc-700 dark:text-zinc-300">
+                          {tpl?.templateName || '—'}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <span className="px-2 py-0.5 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-[10px] font-bold uppercase text-zinc-700 dark:text-zinc-300">
+                            {tpl?.recipientRole || 'customer'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+                          {paramCount} fields ({tpl?.language || 'en'})
+                        </td>
+                        <td className="py-2.5 pl-3 text-right">
+                          <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase whitespace-nowrap ${getStatusBadgeStyle(tpl?.approvalStatus)}`}>
+                            {String(tpl?.approvalStatus || 'UNVERIFIED').replace(/_/g, ' ')}
+                          </span>
+                          {rejectionMsg && (
+                            <div className="text-[10px] text-rose-600 mt-0.5">{rejectionMsg}</div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
@@ -905,7 +969,7 @@ export default function AdminWhatsAppSettings({
                     : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                 }`}
               >
-                Notification History ({history.length})
+                {tAdmin('notifHistoryTab', adminLanguage)} ({history.length})
               </button>
               <button
                 type="button"
@@ -918,7 +982,7 @@ export default function AdminWhatsAppSettings({
                 }`}
               >
                 <Terminal className="w-3.5 h-3.5" />
-                <span>Webhook Debugger (Last 50 · {webhookEvents.length})</span>
+                <span>{tAdmin('webhookDebuggerTab', adminLanguage)} (Last 50 · {webhookEvents.length})</span>
               </button>
             </div>
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
@@ -1062,9 +1126,9 @@ export default function AdminWhatsAppSettings({
                         </td>
 
                         <td className="py-3 px-3">
-                          <div className="font-mono text-[11px] text-zinc-800 dark:text-zinc-200">{item.template_name}</div>
+                          <div className="font-mono text-[11px] text-zinc-800 dark:text-zinc-200">{item.template_name || '—'}</div>
                           <div className="text-[10.5px] text-zinc-500 capitalize">
-                            {item.notification_type.replace(/_/g, ' ')} · Attempts: {item.attempt_count}
+                            {String(item.notification_type || 'notification').replace(/_/g, ' ')} · Attempts: {item.attempt_count ?? 0}
                           </div>
                         </td>
 
@@ -1361,7 +1425,7 @@ export default function AdminWhatsAppSettings({
                             <td className="py-2.5 px-3 whitespace-nowrap">
                               <div className="flex flex-col items-start gap-1">
                                 <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${getStatusBadgeStyle(ev.event_type)}`}>
-                                  {ev.event_type.replace(/_/g, ' ')}
+                                  {String(ev.event_type || 'unknown').replace(/_/g, ' ')}
                                 </span>
                                 {renderSignatureStatusBadge(ev.signature_valid, false)}
                               </div>
@@ -1520,7 +1584,7 @@ export default function AdminWhatsAppSettings({
                         <div className="truncate">
                           <span className="text-zinc-500">Event Type: </span>
                           <span className="font-mono font-bold text-zinc-800 dark:text-zinc-200 uppercase">
-                            {selectedWebhookEvent.event_type.replace(/_/g, ' ')}
+                            {String(selectedWebhookEvent.event_type || 'unknown').replace(/_/g, ' ')}
                           </span>
                         </div>
                         {selectedWebhookEvent.error_summary && (
