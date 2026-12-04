@@ -577,7 +577,7 @@ export default function SuperAdminPanel() {
       const matchesSearch = v.name.toLowerCase().includes(vendorSearch.toLowerCase()) ||
                             v.id.toLowerCase().includes(vendorSearch.toLowerCase()) ||
                             (v.phone && v.phone.includes(vendorSearch)) ||
-                            v.cuisines.some(c => c.toLowerCase().includes(vendorSearch.toLowerCase()));
+                            (Array.isArray(v?.cuisines) && v.cuisines.some(c => String(c || '').toLowerCase().includes(vendorSearch.toLowerCase())));
 
       const matchesType = vendorFilterType === 'All' || v.businessType === vendorFilterType;
 
@@ -677,7 +677,7 @@ export default function SuperAdminPanel() {
     const itemMap: { [key: string]: number } = {};
     allProcessedOrders.forEach(o => {
       if (o.status === 'cancelled') return;
-      if (!o.items) return;
+      if (!Array.isArray(o?.items)) return;
       o.items.forEach(item => {
         const name = item.foodItem?.name || 'Unknown Dish';
         const qty = item.quantity || 1;
@@ -2016,7 +2016,7 @@ export default function SuperAdminPanel() {
                                   }`} />
                                   <strong className="text-zinc-850 dark:text-zinc-100 font-extrabold truncate">{rest.name}</strong>
                                 </div>
-                                <p className="text-[9.5px] text-zinc-400 truncate">{rest.cuisines.join(', ')}</p>
+                                <p className="text-[9.5px] text-zinc-400 truncate">{(Array.isArray(rest?.cuisines) ? rest.cuisines : []).join(', ')}</p>
                                 <div className="flex items-center gap-2 text-[9px] text-zinc-400 font-mono mt-1">
                                   <span className="flex items-center text-amber-500 font-black">★ {rest.rating || 4.5}</span>
                                   <span>• {rest.phone || 'Chirala'}</span>
@@ -3451,7 +3451,7 @@ export default function SuperAdminPanel() {
                                     {vendor.businessType || 'Local'}
                                   </span>
                                 </div>
-                                <p className="text-[10px] text-zinc-450 truncate max-w-xs">{vendor.cuisines.join(', ')}</p>
+                                <p className="text-[10px] text-zinc-450 truncate max-w-xs">{(Array.isArray(vendor?.cuisines) ? vendor.cuisines : []).join(', ')}</p>
                                 <div className="flex items-center gap-2 text-[9px] text-zinc-400">
                                   <span>Rating: <strong className="text-emerald-600 font-bold">{vendor.rating} ★</strong></span>
                                   <span>•</span>

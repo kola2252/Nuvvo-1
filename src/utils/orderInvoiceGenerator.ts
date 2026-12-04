@@ -145,16 +145,17 @@ export async function downloadOrderInvoice(order: Order) {
   doc.setTextColor(39, 39, 42); // Zinc 800
 
   // Draw Items
-  order.items.forEach((item) => {
-    const itemPrice = item.foodItem.discountPrice || item.foodItem.price;
-    const itemTotal = itemPrice * item.quantity;
+  (Array.isArray(order?.items) ? order.items : []).forEach((item) => {
+    const itemPrice = item?.foodItem?.discountPrice || item?.foodItem?.price || 0;
+    const itemQty = Number(item?.quantity) || 1;
+    const itemTotal = itemPrice * itemQty;
     
     // Check height constraints (add pages if necessary, though typical orders easily fit on 1 page)
-    doc.text(item.foodItem.name, margin + 3, y + 5);
+    doc.text(item?.foodItem?.name || 'Item', margin + 3, y + 5);
     
     // Small subtext for customizations if any exist
-    if (item.selectedCustomizations && Object.keys(item.selectedCustomizations).length > 0) {
-      const customizationsText = Object.values(item.selectedCustomizations).map((v: any) => v.name || v).join(', ');
+    if (item?.selectedCustomizations && typeof item.selectedCustomizations === 'object' && Object.keys(item.selectedCustomizations).length > 0) {
+      const customizationsText = Object.values(item.selectedCustomizations).map((v: any) => v?.name || v).join(', ');
       doc.setFontSize(7);
       doc.setTextColor(249, 115, 22);
       doc.text(`└ Custom: ${customizationsText}`, margin + 5, y + 9);

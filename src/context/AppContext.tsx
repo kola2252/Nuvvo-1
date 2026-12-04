@@ -6154,12 +6154,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             customerName: user.name || 'Valued Customer',
             customerEmail: customerEmailToUse,
             customerPhone: user.phone || newOrder.customerPhone,
-            items: newOrder.items.map(item => ({
-              name: item.foodItem.name,
-              quantity: item.quantity,
-              price: item.foodItem.discountPrice || item.foodItem.price,
-              restaurantName: restaurantsList.find(r => r.id === item.foodItem.restaurantId)?.name || 'Nuvvo Kitchen',
-              isVeg: item.foodItem.vegIndicator === 'veg'
+            items: (Array.isArray(newOrder?.items) ? newOrder.items : []).map(item => ({
+              name: item?.foodItem?.name || 'Item',
+              quantity: Number(item?.quantity) || 1,
+              price: item?.foodItem?.discountPrice || item?.foodItem?.price || 0,
+              restaurantName: restaurantsList.find(r => r.id === item?.foodItem?.restaurantId)?.name || 'Nuvvo Kitchen',
+              isVeg: item?.foodItem?.vegIndicator === 'veg'
             })),
             subtotal: newOrder.subtotal,
             discount: newOrder.discount,
@@ -6526,16 +6526,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setOrders(prev => {
       const match = prev.find(o => o.id === orderId);
-      if (match && match.items && match.items.length > 0) {
-        orderDescription = match.items.map(i => i.foodItem.name).slice(0, 2).join(', ') +
+      if (match && Array.isArray(match.items) && match.items.length > 0) {
+        orderDescription = match.items.map(i => i?.foodItem?.name || 'Item').slice(0, 2).join(', ') +
           (match.items.length > 2 ? ' and more' : '');
       }
 
       return prev.map(o => {
         if (o.id === orderId) {
-          const hasHistory = o.trackingHistory.some(h => h.status === status);
-          const nextHist = hasHistory ? o.trackingHistory : [
-            ...o.trackingHistory,
+          const curHist = Array.isArray(o.trackingHistory) ? o.trackingHistory : [];
+          const hasHistory = curHist.some(h => h.status === status);
+          const nextHist = hasHistory ? curHist : [
+            ...curHist,
             { status, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
           ];
           const newPaymentStatus = status === 'cancelled'
@@ -6601,12 +6602,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (activeTrackingOrder && activeTrackingOrder.id === orderId) {
       setActiveTrackingOrder(prev => {
         if (!prev) return null;
-        if (prev.items && prev.items.length > 0) {
-          orderDescription = prev.items.map(i => i.foodItem.name).slice(0, 2).join(', ') +
+        if (Array.isArray(prev.items) && prev.items.length > 0) {
+          orderDescription = prev.items.map(i => i?.foodItem?.name || 'Item').slice(0, 2).join(', ') +
             (prev.items.length > 2 ? ' and more' : '');
         }
-        const nextHist = prev.trackingHistory.some(h => h.status === status) ? prev.trackingHistory : [
-          ...prev.trackingHistory,
+        const curPrevHist = Array.isArray(prev.trackingHistory) ? prev.trackingHistory : [];
+        const nextHist = curPrevHist.some(h => h.status === status) ? curPrevHist : [
+          ...curPrevHist,
           { status, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
         ];
         const newPaymentStatus = status === 'cancelled'

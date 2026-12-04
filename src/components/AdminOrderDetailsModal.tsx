@@ -259,11 +259,11 @@ export default function AdminOrderDetailsModal({ order, onClose }: AdminOrderDet
           {/* Food Items & Prices */}
           <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200/70 dark:border-zinc-700/60 space-y-2.5">
             <div className="text-[10px] font-black uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-              <Utensils className="w-3.5 h-3.5 text-orange-500" /> {tAdmin('savedFoodItemsLabel', adminLanguage)} ({liveOrder.items?.length || 0})
+              <Utensils className="w-3.5 h-3.5 text-orange-500" /> {tAdmin('savedFoodItemsLabel', adminLanguage)} ({Array.isArray(liveOrder.items) ? liveOrder.items.length : 0})
             </div>
 
             <div className="divide-y divide-slate-200/70 dark:divide-zinc-700/60">
-              {(liveOrder.items || []).map((item: any, idx: number) => {
+              {(Array.isArray(liveOrder.items) ? liveOrder.items : []).map((item: any, idx: number) => {
                 const name = item?.foodItem?.name || item?.name || `Item ${idx + 1}`;
                 const qty = Math.max(1, Number(item?.quantity || 1));
                 const unitPrice = resolveUnitPrice(item);

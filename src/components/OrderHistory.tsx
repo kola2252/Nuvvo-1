@@ -199,7 +199,7 @@ export default function OrderHistory() {
                         #{order.id.slice(-6).toUpperCase()}
                       </span>
                       <span className="text-[8px] bg-slate-200 dark:bg-zinc-800 text-zinc-650 dark:text-zinc-400 font-bold px-1.5 py-0.2 rounded font-mono">
-                        {order.items.reduce((sum, item) => sum + item.quantity, 0)} Items
+                        {(Array.isArray(order?.items) ? order.items : []).reduce((sum, item) => sum + (Number(item?.quantity) || 1), 0)} Items
                       </span>
                     </div>
                     <div className="flex flex-col gap-0.5 mt-1">

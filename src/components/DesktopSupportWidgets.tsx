@@ -180,7 +180,16 @@ function DesktopSupportWidgets() {
         if (rawStore) {
           const parsed = JSON.parse(rawStore);
           if (Array.isArray(parsed?.sessions)) {
-            localSessions = parsed.sessions;
+            localSessions = parsed.sessions
+              .filter((s: any) => s && typeof s === 'object' && s.id)
+              .map((s: any) => ({
+                ...s,
+                id: String(s.id),
+                title: String(s.title || 'New Chat'),
+                createdAt: String(s.createdAt || new Date().toISOString()),
+                updatedAt: String(s.updatedAt || s.createdAt || new Date().toISOString()),
+                messages: Array.isArray(s.messages) ? s.messages.filter((m: any) => m && m.role && typeof m.content === 'string') : [WELCOME_MESSAGE()],
+              }));
             localActiveId = String(parsed.activeSessionId || '');
           }
         } else {
@@ -189,8 +198,9 @@ function DesktopSupportWidgets() {
           if (legacyRaw) {
             const legacyMsgs = JSON.parse(legacyRaw);
             if (Array.isArray(legacyMsgs) && legacyMsgs.some((m: any) => m?.role === 'user')) {
-              const migrated = createFreshSession(legacyMsgs);
-              migrated.title = deriveSessionTitle(legacyMsgs);
+              const cleanLegacy = legacyMsgs.filter((m: any) => m && m.role && typeof m.content === 'string');
+              const migrated = createFreshSession(cleanLegacy);
+              migrated.title = deriveSessionTitle(cleanLegacy);
               localSessions = [migrated];
               localActiveId = migrated.id;
             }
@@ -240,13 +250,23 @@ function DesktopSupportWidgets() {
         }
 
         if (Array.isArray(data.sessions)) {
-          if (data.sessions.length > 0) {
-            const srvActive = data.sessions.some((s: ChatSession) => s.id === data.activeSessionId)
+          const normalizedSrvSessions: ChatSession[] = data.sessions
+            .filter((s: any) => s && typeof s === 'object' && s.id)
+            .map((s: any) => ({
+              ...s,
+              id: String(s.id),
+              title: String(s.title || 'New Chat'),
+              createdAt: String(s.createdAt || new Date().toISOString()),
+              updatedAt: String(s.updatedAt || s.createdAt || new Date().toISOString()),
+              messages: Array.isArray(s.messages) ? s.messages.filter((m: any) => m && m.role && typeof m.content === 'string') : [WELCOME_MESSAGE()],
+            }));
+          if (normalizedSrvSessions.length > 0) {
+            const srvActive = normalizedSrvSessions.some((s: ChatSession) => s.id === data.activeSessionId)
               ? data.activeSessionId
-              : data.sessions[0].id;
-            setSessions(data.sessions);
+              : normalizedSrvSessions[0].id;
+            setSessions(normalizedSrvSessions);
             setActiveSessionId(srvActive);
-            persistLocalState(data.sessions, srvActive);
+            persistLocalState(normalizedSrvSessions, srvActive);
           } else {
             // Server store explicitly has 0 conversations (e.g. cleared or fresh user):
             // Ensure deleted chats never resurrect from stale local cache.
@@ -269,7 +289,11 @@ function DesktopSupportWidgets() {
   }, [userScopeKey, sessionsStorageKey, langStorageKey, resolveToken, persistLocalState]);
 
   const activeSession = useMemo(() => {
-    return sessions.find(s => s.id === activeSessionId) || sessions[0] || createFreshSession();
+    const found = sessions.find(s => s.id === activeSessionId) || sessions[0] || createFreshSession();
+    return {
+      ...found,
+      messages: Array.isArray(found?.messages) ? found.messages : [],
+    };
   }, [sessions, activeSessionId]);
 
   const messages = activeSession.messages;

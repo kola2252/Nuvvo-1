@@ -539,7 +539,7 @@ Address: ${order.deliveryAddress}
 ITEMIZED CHARGES:
 ${itemsText}
 
-Subtotal: ₹${order.items.reduce((sum: number, i: any) => sum + (i.foodItem.price * i.quantity), 0)}
+Subtotal: ₹${(Array.isArray(order?.items) ? order.items : []).reduce((sum: number, i: any) => sum + ((Number(i?.foodItem?.price) || 0) * (Number(i?.quantity) || 1)), 0)}
 Packaging Charges: ₹${order.packagingFee !== undefined ? order.packagingFee : 10}
 Delivery Fee: ₹${order.deliveryFee !== undefined ? order.deliveryFee : 20}
 Rider Tip: ₹${order.deliveryPartnerTip || 0}
@@ -3436,7 +3436,7 @@ Thank you for dining with Nuvvo Gourmet!`;
                       <div className="flex justify-between items-start">
                         <div>
                           <h5 className="font-extrabold text-zinc-90 w-max">{myRest.name}</h5>
-                          <p className="text-[9.5px] text-zinc-400 mt-0.5">{myRest.businessType || 'Family'} • {myRest.cuisines.slice(0,2).join(', ')}</p>
+                          <p className="text-[9.5px] text-zinc-400 mt-0.5">{myRest.businessType || 'Family'} • {(Array.isArray(myRest?.cuisines) ? myRest.cuisines : []).slice(0,2).join(', ')}</p>
                         </div>
                         <span className={`text-[8.5px] px-2 py-0.5 rounded font-extrabold uppercase ${
                           isApproved ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700 animate-pulse'
@@ -4845,7 +4845,7 @@ Thank you for dining with Nuvvo Gourmet!`;
         {selectedInvoiceOrder && (() => {
           const order = selectedInvoiceOrder;
           const isPaid = order.status !== 'cancelled';
-          const itemsSubtotal = order.items.reduce((sum: number, i: any) => sum + (i.foodItem.price * i.quantity), 0);
+          const itemsSubtotal = (Array.isArray(order?.items) ? order.items : []).reduce((sum: number, i: any) => sum + ((Number(i?.foodItem?.price) || 0) * (Number(i?.quantity) || 1)), 0);
           const pkgFee = order.packagingFee !== undefined ? order.packagingFee : 10;
           const delFee = order.deliveryFee !== undefined ? order.deliveryFee : 20;
           const riderTip = order.deliveryPartnerTip || 0;

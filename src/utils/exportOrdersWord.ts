@@ -601,7 +601,7 @@ export function buildWordReportHtml(
                 <b>Customer Rating for Delivery Boy:</b>
                 <span class="star-rating" style="margin-left: 4pt;">${riderStars}</span>
                 <span style="font-size: 9pt; font-weight: bold; color: #111827;">(${riderRating}/5)</span>
-                ${order.deliveryPartnerRatingTags && order.deliveryPartnerRatingTags.length > 0 ? `
+                ${Array.isArray(order.deliveryPartnerRatingTags) && order.deliveryPartnerRatingTags.length > 0 ? `
                   <div style="margin-top: 2pt;">
                     ${order.deliveryPartnerRatingTags.map(t => `<span class="tag-compliment">${t}</span>`).join(' ')}
                   </div>

@@ -782,7 +782,7 @@ function OrderHistoryScreen() {
                     const BadgeIcon = badge.icon;
                     const isExpanded = expandedOrderId === order.id;
                     const isActiveOrder = ['placed', 'accepted', 'preparing', 'ready', 'picked', 'on_the_way'].includes(order.status);
-                    const totalItemsCount = order.items.reduce((acc, i) => acc + (i.quantity || 1), 0);
+                    const totalItemsCount = (Array.isArray(order?.items) ? order.items : []).reduce((acc, i) => acc + (i?.quantity || 1), 0);
                     const relativeTime = getRelativeTime(order.date);
                     const ratingState = ratingStates[order.id] || { 
                       rating: order.rating || 0, 
@@ -928,7 +928,7 @@ function OrderHistoryScreen() {
                   {/* Summary of Items Ordered */}
                   <div className="p-3.5 sm:p-4 space-y-2.5">
                     <div className="space-y-2">
-                      {order.items.slice(0, isExpanded ? order.items.length : 2).map((item, idx) => (
+                      {(Array.isArray(order?.items) ? order.items : []).slice(0, isExpanded ? (Array.isArray(order?.items) ? order.items.length : 0) : 2).map((item, idx) => (
                         <div key={idx} className="flex items-center justify-between text-xs">
                           <div className="flex items-center gap-2">
                             {/* Veg / Non-Veg Indicator */}
@@ -1359,7 +1359,7 @@ function OrderHistoryScreen() {
           const isCancellable = ['placed', 'accepted', 'preparing'].includes(selectedOrderForModal.status);
           const isCancelled = selectedOrderForModal.status === 'cancelled' || selectedOrderForModal.status === 'rejected';
           const isDelivered = selectedOrderForModal.status === 'delivered';
-          const totalModalItems = selectedOrderForModal.items.reduce((acc, i) => acc + (i.quantity || 1), 0);
+          const totalModalItems = (Array.isArray(selectedOrderForModal?.items) ? selectedOrderForModal.items : []).reduce((acc, i) => acc + (i?.quantity || 1), 0);
 
           return (
             <div 

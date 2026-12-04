@@ -2690,7 +2690,7 @@ export default function AdminPanel() {
                                 </span>
                               </div>
                               <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                                {or.customerName} ({or.customerPhone || or.address?.mobileNumber || 'N/A'}) • {restLoc.name} • {or.items.length} • {or.paymentMethod || 'UPI'}
+                                {or.customerName} ({or.customerPhone || or.address?.mobileNumber || 'N/A'}) • {restLoc.name} • {Array.isArray(or.items) ? or.items.length : 0} • {or.paymentMethod || 'UPI'}
                                 {or.scheduledTime && <span className="text-orange-500 font-bold block mt-0.5">⏰ {or.scheduledTime}</span>}
                               </p>
                             </div>

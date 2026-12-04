@@ -172,7 +172,7 @@ export default function FavoritesScreen() {
                   <div className="flex-1 flex flex-col justify-between overflow-hidden">
                     <div>
                       <h4 className="font-extrabold text-sm text-zinc-900 dark:text-zinc-100 truncate">{rest.name}</h4>
-                      <p className="text-[10px] text-zinc-400 truncate">{rest.cuisines.join(', ')}</p>
+                      <p className="text-[10px] text-zinc-400 truncate">{(Array.isArray(rest?.cuisines) ? rest.cuisines : []).join(', ')}</p>
                     </div>
 
                     <div className="flex items-center justify-between mt-2 text-xs">
