@@ -24,7 +24,7 @@ export default function FavoritesScreen() {
   const favRests = restaurants.filter(item => favoriteRestaurants.includes(item.id));
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-32 duration-300">
+    <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-[calc(var(--nuvvo-bottom-nav-height,68px)+36px)] duration-300">
       
       {/* Upper header */}
       <div className="sticky top-0 bg-white dark:bg-zinc-900 border-b border-slate-100 dark:border-zinc-800 p-4 z-10 flex items-center justify-between">

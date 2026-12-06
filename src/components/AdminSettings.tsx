@@ -67,14 +67,14 @@ function AdminSettings() {
     if (!canSuperAdminDelete) {
       setStatusFeedback({
         type: 'error',
-        message: 'Access Denied: Only an authorized Super Admin role can delete dishes.'
+        message: 'Access Denied: Only an authorized Admin can delete dishes.'
       });
       return;
     }
 
     requestAdminSaveConfirmation({
       title: `Delete Dish: "${dish.name}"`,
-      itemType: 'Dish Deletion (Super Admin Only)',
+      itemType: 'Dish Deletion (Admin Only)',
       actionVariant: 'delete',
       confirmLabel: 'Delete Dish',
       description: `Are you sure you want to permanently delete "${dish.name}" (₹${dish.price}) from the menu and Supabase database?`,
@@ -83,7 +83,7 @@ function AdminSettings() {
         if (res?.success) {
           setStatusFeedback({
             type: 'success',
-            message: `Dish "${dish.name}" permanently deleted by Super Admin.`
+            message: `Dish "${dish.name}" permanently deleted by Admin.`
           });
         } else {
           setStatusFeedback({
@@ -99,14 +99,14 @@ function AdminSettings() {
     if (!canSuperAdminDelete) {
       setStatusFeedback({
         type: 'error',
-        message: 'Access Denied: Only an authorized Super Admin role can delete restaurants.'
+        message: 'Access Denied: Only an authorized Admin can delete restaurants.'
       });
       return;
     }
 
     requestAdminSaveConfirmation({
       title: `Delete Restaurant: "${restaurant.name}"`,
-      itemType: 'Restaurant Deletion (Super Admin Only)',
+      itemType: 'Restaurant Deletion (Admin Only)',
       actionVariant: 'delete',
       confirmLabel: 'Delete Restaurant',
       description: `Are you sure you want to permanently remove restaurant "${restaurant.name}" from Nuvvo's active partner registry?`,
@@ -115,7 +115,7 @@ function AdminSettings() {
         if (res?.success) {
           setStatusFeedback({
             type: 'success',
-            message: `Restaurant "${restaurant.name}" permanently deleted by Super Admin.`
+            message: `Restaurant "${restaurant.name}" permanently deleted by Admin.`
           });
         } else {
           setStatusFeedback({

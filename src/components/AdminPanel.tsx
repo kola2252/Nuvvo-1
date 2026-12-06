@@ -12,7 +12,7 @@ import {
   Briefcase, MapPin, Download, Send, Globe, Award, Ban, Phone, MessageSquare, FileText, X,
   Image as ImageIcon, Camera, RefreshCw, Trash2, AlertTriangle, Sparkles, Percent,
   QrCode, Copy, CheckCircle2, ShieldCheck, Shield, IndianRupee, ExternalLink, Smartphone, Star,
-  RotateCcw, KeyRound, Volume2, VolumeX, BellRing, Navigation, Eye, XCircle, Truck
+  RotateCcw, KeyRound, Volume2, VolumeX, BellRing, Navigation, Eye, XCircle, Truck, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { VegIndicator, FranchiseApplication, Banner } from '../types';
@@ -40,15 +40,22 @@ import OrderStatusFilter, { OrderLifecycleFilter, matchesOrderStatusFilter, getO
 import { compressAndDedupeImageFile } from '../utils/imageUploadSafe';
 import { tAdmin } from '../utils/translations';
 
-export default function AdminPanel() {
+export default function AdminPanel({
+  forcedTab,
+  embedded = false,
+}: {
+  forcedTab?: 'settings' | 'whatsapp' | 'analytics' | 'catalog' | 'payments' | 'coupons' | 'franchise';
+  embedded?: boolean;
+} = {}) {
   const { 
-    orders, foodCatalog, couponsList, addNewCoupon: addCoupon, deleteCoupon: removeCoupon, 
+    orders, foodCatalog, couponsList, addNewCoupon: addCoupon, updateCoupon, deleteCoupon: removeCoupon, 
     clearAllCoupons, resetDefaultCoupons, clearStats, seedSampleOrders,
     banners, addBanner, updateBanner, deleteBanner, clearAllBanners, resetDefaultBanners, enableBanner,
-    addFoodItem, updateFoodItem, deleteFoodItem, foodLoading, foodError, supabaseConnected, seedDishesToSupabase, refetchFoodCatalog,
+    addFoodItem, updateFoodItem, deleteFoodItem, foodLoading, foodError, supabaseConnected, catalogSyncStatus, refetchFoodCatalog,
     franchiseApplications, deliveryPartner, deliveryPartners, addDeliveryPartner, removeDeliveryPartner, toggleDeliveryPartnerAvailability, updateRiderStatus, adminUpdateDeliveryPartner, user, updateFranchiseStatus,
     restaurants, registerNewRestaurantRequest, approveRestaurant, isAdmin, isSuperAdmin, setCurrentPage,
     updateOrderPaymentStatus, storePaymentSettings, updateStorePaymentSettings,
+    archiveTerritoryOrders, restoreTerritoryOrders,
     logs, clearLogs,
     requestAdminSaveConfirmation,
     storeOperationsConfig, updateStoreOperationsConfig,
@@ -80,6 +87,7 @@ export default function AdminPanel() {
   const [soundTestFeedback, setSoundTestFeedback] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<'settings' | 'whatsapp' | 'analytics' | 'catalog' | 'payments' | 'coupons' | 'franchise'>(() => {
+    if (forcedTab) return forcedTab;
     try {
       const target = localStorage.getItem('nuvvo_admin_target_tab');
       if (target === 'settings' || target === 'whatsapp' || target === 'analytics' || target === 'catalog' || target === 'payments' || target === 'coupons' || target === 'franchise') {
@@ -90,6 +98,13 @@ export default function AdminPanel() {
   });
 
   useEffect(() => {
+    if (forcedTab) {
+      setActiveTab(forcedTab);
+    }
+  }, [forcedTab]);
+
+  useEffect(() => {
+    if (forcedTab) return;
     try {
       const target = localStorage.getItem('nuvvo_admin_target_tab');
       if (target === 'settings' || target === 'whatsapp' || target === 'analytics' || target === 'catalog' || target === 'payments' || target === 'coupons' || target === 'franchise') {
@@ -97,7 +112,7 @@ export default function AdminPanel() {
         localStorage.removeItem('nuvvo_admin_target_tab');
       }
     } catch {}
-  }, [user?.id]);
+  }, [user?.id, forcedTab]);
 
   useEffect(() => {
     if (requestedAdminTab) {
@@ -119,6 +134,13 @@ export default function AdminPanel() {
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderLifecycleFilter>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'pending' | 'initiated' | 'awaiting_confirmation' | 'confirmed' | 'failed'>('all');
   const [orderSearchQuery, setOrderSearchQuery] = useState<string>('');
+  const [territoryFilter, setTerritoryFilter] = useState<string>('all');
+  const [territoryFromDate, setTerritoryFromDate] = useState<string>('');
+  const [territoryToDate, setTerritoryToDate] = useState<string>('');
+  const [showArchivedTerritoryOrders, setShowArchivedTerritoryOrders] = useState<boolean>(false);
+  const [selectedTerritoryOrderIds, setSelectedTerritoryOrderIds] = useState<string[]>([]);
+  const [territoryPage, setTerritoryPage] = useState<number>(1);
+  const [territoryNotice, setTerritoryNotice] = useState<string | null>(null);
 
   // PhonePe UPI & Bank Account Configuration States
   const [adminPhonePeUpiId, setAdminPhonePeUpiId] = useState(storePaymentSettings?.upiId || 'arjun.gorrepati@axl');
@@ -542,14 +564,19 @@ export default function AdminPanel() {
   const [replaceAvailability, setReplaceAvailability] = useState<boolean>(true);
   const [replaceDishName, setReplaceDishName] = useState<string>('');
 
-  // COUPON FORM STATE
+  // COUPON FORM STATE (CREATE & EDIT)
+  const [editingCouponCode, setEditingCouponCode] = useState<string | null>(null);
   const [newCouponCode, setNewCouponCode] = useState('');
+  const [newCouponName, setNewCouponName] = useState('');
   const [newCouponType, setNewCouponType] = useState<'percentage' | 'flat'>('percentage');
   const [newCouponVal, setNewCouponVal] = useState('15');
+  const [newCouponMaxDiscount, setNewCouponMaxDiscount] = useState('');
   const [newCouponMinOrder, setNewCouponMinOrder] = useState('150');
+  const [newCouponStartDate, setNewCouponStartDate] = useState('');
   const [newCouponExpiry, setNewCouponExpiry] = useState('2026-12-31');
   const [newCouponMaxUses, setNewCouponMaxUses] = useState('');
   const [newCouponDesc, setNewCouponDesc] = useState('');
+  const [newCouponRestIds, setNewCouponRestIds] = useState<string[]>([]);
 
   const revenueSum = useMemo(() => {
     return orders.reduce((sum, order) => sum + order.totalAmount, 0);
@@ -611,7 +638,7 @@ export default function AdminPanel() {
         price: parseFloat(newFoodPrice),
         category: newFoodCategory,
         subcategory: 'Classic Signature',
-        description: '',
+        description: newFoodDesc.trim(),
         vegIndicator: newFoodVeg,
         rating: 4.8,
         prepTime: 25,
@@ -651,33 +678,60 @@ export default function AdminPanel() {
     });
   };
 
+  const resetCouponForm = () => {
+    setEditingCouponCode(null);
+    setNewCouponCode('');
+    setNewCouponName('');
+    setNewCouponType('percentage');
+    setNewCouponVal('15');
+    setNewCouponMaxDiscount('');
+    setNewCouponMinOrder('150');
+    setNewCouponStartDate('');
+    setNewCouponExpiry('2026-12-31');
+    setNewCouponMaxUses('');
+    setNewCouponDesc('');
+    setNewCouponRestIds([]);
+  };
+
   const handleAddCoupon = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCouponCode.trim()) return;
+    const normalizedCode = newCouponCode.trim().toUpperCase();
+    if (!normalizedCode) return;
     const minOrderVal = Math.max(0, parseFloat(newCouponMinOrder) || 0);
     const maxUsesNum = newCouponMaxUses.trim() ? Math.max(1, parseInt(newCouponMaxUses, 10) || 0) : undefined;
+    const maxDiscountNum = newCouponMaxDiscount.trim() ? Math.max(1, parseFloat(newCouponMaxDiscount) || 0) : undefined;
+
+    const payload = {
+      code: normalizedCode,
+      name: newCouponName.trim() || undefined,
+      discountType: newCouponType,
+      value: Math.max(1, parseFloat(newCouponVal) || 0),
+      maxDiscount: maxDiscountNum,
+      description: newCouponDesc.trim() || `${newCouponType === 'flat' ? `Flat ₹${newCouponVal}` : `${newCouponVal}%`} off above ₹${minOrderVal}`,
+      minOrder: minOrderVal,
+      startDate: newCouponStartDate || undefined,
+      expiryDate: newCouponExpiry || undefined,
+      maxUses: maxUsesNum,
+      applicableRestaurantIds: newCouponRestIds,
+      isActive: true,
+      usedCount: editingCouponCode
+        ? couponsList.find(c => c.code === editingCouponCode)?.usedCount || 0
+        : 0,
+    };
 
     requestAdminSaveConfirmation({
-      title: `${tAdmin('issueNewCouponTitle', adminLanguage)}: "${newCouponCode.toUpperCase()}"`,
+      title: editingCouponCode
+        ? `Update Coupon: "${normalizedCode}"`
+        : `${tAdmin('issueNewCouponTitle', adminLanguage)}: "${normalizedCode}"`,
       itemType: tAdmin('promoCoupons', adminLanguage),
-      description: `Value: ${newCouponType === 'flat' ? `₹${newCouponVal}` : `${newCouponVal}%`} Off • Min Order: ₹${minOrderVal} • Expires: ${newCouponExpiry || 'No expiry'}`,
-      onConfirm: () => {
-        addCoupon({
-          code: newCouponCode.toUpperCase(),
-          discountType: newCouponType,
-          value: parseFloat(newCouponVal),
-          description: newCouponDesc,
-          minOrder: minOrderVal,
-          expiryDate: newCouponExpiry || undefined,
-          maxUses: maxUsesNum,
-          isActive: true,
-          usedCount: 0
-        });
-        setNewCouponCode('');
-        setNewCouponVal('15');
-        setNewCouponMinOrder('150');
-        setNewCouponMaxUses('');
-        setNewCouponDesc('');
+      description: `${payload.name ? `${payload.name} • ` : ''}${payload.discountType === 'flat' ? `₹${payload.value}` : `${payload.value}%`} Off • Min ₹${minOrderVal}${maxDiscountNum ? ` • Max ₹${maxDiscountNum}` : ''} • Expires: ${payload.expiryDate || 'No expiry'}`,
+      onConfirm: async () => {
+        if (editingCouponCode) {
+          await updateCoupon(editingCouponCode, payload);
+        } else {
+          await addCoupon(payload);
+        }
+        resetCouponForm();
       }
     });
   };
@@ -706,9 +760,10 @@ export default function AdminPanel() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] duration-300">
+    <div className={embedded ? 'space-y-4' : 'min-h-screen bg-slate-50 dark:bg-zinc-950 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] duration-300'}>
       
       {/* Upper header */}
+      {!embedded && (
       <div className="sticky top-0 bg-white dark:bg-zinc-900 border-b p-3 sm:p-4 z-10 flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-full bg-black p-0.5 border border-amber-500/30 shrink-0 flex items-center justify-center shadow-xs">
@@ -752,13 +807,15 @@ export default function AdminPanel() {
           <span className="text-xs bg-orange-500/10 text-orange-600 px-3 py-1 rounded-full font-bold whitespace-nowrap">{tAdmin('terminalLive', adminLanguage)}</span>
         </div>
       </div>
+      )}
 
-      <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-4">
+      <div className={embedded ? 'space-y-4' : 'p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-4'}>
         
         {/* EASY DISH / HOTEL / RESTAURANT MANAGEMENT */}
-        <AdminCatalogManager />
+        {!embedded && canSuperAdminDelete && <AdminCatalogManager />}
 
         {/* MULTI-ROLE PORTAL BRIDGES (TOP PLACE IN ADMIN CHAMBER) */}
+        {!embedded && (
         <div id="admin-chamber-portal-bridges" className="bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-3xl p-4 shadow-sm space-y-3">
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-black text-zinc-950 dark:text-zinc-50 tracking-tight uppercase flex items-center gap-1.5">
@@ -772,7 +829,7 @@ export default function AdminPanel() {
             {tAdmin('portalBridgesDesc', adminLanguage)}
           </p>
           
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
+          <div className="grid grid-cols-2 gap-2 text-center text-xs">
             <button 
               type="button"
               onClick={() => setCurrentPage('home')}
@@ -780,15 +837,6 @@ export default function AdminPanel() {
             >
               <span className="text-base">🛍️</span>
               <span>{tAdmin('customer', adminLanguage)}</span>
-            </button>
-
-            <button 
-              type="button"
-              onClick={() => setCurrentPage('partner')}
-              className="p-3 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:hover:bg-indigo-900/40 border border-indigo-200/70 dark:border-indigo-800/40 text-indigo-700 dark:text-indigo-300 rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer transition active:scale-95 flex flex-col items-center gap-1 shadow-2xs"
-            >
-              <span className="text-base">🏍️</span>
-              <span>{tAdmin('partner', adminLanguage)}</span>
             </button>
             
             <button 
@@ -799,25 +847,18 @@ export default function AdminPanel() {
               <span className="text-base">🌴</span>
               <span>{tAdmin('franchise', adminLanguage)}</span>
             </button>
-
-            <button 
-              type="button"
-              onClick={() => setCurrentPage('super-admin')}
-              className="p-3 bg-rose-50 hover:bg-rose-100 dark:bg-red-950/30 dark:hover:bg-red-900/40 border border-rose-200/70 dark:border-red-800/40 text-rose-700 dark:text-red-300 rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer transition active:scale-95 flex flex-col items-center gap-1 shadow-2xs"
-            >
-              <span className="text-base">👑</span>
-              <span>{tAdmin('superAdmin', adminLanguage)}</span>
-            </button>
           </div>
         </div>
+        )}
 
         {/* Core panel tabs */}
+        {!embedded && (
         <div className="grid grid-cols-3 sm:grid-cols-7 bg-slate-100 dark:bg-zinc-900 p-1 rounded-2xl border text-center text-xs gap-1">
           {[
             { id: 'settings', label: tAdmin('tabSettings', adminLanguage) },
             { id: 'whatsapp', label: tAdmin('tabWhatsapp', adminLanguage) },
             { id: 'analytics', label: tAdmin('tabStats', adminLanguage) },
-            { id: 'catalog', label: user?.role === 'Customer' ? tAdmin('tabDishesLocked', adminLanguage) : tAdmin('tabDishes', adminLanguage) },
+            { id: 'catalog', label: !canSuperAdminDelete ? tAdmin('tabDishesLocked', adminLanguage) : tAdmin('tabDishes', adminLanguage) },
             { id: 'payments', label: tAdmin('tabPayments', adminLanguage) },
             { id: 'coupons', label: tAdmin('tabPromos', adminLanguage) },
             { id: 'franchise', label: tAdmin('tabFranchise', adminLanguage) }
@@ -851,6 +892,7 @@ export default function AdminPanel() {
             </button>
           ))}
         </div>
+        )}
 
         {/* ADMIN SETTINGS & CONTROLS SECTION */}
         {activeTab === 'settings' && (
@@ -2327,7 +2369,7 @@ export default function AdminPanel() {
             </div>
 
             {/* Embedded Catalog Manager inside Admin Settings */}
-            <AdminCatalogManager />
+            {!embedded && canSuperAdminDelete && <AdminCatalogManager />}
           </div>
         )}
 
@@ -2506,151 +2548,502 @@ export default function AdminPanel() {
               )}
             </div>
 
-            {/* RECENT ORDERS LOG LIST WITH PAYMENT STATUS FILTERS */}
+            {/* RECENT ORDERS LOG LIST WITH PAYMENT STATUS, TERRITORY, DATE FILTERS & BULK ARCHIVAL */}
             <div className="bg-white dark:bg-zinc-900 rounded-3xl p-4 border shadow-sm space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-zinc-800 pb-2.5">
-                <div>
-                  <h4 className="text-xs font-black text-zinc-900 dark:text-zinc-50 uppercase">{tAdmin('territoryOrdersConsole', adminLanguage)}</h4>
-                  <p className="text-[10px] text-zinc-400">{tAdmin('territoryOrdersDesc', adminLanguage)}</p>
-                </div>
-                <span className="text-[10px] font-mono font-bold text-zinc-500">
-                  {tAdmin('totalLabel', adminLanguage)}: {orders.length}
-                </span>
-              </div>
-
-              {/* Order Lifecycle Stage Filter */}
-              <OrderStatusFilter
-                orders={orders}
-                value={orderStatusFilter}
-                onChange={setOrderStatusFilter}
-                compact
-                title={tAdmin('orderLifecycleStage', adminLanguage)}
-              />
-
-              {/* Requirement #13: Payment Status Filters */}
-              <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-zinc-800/70">
-                <span className="text-[10px] font-black uppercase tracking-wider text-zinc-500 dark:text-zinc-400 block">
-                  {tAdmin('paymentStatusLabel', adminLanguage)}
-                </span>
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-[10px]">
-                  {[
-                    { id: 'all', label: tAdmin('allPayments', adminLanguage), count: orders.length },
-                    { id: 'pending', label: `⏳ ${tAdmin('paymentPendingStatus', adminLanguage)}`, count: orders.filter(o => o.paymentStatus === 'pending').length },
-                    { id: 'initiated', label: `🚀 ${tAdmin('paymentInitiatedStatus', adminLanguage)}`, count: orders.filter(o => o.paymentStatus === 'initiated').length },
-                    { id: 'awaiting_confirmation', label: `🔍 ${tAdmin('awaitingConfirmationStatus', adminLanguage)}`, count: orders.filter(o => o.paymentStatus === 'awaiting_confirmation').length },
-                    { id: 'confirmed', label: `✅ ${tAdmin('paymentConfirmedStatus', adminLanguage)}`, count: orders.filter(o => o.paymentStatus === 'confirmed' || o.paymentStatus === 'success').length },
-                    { id: 'failed', label: `❌ ${tAdmin('failedCancelledStatus', adminLanguage)}`, count: orders.filter(o => o.paymentStatus === 'failed' || o.paymentStatus === 'cancelled').length }
-                  ].map(tab => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setPaymentFilter(tab.id as any)}
-                      className={`px-2.5 py-1.5 rounded-xl font-bold whitespace-nowrap cursor-pointer transition-all ${
-                        paymentFilter === tab.id
-                          ? 'bg-orange-500 text-white font-extrabold shadow-xs'
-                          : 'bg-slate-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-700'
-                      }`}
-                    >
-                      {tab.label} ({tab.count})
-                    </button>
-                  ))}
-                </div>
-              </div>
-              
-              {/* Pending Order Reminder Banner */}
               {(() => {
-                const pendingOrders = orders.filter(
-                  o => o.status === 'placed' || o.status === 'accepted' || o.status === 'preparing'
+                const territoryOptions = Array.from(
+                  new Set(
+                    orders
+                      .map((o) =>
+                        String(
+                          o.address?.city ||
+                            o.address?.area ||
+                            o.address?.locality ||
+                            o.address?.villageTown ||
+                            ''
+                        ).trim()
+                      )
+                      .filter(Boolean)
+                  )
+                ).sort();
+                const archivedConsoleCount = orders.filter((o) => Boolean(o.territoryArchived)).length;
+                const activeConsoleOrders = orders.filter(
+                  (o) => Boolean(o.territoryArchived) === showArchivedTerritoryOrders
                 );
-                const awaitingAcceptance = orders.filter(o => o.status === 'placed' || o.status === 'accepted');
-                if (pendingOrders.length === 0) return null;
+
                 return (
-                  <div
-                    data-testid="admin-pending-order-reminder"
-                    className="p-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-[11px]"
-                  >
-                    <span className="font-bold text-amber-800 dark:text-amber-200">
-                      {tAdmin('pendingOrderReminder', adminLanguage)}: {awaitingAcceptance.length} / {pendingOrders.length}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedOrderForDetailsId(pendingOrders[0].id)}
-                      className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-black text-[10px] cursor-pointer"
-                    >
-                      {tAdmin('openLatestPending', adminLanguage)}
-                    </button>
-                  </div>
-                );
-              })()}
-
-              {/* Order Search Input */}
-              <div className="flex items-center gap-2">
-                <input
-                  type="search"
-                  data-testid="admin-order-search-input"
-                  value={orderSearchQuery}
-                  onChange={e => setOrderSearchQuery(e.target.value)}
-                  placeholder={tAdmin('searchOrdersPlaceholder', adminLanguage)}
-                  className="w-full bg-slate-50 dark:bg-zinc-800/80 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-500"
-                />
-                {orderSearchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setOrderSearchQuery('')}
-                    className="px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-zinc-800 text-[10px] font-bold text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0"
-                  >
-                    {tAdmin('clear', adminLanguage)}
-                  </button>
-                )}
-              </div>
-
-              {(() => {
-                const q = orderSearchQuery.trim().toLowerCase();
-                const filteredOrders = orders.filter(or => {
-                  if (!matchesOrderStatusFilter(or.status, orderStatusFilter)) return false;
-                  if (q) {
-                    const matchId = String(or.id || '').toLowerCase().includes(q);
-                    const matchName = String(or.customerName || '').toLowerCase().includes(q);
-                    const matchPhone = String(or.customerPhone || '').toLowerCase().includes(q);
-                    const matchRest = String(or.restaurantName || '').toLowerCase().includes(q);
-                    const matchItem = Array.isArray(or.items) && or.items.some(i => String(i?.foodItem?.name || '').toLowerCase().includes(q));
-                    if (!matchId && !matchName && !matchPhone && !matchRest && !matchItem) return false;
-                  }
-                  if (paymentFilter === 'all') return true;
-                  if (paymentFilter === 'pending') return or.paymentStatus === 'pending';
-                  if (paymentFilter === 'initiated') return or.paymentStatus === 'initiated';
-                  if (paymentFilter === 'awaiting_confirmation') return or.paymentStatus === 'awaiting_confirmation';
-                  if (paymentFilter === 'confirmed') return or.paymentStatus === 'confirmed' || or.paymentStatus === 'success';
-                  if (paymentFilter === 'failed') return or.paymentStatus === 'failed' || or.paymentStatus === 'cancelled';
-                  return true;
-                });
-
-                if (filteredOrders.length === 0) {
-                  return (
-                    <div className="py-8 text-center border border-dashed rounded-2xl dark:border-zinc-800 space-y-2">
-                      <p className="text-xs text-zinc-400 font-bold">
-                        {tAdmin('noOrdersMatchFilter', adminLanguage)}
-                      </p>
-                      {(orderStatusFilter !== 'all' || paymentFilter !== 'all' || orderSearchQuery) && (
+                  <>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-zinc-800 pb-2.5">
+                      <div>
+                        <h4 className="text-xs font-black text-zinc-900 dark:text-zinc-50 uppercase">
+                          {tAdmin('territoryOrdersConsole', adminLanguage)}
+                        </h4>
+                        <p className="text-[10px] text-zinc-400">
+                          {tAdmin('territoryOrdersDesc', adminLanguage)}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={() => {
-                            setOrderStatusFilter('all');
-                            setPaymentFilter('all');
-                            setOrderSearchQuery('');
+                            setShowArchivedTerritoryOrders((v) => !v);
+                            setSelectedTerritoryOrderIds([]);
+                            setTerritoryPage(1);
                           }}
-                          className="px-3 py-1 bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 rounded-lg text-[10px] font-extrabold uppercase tracking-wider cursor-pointer hover:bg-orange-100 transition"
+                          className={`px-2.5 py-1 rounded-xl text-[10px] font-bold border cursor-pointer transition ${
+                            showArchivedTerritoryOrders
+                              ? 'bg-orange-600 text-white border-orange-600'
+                              : 'bg-slate-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border-slate-200 dark:border-zinc-700'
+                          }`}
                         >
-                          {tAdmin('clearFiltersBtn', adminLanguage)}
+                          {showArchivedTerritoryOrders
+                            ? 'Back to Active Console'
+                            : `Archived Console (${archivedConsoleCount})`}
+                        </button>
+                        <span className="text-[10px] font-mono font-bold text-zinc-500">
+                          {tAdmin('totalLabel', adminLanguage)}: {activeConsoleOrders.length}
+                        </span>
+                      </div>
+                    </div>
+
+                    {territoryNotice && (
+                      <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+                        <span>{territoryNotice}</span>
+                        <button
+                          type="button"
+                          onClick={() => setTerritoryNotice(null)}
+                          className="cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Territory & Date Range Filters */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-[11px]">
+                      <div>
+                        <label className="block text-[9.5px] font-bold text-zinc-500 mb-0.5 uppercase">
+                          Territory / Area
+                        </label>
+                        <select
+                          value={territoryFilter}
+                          onChange={(e) => {
+                            setTerritoryFilter(e.target.value);
+                            setTerritoryPage(1);
+                          }}
+                          className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs font-bold text-zinc-800 dark:text-zinc-100"
+                        >
+                          <option value="all">All Territories</option>
+                          {territoryOptions.map((area) => (
+                            <option key={area} value={area}>
+                              {area}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[9.5px] font-bold text-zinc-500 mb-0.5 uppercase">
+                          From Date
+                        </label>
+                        <input
+                          type="date"
+                          value={territoryFromDate}
+                          onChange={(e) => {
+                            setTerritoryFromDate(e.target.value);
+                            setTerritoryPage(1);
+                          }}
+                          className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs font-mono text-zinc-800 dark:text-zinc-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[9.5px] font-bold text-zinc-500 mb-0.5 uppercase">
+                          To Date
+                        </label>
+                        <input
+                          type="date"
+                          value={territoryToDate}
+                          onChange={(e) => {
+                            setTerritoryToDate(e.target.value);
+                            setTerritoryPage(1);
+                          }}
+                          className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs font-mono text-zinc-800 dark:text-zinc-100"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Order Lifecycle Stage Filter */}
+                    <OrderStatusFilter
+                      orders={activeConsoleOrders}
+                      value={orderStatusFilter}
+                      onChange={(val) => {
+                        setOrderStatusFilter(val);
+                        setTerritoryPage(1);
+                      }}
+                      compact
+                      title={tAdmin('orderLifecycleStage', adminLanguage)}
+                    />
+
+                    {/* Requirement #13: Payment Status Filters */}
+                    <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-zinc-800/70">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-zinc-500 dark:text-zinc-400 block">
+                        {tAdmin('paymentStatusLabel', adminLanguage)}
+                      </span>
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-[10px]">
+                        {[
+                          { id: 'all', label: tAdmin('allPayments', adminLanguage), count: activeConsoleOrders.length },
+                          { id: 'pending', label: `⏳ ${tAdmin('paymentPendingStatus', adminLanguage)}`, count: activeConsoleOrders.filter((o) => o.paymentStatus === 'pending').length },
+                          { id: 'initiated', label: `🚀 ${tAdmin('paymentInitiatedStatus', adminLanguage)}`, count: activeConsoleOrders.filter((o) => o.paymentStatus === 'initiated').length },
+                          { id: 'awaiting_confirmation', label: `🔍 ${tAdmin('awaitingConfirmationStatus', adminLanguage)}`, count: activeConsoleOrders.filter((o) => o.paymentStatus === 'awaiting_confirmation').length },
+                          { id: 'confirmed', label: `✅ ${tAdmin('paymentConfirmedStatus', adminLanguage)}`, count: activeConsoleOrders.filter((o) => o.paymentStatus === 'confirmed' || o.paymentStatus === 'success').length },
+                          { id: 'failed', label: `❌ ${tAdmin('failedCancelledStatus', adminLanguage)}`, count: activeConsoleOrders.filter((o) => o.paymentStatus === 'failed' || o.paymentStatus === 'cancelled').length },
+                        ].map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => {
+                              setPaymentFilter(tab.id as any);
+                              setTerritoryPage(1);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-xl font-bold whitespace-nowrap cursor-pointer transition-all ${
+                              paymentFilter === tab.id
+                                ? 'bg-orange-500 text-white font-extrabold shadow-xs'
+                                : 'bg-slate-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-700'
+                            }`}
+                          >
+                            {tab.label} ({tab.count})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Pending Order Reminder Banner */}
+                    {(() => {
+                      const pendingOrders = activeConsoleOrders.filter(
+                        (o) => o.status === 'placed' || o.status === 'accepted' || o.status === 'preparing'
+                      );
+                      const awaitingAcceptance = activeConsoleOrders.filter(
+                        (o) => o.status === 'placed' || o.status === 'accepted'
+                      );
+                      if (pendingOrders.length === 0) return null;
+                      return (
+                        <div
+                          data-testid="admin-pending-order-reminder"
+                          className="p-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                        >
+                          <span className="font-bold text-amber-800 dark:text-amber-200">
+                            {tAdmin('pendingOrderReminder', adminLanguage)}: {awaitingAcceptance.length} / {pendingOrders.length}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedOrderForDetailsId(pendingOrders[0].id)}
+                            className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-black text-[10px] cursor-pointer"
+                          >
+                            {tAdmin('openLatestPending', adminLanguage)}
+                          </button>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Order Search Input */}
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="search"
+                        data-testid="admin-order-search-input"
+                        value={orderSearchQuery}
+                        onChange={(e) => {
+                          setOrderSearchQuery(e.target.value);
+                          setTerritoryPage(1);
+                        }}
+                        placeholder={tAdmin('searchOrdersPlaceholder', adminLanguage)}
+                        className="w-full bg-slate-50 dark:bg-zinc-800/80 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-orange-500"
+                      />
+                      {(orderSearchQuery || territoryFilter !== 'all' || territoryFromDate || territoryToDate) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOrderSearchQuery('');
+                            setTerritoryFilter('all');
+                            setTerritoryFromDate('');
+                            setTerritoryToDate('');
+                            setTerritoryPage(1);
+                          }}
+                          className="px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-zinc-800 text-[10px] font-bold text-zinc-600 dark:text-zinc-300 cursor-pointer shrink-0"
+                        >
+                          {tAdmin('clear', adminLanguage)}
                         </button>
                       )}
                     </div>
-                  );
-                }
 
-                return (
-                  <div className="overflow-y-auto max-h-[520px] divide-y space-y-3">
-                    {filteredOrders.map(or => {
+                    {(() => {
+                      const q = orderSearchQuery.trim().toLowerCase();
+                      const filteredOrders = activeConsoleOrders.filter((or) => {
+                        if (!matchesOrderStatusFilter(or.status, orderStatusFilter)) return false;
+                        if (territoryFilter !== 'all') {
+                          const areaStr = String(
+                            or.address?.city ||
+                              or.address?.area ||
+                              or.address?.locality ||
+                              or.address?.villageTown ||
+                              ''
+                          )
+                            .trim()
+                            .toLowerCase();
+                          if (areaStr !== territoryFilter.toLowerCase()) return false;
+                        }
+                        if (territoryFromDate || territoryToDate) {
+                          const ts = or.date ? new Date(or.date).getTime() : 0;
+                          const startTs = territoryFromDate
+                            ? new Date(`${territoryFromDate}T00:00:00`).getTime()
+                            : 0;
+                          const endTs = territoryToDate
+                            ? new Date(`${territoryToDate}T23:59:59.999`).getTime()
+                            : Number.MAX_SAFE_INTEGER;
+                          if (!ts || ts < startTs || ts > endTs) return false;
+                        }
+                        if (q) {
+                          const matchId = String(or.id || '').toLowerCase().includes(q);
+                          const matchName = String(or.customerName || '').toLowerCase().includes(q);
+                          const matchPhone = String(or.customerPhone || '').toLowerCase().includes(q);
+                          const matchRest = String(or.restaurantName || '').toLowerCase().includes(q);
+                          const matchItem =
+                            Array.isArray(or.items) &&
+                            or.items.some((i) =>
+                              String(i?.foodItem?.name || '')
+                                .toLowerCase()
+                                .includes(q)
+                            );
+                          if (!matchId && !matchName && !matchPhone && !matchRest && !matchItem)
+                            return false;
+                        }
+                        if (paymentFilter === 'all') return true;
+                        if (paymentFilter === 'pending') return or.paymentStatus === 'pending';
+                        if (paymentFilter === 'initiated') return or.paymentStatus === 'initiated';
+                        if (paymentFilter === 'awaiting_confirmation')
+                          return or.paymentStatus === 'awaiting_confirmation';
+                        if (paymentFilter === 'confirmed')
+                          return or.paymentStatus === 'confirmed' || or.paymentStatus === 'success';
+                        if (paymentFilter === 'failed')
+                          return or.paymentStatus === 'failed' || or.paymentStatus === 'cancelled';
+                        return true;
+                      });
+
+                      if (filteredOrders.length === 0) {
+                        return (
+                          <div className="py-8 text-center border border-dashed rounded-2xl dark:border-zinc-800 space-y-2">
+                            <p className="text-xs text-zinc-400 font-bold">
+                              {showArchivedTerritoryOrders
+                                ? 'No archived console records match these filters.'
+                                : tAdmin('noOrdersMatchFilter', adminLanguage)}
+                            </p>
+                            {(orderStatusFilter !== 'all' ||
+                              paymentFilter !== 'all' ||
+                              orderSearchQuery ||
+                              territoryFilter !== 'all' ||
+                              territoryFromDate ||
+                              territoryToDate) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOrderStatusFilter('all');
+                                  setPaymentFilter('all');
+                                  setOrderSearchQuery('');
+                                  setTerritoryFilter('all');
+                                  setTerritoryFromDate('');
+                                  setTerritoryToDate('');
+                                }}
+                                className="px-3 py-1 bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 rounded-lg text-[10px] font-extrabold uppercase tracking-wider cursor-pointer hover:bg-orange-100 transition"
+                              >
+                                {tAdmin('clearFiltersBtn', adminLanguage)}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      }
+
+                      const PAGE_SIZE = 10;
+                      const totalPages = Math.max(1, Math.ceil(filteredOrders.length / PAGE_SIZE));
+                      const safePage = Math.min(territoryPage, totalPages);
+                      const paginatedOrders = filteredOrders.slice(
+                        (safePage - 1) * PAGE_SIZE,
+                        safePage * PAGE_SIZE
+                      );
+                      const selectedSet = new Set(selectedTerritoryOrderIds);
+                      const selectedInFiltered = filteredOrders.filter((o) =>
+                        selectedSet.has(o.id)
+                      );
+                      const pageAllSelected =
+                        paginatedOrders.length > 0 &&
+                        paginatedOrders.every((o) => selectedSet.has(o.id));
+
+                      const runTerritoryAction = (
+                        ids: string[],
+                        mode: 'archive' | 'restore',
+                        actionName: string
+                      ) => {
+                        if (ids.length === 0) return;
+                        requestAdminSaveConfirmation({
+                          title:
+                            mode === 'archive'
+                              ? `${actionName} (${ids.length} Order Record${ids.length > 1 ? 's' : ''})`
+                              : `${actionName} (${ids.length} Order Record${ids.length > 1 ? 's' : ''})`,
+                          itemType: 'Territory Orders & Payments Console',
+                          actionVariant: mode === 'archive' ? 'delete' : 'save',
+                          confirmLabel: `${actionName} (${ids.length})`,
+                          description:
+                            mode === 'archive'
+                              ? `Removes ${ids.length} order(s) from the active Territory Orders console view while preserving original customer orders, receipts, financial ledgers, and audit trails.`
+                              : `Restores ${ids.length} archived order(s) back to the active Territory Orders console.`,
+                          onConfirm: async () => {
+                            const res =
+                              mode === 'archive'
+                                ? await archiveTerritoryOrders(ids)
+                                : await restoreTerritoryOrders(ids);
+                            if (res.success) {
+                              setSelectedTerritoryOrderIds([]);
+                              setTerritoryNotice(
+                                mode === 'archive'
+                                  ? `Removed ${ids.length} order(s) from Territory Console (financial records preserved).`
+                                  : `Restored ${ids.length} order(s) to Territory Console.`
+                              );
+                              setTimeout(() => setTerritoryNotice(null), 4500);
+                            } else {
+                              setTerritoryNotice(res.error || 'Could not update console records.');
+                            }
+                          },
+                        });
+                      };
+
+                      return (
+                        <div className="space-y-3">
+                          {/* Bulk Selection & Console Management Toolbar */}
+                          <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200/80 dark:border-zinc-700 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const pageIds = paginatedOrders.map((o) => o.id);
+                                  if (pageAllSelected) {
+                                    setSelectedTerritoryOrderIds((prev) =>
+                                      prev.filter((id) => !pageIds.includes(id))
+                                    );
+                                  } else {
+                                    setSelectedTerritoryOrderIds((prev) =>
+                                      Array.from(new Set([...prev, ...pageIds]))
+                                    );
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 font-bold text-zinc-700 dark:text-zinc-200 cursor-pointer"
+                              >
+                                {pageAllSelected ? 'Unselect Page' : 'Select Page'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedTerritoryOrderIds(filteredOrders.map((o) => o.id))
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 font-bold text-zinc-700 dark:text-zinc-200 cursor-pointer"
+                              >
+                                Select All ({filteredOrders.length})
+                              </button>
+                              {selectedInFiltered.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedTerritoryOrderIds([])}
+                                  className="px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 font-bold text-zinc-500 cursor-pointer"
+                                >
+                                  Deselect All ({selectedInFiltered.length})
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {!showArchivedTerritoryOrders ? (
+                                <>
+                                  {selectedInFiltered.length > 0 && (
+                                    <button
+                                      type="button"
+                                      data-testid="territory-delete-selected"
+                                      onClick={() =>
+                                        runTerritoryAction(
+                                          selectedInFiltered.map((o) => o.id),
+                                          'archive',
+                                          'Delete Selected'
+                                        )
+                                      }
+                                      className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-black inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      <span>Delete Selected ({selectedInFiltered.length})</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    data-testid="territory-delete-all"
+                                    onClick={() =>
+                                      runTerritoryAction(
+                                        filteredOrders.map((o) => o.id),
+                                        'archive',
+                                        'Delete All'
+                                      )
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 font-bold cursor-pointer"
+                                  >
+                                    Delete All
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid="territory-reset-console"
+                                    onClick={() =>
+                                      runTerritoryAction(
+                                        filteredOrders.map((o) => o.id),
+                                        'archive',
+                                        'Reset Console'
+                                      )
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 font-bold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>Reset Console</span>
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  {selectedInFiltered.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        runTerritoryAction(
+                                          selectedInFiltered.map((o) => o.id),
+                                          'restore',
+                                          'Restore Selected'
+                                        )
+                                      }
+                                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      <span>Restore Selected ({selectedInFiltered.length})</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      runTerritoryAction(
+                                        filteredOrders.map((o) => o.id),
+                                        'restore',
+                                        'Restore All'
+                                      )
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-bold cursor-pointer"
+                                  >
+                                    Restore All
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="overflow-y-auto max-h-[540px] divide-y space-y-3">
+                            {paginatedOrders.map((or) => {
                       const amount = or.finalAmount || or.totalAmount || 0;
                       const isAwaiting = or.paymentStatus === 'awaiting_confirmation';
                       const isInitiated = or.paymentStatus === 'initiated';
@@ -2666,11 +3059,25 @@ export default function AdminPanel() {
                       return (
                         <div key={or.id} className="pt-3 first:pt-0 flex flex-col gap-2 text-xs text-left">
                           <div className="flex justify-between items-start gap-2">
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <h4 className="font-extrabold text-zinc-900 dark:text-zinc-50">
-                                  {tAdmin('completeOrderDetailsTitle', adminLanguage)} #{or.id.replace('order_', '').slice(-6).toUpperCase()}
-                                </h4>
+                            <div className="flex items-start gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={selectedSet.has(or.id)}
+                                onChange={() =>
+                                  setSelectedTerritoryOrderIds((prev) =>
+                                    prev.includes(or.id)
+                                      ? prev.filter((id) => id !== or.id)
+                                      : [...prev, or.id]
+                                  )
+                                }
+                                aria-label={`Select order ${or.id}`}
+                                className="mt-0.5 accent-orange-600 rounded cursor-pointer shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <h4 className="font-extrabold text-zinc-900 dark:text-zinc-50">
+                                    {tAdmin('completeOrderDetailsTitle', adminLanguage)} #{or.id.replace('order_', '').slice(-6).toUpperCase()}
+                                  </h4>
                                 <span className={`text-[8.5px] font-black uppercase px-2 py-0.5 rounded-full ${
                                   isAwaiting
                                     ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30'
@@ -2693,6 +3100,7 @@ export default function AdminPanel() {
                                 {or.customerName} ({or.customerPhone || or.address?.mobileNumber || 'N/A'}) • {restLoc.name} • {Array.isArray(or.items) ? or.items.length : 0} • {or.paymentMethod || 'UPI'}
                                 {or.scheduledTime && <span className="text-orange-500 font-bold block mt-0.5">⏰ {or.scheduledTime}</span>}
                               </p>
+                              </div>
                             </div>
                             <div className="text-right shrink-0">
                               <span className="font-mono font-black text-sm text-zinc-900 dark:text-zinc-50 block">₹{amount}</span>
@@ -2780,6 +3188,29 @@ export default function AdminPanel() {
                                 <CheckCircle2 className="w-3 h-3" /> {tAdmin('markDeliveredBtn', adminLanguage)}
                               </button>
                             )}
+
+                            {!showArchivedTerritoryOrders ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  runTerritoryAction([or.id], 'archive', 'Remove Order Record')
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 font-bold text-[10px] cursor-pointer transition"
+                                title="Remove from Territory Console (preserves receipts & ledgers)"
+                              >
+                                <Trash2 className="w-3 h-3" /> Remove
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  runTerritoryAction([or.id], 'restore', 'Restore Order Record')
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 font-bold text-[10px] cursor-pointer transition"
+                              >
+                                <RotateCcw className="w-3 h-3" /> Restore
+                              </button>
+                            )}
                           </div>
 
                           {/* UPI Transaction Details & Requirement #14: Manual Admin Confirmation */}
@@ -2861,7 +3292,39 @@ export default function AdminPanel() {
                         </div>
                       );
                     })}
-                  </div>
+                          </div>
+
+                          {totalPages > 1 && (
+                            <div className="pt-2 border-t border-slate-100 dark:border-zinc-800 flex items-center justify-between text-xs">
+                              <span className="text-[11px] text-zinc-500 font-mono">
+                                Page {safePage} of {totalPages} ({filteredOrders.length} orders)
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={safePage <= 1}
+                                  onClick={() => setTerritoryPage((p) => Math.max(1, p - 1))}
+                                  className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-40 cursor-pointer"
+                                >
+                                  <ChevronLeft className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={safePage >= totalPages}
+                                  onClick={() =>
+                                    setTerritoryPage((p) => Math.min(totalPages, p + 1))
+                                  }
+                                  className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-40 cursor-pointer"
+                                >
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </>
                 );
               })()}
             </div>
@@ -2874,7 +3337,7 @@ export default function AdminPanel() {
 
         {/* DISHES CATALOG MANAGEMENT */}
         {activeTab === 'catalog' && (
-          user?.role === 'Customer' ? (
+          !canSuperAdminDelete ? (
             <div className="bg-white dark:bg-zinc-900 border rounded-3xl p-6 text-center shadow-sm space-y-4">
               <div className="w-16 h-16 bg-rose-50 dark:bg-rose-950/20 text-rose-500 rounded-full flex items-center justify-center mx-auto border border-rose-100 dark:border-rose-900/50">
                 <ShieldAlert className="w-8 h-8 font-black text-rose-500" />
@@ -2996,6 +3459,7 @@ export default function AdminPanel() {
                         className="w-full bg-slate-50 dark:bg-zinc-800 p-2 rounded-xl border text-xs font-bold"
                       >
                         <option value={VegIndicator.VEG}>VEG</option>
+                        <option value={VegIndicator.EGG}>EGG</option>
                         <option value={VegIndicator.NON_VEG}>NON-VEG</option>
                       </select>
                     </div>
@@ -3014,7 +3478,7 @@ export default function AdminPanel() {
                       />
                       
                       <div className="text-[9px] text-zinc-400 font-bold uppercase mb-1 flex items-center gap-1">
-                        <span>— OR Choose Existing Partner Vendor —</span>
+                        <span>— OR Choose Existing Restaurant —</span>
                       </div>
 
                       <select
@@ -3325,29 +3789,24 @@ export default function AdminPanel() {
                   </p>
                 </div>
                 
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      requestAdminSaveConfirmation({
-                        title: 'Seed Menu to Supabase',
-                        itemType: 'Menu Synchronization (వంటకాల సమన్వయం)',
-                        description: 'Populate Supabase public.food_items database with curated baseline menu dishes?',
-                        onConfirm: async () => {
-                          const res = await seedDishesToSupabase();
-                          if (!res?.success) {
-                            setCatalogFeedback({ text: res?.error || 'Failed to seed catalog.', type: 'error' });
-                          } else {
-                            setCatalogFeedback({ text: res?.message || `Synchronized ${res?.count || 28} dishes.`, type: 'success' });
-                          }
-                        }
-                      });
-                    }}
-                    className="px-2.5 py-1 text-[10px] font-bold bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/20 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-800 rounded-lg transition cursor-pointer"
-                    title="Seed default dishes to Supabase food_items table"
-                  >
-                    📥 Seed Menu to Supabase
-                  </button>
+                <div className="flex items-center gap-2">
+                  {(catalogSyncStatus?.state !== 'idle' || catalogSyncStatus?.lastSavedAt) && (
+                    <span
+                      className={`px-2 py-0.5 text-[10px] font-black rounded-lg border ${
+                        catalogSyncStatus.state === 'saving'
+                          ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800'
+                          : catalogSyncStatus.state === 'error'
+                          ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/30 dark:text-red-300 dark:border-red-800'
+                          : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800'
+                      }`}
+                    >
+                      {catalogSyncStatus.state === 'saving'
+                        ? 'Saving...'
+                        : catalogSyncStatus.state === 'error'
+                        ? 'Save Failed'
+                        : `Saved${catalogSyncStatus.lastSavedAt ? ` · ${new Date(catalogSyncStatus.lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`}
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() => refetchFoodCatalog()}
@@ -3365,31 +3824,13 @@ export default function AdminPanel() {
                   <p className="text-xs font-bold text-zinc-400">Loading dishes from Supabase public.food_items...</p>
                 </div>
               ) : foodCatalog.length === 0 ? (
-                <div className="text-center py-10 bg-slate-50 dark:bg-zinc-800/40 rounded-2xl p-6 space-y-3">
+                <div className="text-center py-10 bg-slate-50 dark:bg-zinc-800/40 rounded-2xl p-6 space-y-2">
                   <p className="text-xs font-bold text-zinc-600 dark:text-zinc-300">
-                    No food items currently found in Supabase public.food_items.
+                    No food items currently saved in Supabase public.food_items.
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      requestAdminSaveConfirmation({
-                        title: 'Seed Initial Menu to Supabase',
-                        itemType: 'Menu Synchronization (వంటకాల ప్రారంభ సమన్వయం)',
-                        description: 'Populate Supabase public.food_items with initial curated menu dishes?',
-                        onConfirm: async () => {
-                          const res = await seedDishesToSupabase();
-                          if (!res?.success) {
-                            setCatalogFeedback({ text: res?.error || 'Failed to seed catalog.', type: 'error' });
-                          } else {
-                            setCatalogFeedback({ text: res?.message || `Synchronized ${res?.count || 28} dishes.`, type: 'success' });
-                          }
-                        }
-                      });
-                    }}
-                    className="px-4 py-2 bg-orange-500 hover:bg-orange-600 text-white font-black text-xs rounded-xl shadow-xs transition active:scale-95 cursor-pointer"
-                  >
-                    📥 Seed Initial Menu to Supabase
-                  </button>
+                  <p className="text-[11px] text-zinc-400">
+                    {foodError || 'Add dishes using the Admin Restaurant & Menu Manager so custom data stays permanently stored without sample resets.'}
+                  </p>
                 </div>
               ) : (
                 <div className="space-y-3.5 max-h-96 overflow-y-auto pr-1">
@@ -3410,6 +3851,10 @@ export default function AdminPanel() {
                               {item.name}
                               {item.vegIndicator === VegIndicator.VEG ? (
                                 <span className="veg-icon shrink-0"><span className="veg-dot" /></span>
+                              ) : item.vegIndicator === VegIndicator.EGG ? (
+                                <span className="w-3.5 h-3.5 border border-amber-500 rounded-xs flex items-center justify-center shrink-0">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                                </span>
                               ) : (
                                 <span className="nonveg-icon shrink-0"><span className="nonveg-dot" /></span>
                               )}
@@ -3582,12 +4027,12 @@ export default function AdminPanel() {
                               disabled={!canSuperAdminDelete}
                               onClick={() => {
                                 if (!canSuperAdminDelete) {
-                                  setCatalogFeedback({ text: 'Access Denied: Only an authorized Super Admin role can delete dishes.', type: 'error' });
+                                  setCatalogFeedback({ text: 'Access Denied: Only an authorized Admin can delete dishes.', type: 'error' });
                                   return;
                                 }
                                 requestAdminSaveConfirmation({
                                   title: `Permanently Delete Dish: "${item.name}"`,
-                                  itemType: 'Dish Removal (Super Admin Only)',
+                                  itemType: 'Dish Removal (Admin Only)',
                                   actionVariant: 'delete',
                                   confirmLabel: 'Delete Dish',
                                   description: `Are you sure you want to permanently delete "${item.name}" (ID: ${item.id}) from Supabase food_items and active menu?`,
@@ -3603,10 +4048,10 @@ export default function AdminPanel() {
                                 });
                               }}
                               className="bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/30 dark:text-rose-400 border border-rose-200 dark:border-rose-800 font-bold text-[10px] px-3 py-1.5 rounded-lg uppercase tracking-wider transition cursor-pointer flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
-                              title={canSuperAdminDelete ? 'Permanently delete dish (Super Admin)' : 'Only Super Admin can delete dishes'}
+                              title={canSuperAdminDelete ? 'Permanently delete dish (Admin)' : 'Only Admin can delete dishes'}
                             >
                               <Trash2 className="w-3 h-3" />
-                              <span>{canSuperAdminDelete ? 'Delete Dish' : 'Super Admin Only'}</span>
+                              <span>{canSuperAdminDelete ? 'Delete Dish' : 'Admin Only'}</span>
                             </button>
 
                             <div className="flex items-center gap-1.5">
@@ -4343,19 +4788,45 @@ export default function AdminPanel() {
               </div>
             </div>
 
-            {/* ISSUE NEW PROMO VOUCHER FORM (DIRECT ADMIN ACCESS) */}
+            {/* CREATE / EDIT PROMO VOUCHER FORM (COMPLETE COUPON MANAGEMENT) */}
             <div className="bg-white dark:bg-zinc-900 p-5 rounded-3xl border border-slate-200/90 dark:border-zinc-800 shadow-sm">
-              <h4 className="text-xs font-black uppercase text-orange-500 mb-3 flex items-center gap-1.5">
-                <Tag className="w-4 h-4" /> {tAdmin('issueNewCouponTitle', adminLanguage)}
-              </h4>
-              
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <h4 className="text-xs font-black uppercase text-orange-500 flex items-center gap-1.5">
+                  <Tag className="w-4 h-4" />
+                  <span>
+                    {editingCouponCode
+                      ? `Editing Promo Code: ${editingCouponCode}`
+                      : tAdmin('issueNewCouponTitle', adminLanguage)}
+                  </span>
+                </h4>
+                {editingCouponCode && (
+                  <button
+                    type="button"
+                    onClick={resetCouponForm}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-[11px] font-bold text-zinc-600 dark:text-zinc-300 cursor-pointer"
+                  >
+                    Cancel Edit
+                  </button>
+                )}
+              </div>
+
               <form onSubmit={handleAddCoupon} className="space-y-3 text-xs">
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                   <div>
-                    <label className="block text-zinc-500 mb-0.5 font-bold">Voucher Code</label>
-                    <input 
-                      type="text" 
-                      required 
+                    <label className="block text-zinc-500 mb-0.5 font-bold">Coupon Title / Name</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Weekend Feast"
+                      value={newCouponName}
+                      onChange={e => setNewCouponName(e.target.value)}
+                      className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs font-semibold outline-none focus:border-orange-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-zinc-500 mb-0.5 font-bold">Voucher Code *</label>
+                    <input
+                      type="text"
+                      required
                       placeholder="e.g. FESTIVE50"
                       value={newCouponCode}
                       onChange={e => setNewCouponCode(e.target.value.toUpperCase())}
@@ -4375,11 +4846,11 @@ export default function AdminPanel() {
                   </div>
                   <div>
                     <label className="block text-zinc-500 mb-0.5 font-bold">
-                      {newCouponType === 'flat' ? 'Discount Amount (₹)' : 'Discount Percentage (%)'}
+                      {newCouponType === 'flat' ? 'Discount Amount (₹)' : 'Discount (%)'}
                     </label>
-                    <input 
-                      type="number" 
-                      required 
+                    <input
+                      type="number"
+                      required
                       min="1"
                       max={newCouponType === 'percentage' ? '100' : '5000'}
                       value={newCouponVal}
@@ -4389,7 +4860,18 @@ export default function AdminPanel() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  <div>
+                    <label className="block text-zinc-500 mb-0.5 font-bold">Max Discount Cap (₹)</label>
+                    <input
+                      type="number"
+                      min="1"
+                      placeholder="Unlimited"
+                      value={newCouponMaxDiscount}
+                      onChange={e => setNewCouponMaxDiscount(e.target.value)}
+                      className="w-full bg-slate-50 dark:bg-zinc-800 p-2 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs font-mono font-bold outline-none focus:border-orange-500"
+                    />
+                  </div>
                   <div>
                     <label className="block text-zinc-500 mb-0.5 font-bold">Min Order (₹)</label>
                     <input
@@ -4397,6 +4879,15 @@ export default function AdminPanel() {
                       min="0"
                       value={newCouponMinOrder}
                       onChange={e => setNewCouponMinOrder(e.target.value)}
+                      className="w-full bg-slate-50 dark:bg-zinc-800 p-2 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs font-mono font-bold outline-none focus:border-orange-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-zinc-500 mb-0.5 font-bold">Start Date (Opt.)</label>
+                    <input
+                      type="date"
+                      value={newCouponStartDate}
+                      onChange={e => setNewCouponStartDate(e.target.value)}
                       className="w-full bg-slate-50 dark:bg-zinc-800 p-2 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs font-mono font-bold outline-none focus:border-orange-500"
                     />
                   </div>
@@ -4410,7 +4901,7 @@ export default function AdminPanel() {
                     />
                   </div>
                   <div>
-                    <label className="block text-zinc-500 mb-0.5 font-bold">Max Uses (Opt.)</label>
+                    <label className="block text-zinc-500 mb-0.5 font-bold">Usage Limit (Opt.)</label>
                     <input
                       type="number"
                       min="1"
@@ -4422,11 +4913,60 @@ export default function AdminPanel() {
                   </div>
                 </div>
 
+                {/* Applicable Restaurants Selector */}
+                {restaurants.length > 0 && (
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200 dark:border-zinc-700 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-zinc-700 dark:text-zinc-200">
+                        Applicable Restaurants ({newCouponRestIds.length === 0 ? 'All Restaurants' : `${newCouponRestIds.length} Selected`})
+                      </span>
+                      {newCouponRestIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setNewCouponRestIds([])}
+                          className="text-[10px] font-bold text-orange-600 cursor-pointer"
+                        >
+                          Reset to All Restaurants
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                      {restaurants.map(rest => {
+                        const selected = newCouponRestIds.includes(String(rest.id));
+                        return (
+                          <label
+                            key={rest.id}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-semibold cursor-pointer transition ${
+                              selected
+                                ? 'bg-orange-50 dark:bg-orange-950/30 border-orange-400 text-orange-700 dark:text-orange-300'
+                                : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={selected}
+                              onChange={() =>
+                                setNewCouponRestIds(prev =>
+                                  prev.includes(String(rest.id))
+                                    ? prev.filter(id => id !== String(rest.id))
+                                    : [...prev, String(rest.id)]
+                                )
+                              }
+                              className="accent-orange-600 rounded"
+                            />
+                            <span>{rest.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-zinc-500 mb-0.5 font-bold">Short Description</label>
-                  <input 
-                    type="text" 
-                    required 
+                  <input
+                    type="text"
+                    required
                     placeholder="e.g. Save flat 20% on all orders above ₹199"
                     value={newCouponDesc}
                     onChange={e => setNewCouponDesc(e.target.value)}
@@ -4434,11 +4974,12 @@ export default function AdminPanel() {
                   />
                 </div>
 
-                <button 
-                  type="submit" 
+                <button
+                  type="submit"
+                  data-testid="admin-save-coupon-btn"
                   className="w-full bg-orange-500 hover:bg-orange-600 active:scale-98 text-white font-bold py-2.5 rounded-xl uppercase tracking-wider transition shadow-sm cursor-pointer"
                 >
-                  Create &amp; Activate Promo Code
+                  {editingCouponCode ? `Save Changes to ${editingCouponCode}` : 'Create & Activate Promo Code'}
                 </button>
               </form>
             </div>
@@ -4450,10 +4991,10 @@ export default function AdminPanel() {
                   <Percent className="w-3.5 h-3.5 text-orange-500" /> Active Promo Codes ({couponsList.length})
                 </h4>
                 {couponsList.length > 0 && (
-                  <span className="text-[10px] text-zinc-400">Pause or remove any promo</span>
+                  <span className="text-[10px] text-zinc-400">Edit, pause, or delete any promo</span>
                 )}
               </div>
-              
+
               {couponsList.length === 0 ? (
                 <div className="py-8 text-center space-y-2 border border-dashed border-slate-200 dark:border-zinc-800 rounded-2xl p-4">
                   <Tag className="w-7 h-7 text-zinc-300 dark:text-zinc-600 mx-auto" />
@@ -4472,28 +5013,46 @@ export default function AdminPanel() {
                 <div className="space-y-2">
                   {couponsList.map(item => {
                     const isPaused = item.isActive === false;
+                    const restScopeCount = Array.isArray(item.applicableRestaurantIds)
+                      ? item.applicableRestaurantIds.length
+                      : 0;
                     return (
-                      <div 
-                        key={item.code} 
-                        className={`p-3 bg-slate-50 dark:bg-zinc-800/80 rounded-2xl flex items-center justify-between border border-slate-200/70 dark:border-zinc-700/60 hover:border-orange-500/40 transition gap-3 ${isPaused ? 'opacity-70' : ''}`}
+                      <div
+                        key={item.code}
+                        data-testid={`admin-coupon-row-${item.code}`}
+                        className={`p-3 bg-slate-50 dark:bg-zinc-800/80 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between border border-slate-200/70 dark:border-zinc-700/60 hover:border-orange-500/40 transition gap-3 ${isPaused ? 'opacity-70' : ''}`}
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-mono font-black text-xs border border-orange-500 text-orange-600 dark:text-orange-400 px-2 py-0.5 rounded bg-white dark:bg-zinc-900 tracking-wider">
                               {item.code}
                             </span>
+                            {item.name && (
+                              <span className="text-xs font-black text-zinc-900 dark:text-zinc-100">
+                                {item.name}
+                              </span>
+                            )}
                             <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-1.5 py-0.5 rounded">
                               {item.discountType === 'flat' ? `₹${item.value} OFF` : `${item.value}% OFF`}
                             </span>
+                            {typeof item.maxDiscount === 'number' && item.maxDiscount > 0 && (
+                              <span className="text-[10px] font-bold text-zinc-600 dark:text-zinc-300 bg-zinc-200/70 dark:bg-zinc-700 px-1.5 py-0.5 rounded">
+                                Cap ₹{item.maxDiscount}
+                              </span>
+                            )}
                             <span className="text-[10px] font-bold text-zinc-500">Min ₹{item.minOrder}</span>
+                            {item.startDate && (
+                              <span className="text-[10px] font-mono text-zinc-400">From {item.startDate}</span>
+                            )}
                             {item.expiryDate && (
                               <span className="text-[10px] font-mono text-zinc-400">Exp {item.expiryDate}</span>
                             )}
-                            {typeof item.maxUses === 'number' && (
-                              <span className="text-[10px] font-mono text-indigo-500">
-                                Uses {item.usedCount || 0}/{item.maxUses}
-                              </span>
-                            )}
+                            <span className="text-[10px] font-mono text-indigo-500">
+                              Uses {item.usedCount || 0}{typeof item.maxUses === 'number' ? `/${item.maxUses}` : ''}
+                            </span>
+                            <span className="text-[10px] font-bold text-zinc-500">
+                              {restScopeCount > 0 ? `${restScopeCount} Rest.` : 'All Restaurants'}
+                            </span>
                           </div>
                           <p className="text-[11px] text-zinc-600 dark:text-zinc-300 mt-1 font-medium truncate">
                             {item.description}
@@ -4501,6 +5060,31 @@ export default function AdminPanel() {
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCouponCode(item.code);
+                              setNewCouponCode(item.code);
+                              setNewCouponName(item.name || '');
+                              setNewCouponType(item.discountType);
+                              setNewCouponVal(String(item.value));
+                              setNewCouponMaxDiscount(
+                                typeof item.maxDiscount === 'number' ? String(item.maxDiscount) : ''
+                              );
+                              setNewCouponMinOrder(String(item.minOrder ?? 0));
+                              setNewCouponStartDate(item.startDate || '');
+                              setNewCouponExpiry(item.expiryDate || '');
+                              setNewCouponMaxUses(
+                                typeof item.maxUses === 'number' ? String(item.maxUses) : ''
+                              );
+                              setNewCouponDesc(item.description || '');
+                              setNewCouponRestIds(item.applicableRestaurantIds || []);
+                            }}
+                            className="text-[11px] px-2.5 py-1.5 rounded-xl font-bold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:border-orange-500 cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <Edit className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => toggleCouponActive(item.code)}
@@ -4512,7 +5096,7 @@ export default function AdminPanel() {
                           >
                             {isPaused ? 'Activate' : 'Pause'}
                           </button>
-                          <button 
+                          <button
                             type="button"
                             disabled={!canManageAdminSettings}
                             onClick={() => {
@@ -4523,20 +5107,21 @@ export default function AdminPanel() {
                               }
                               requestAdminSaveConfirmation({
                                 title: `Delete Promo Code: ${item.code}`,
-                                itemType: 'Coupon Deletion (కూపన్ తొలగింపు)',
+                                itemType: 'Coupon Deletion',
                                 actionVariant: 'delete',
                                 confirmLabel: 'Delete Coupon',
                                 description: `Are you sure you want to permanently remove promo code "${item.code}"?`,
                                 onConfirm: () => {
                                   removeCoupon(item.code);
+                                  if (editingCouponCode === item.code) resetCouponForm();
                                 }
                               });
                             }}
                             className="text-xs bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 px-2.5 py-1.5 rounded-xl font-bold transition flex items-center gap-1 shrink-0 cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
-                            title={canManageAdminSettings ? `Clear promo code ${item.code}` : "Admin access required"}
+                            title={canManageAdminSettings ? `Delete promo code ${item.code}` : 'Admin access required'}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            <span>Clear</span>
+                            <span>Delete</span>
                           </button>
                         </div>
                       </div>
@@ -5158,7 +5743,7 @@ export default function AdminPanel() {
                           <SuperAdminGuard
                             fallback={
                               <button type="button" disabled className="w-full bg-zinc-300 dark:bg-zinc-800 text-zinc-400 font-extrabold uppercase py-1.5 rounded-lg text-[8px] tracking-wide">
-                                Locked - Super Admin clearance Required
+                                Locked - Admin clearance Required
                               </button>
                             }
                           >
@@ -5220,7 +5805,7 @@ export default function AdminPanel() {
                             <SuperAdminGuard 
                               fallback={
                                 <span className="text-[8.5px] bg-zinc-100 dark:bg-zinc-800 text-zinc-400 font-bold px-2 py-1 rounded">
-                                  🔒 Locked - Super Admin clearance Required
+                                  🔒 Locked - Admin clearance Required
                                 </span>
                               }
                             >

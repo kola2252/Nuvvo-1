@@ -11,7 +11,7 @@ import {
   ShoppingBag, CheckCircle, Clock, Truck, ChefHat, XCircle, 
   ChevronDown, ChevronUp, Download, RotateCcw, Star, ShieldCheck,
   AlertCircle, Database, Sparkles, Filter, FileText, Trash2, AlertTriangle,
-  X, Eye, Receipt, Info, Check, ArrowUpDown, Flame, Bike, Package, UserCheck
+  X, Eye, Receipt, Info, Check, ArrowUpDown, Flame, Bike, Package, UserCheck, Store
 } from 'lucide-react';
 import { Order, OrderStatus } from '../types';
 import { fetchUserOrdersFromSupabase } from '../services/supabaseOrders';
@@ -505,7 +505,7 @@ function OrderHistoryScreen() {
 
   if (!user) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-24 pt-6 px-4">
+      <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-[calc(var(--nuvvo-bottom-nav-height,68px)+36px)] pt-6 px-4">
         <div className="max-w-md mx-auto bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-8 text-center shadow-sm space-y-4">
           <div className="w-16 h-16 rounded-2xl bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/40 flex items-center justify-center mx-auto text-orange-500">
             <History className="w-8 h-8" />
@@ -527,7 +527,7 @@ function OrderHistoryScreen() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50/70 dark:bg-zinc-950 pb-28 pt-4 px-3 sm:px-6">
+    <div className="min-h-screen bg-slate-50/70 dark:bg-zinc-950 pb-[calc(var(--nuvvo-bottom-nav-height,68px)+36px)] pt-4 px-3 sm:px-6">
       <div className="max-w-5xl mx-auto space-y-4">
         
         {/* Top Header Card */}
@@ -798,6 +798,12 @@ function OrderHistoryScreen() {
                       submitted: !!order.deliveryPartnerRating
                     };
 
+                    const orderRestName =
+                      order.restaurantName ||
+                      restaurants.find(
+                        (r) => String(r.id) === String(order.restaurantId || order.items?.[0]?.foodItem?.restaurantId || '')
+                      )?.name;
+
                     return (
                       <motion.div
                         key={order.id}
@@ -824,7 +830,7 @@ function OrderHistoryScreen() {
                     title="Click to view full order details"
                   >
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
                         {/* Visual Status Icon Tile */}
                         <div
                           className={`relative w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 shadow-2xs ${badge.bg} ${badge.text} ${badge.border}`}
@@ -840,14 +846,22 @@ function OrderHistoryScreen() {
                           )}
                         </div>
 
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-xs font-black text-zinc-900 dark:text-zinc-100 group-hover:text-orange-600 transition">
-                            #{order.id.replace('order_', 'ORD-').slice(-8).toUpperCase()}
-                          </span>
-                          {relativeTime && (
-                            <span className="text-[10px] text-zinc-400 font-bold bg-slate-200/70 dark:bg-zinc-800 px-2 py-0.5 rounded-full">
-                              {relativeTime}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono text-xs font-black text-zinc-900 dark:text-zinc-100 group-hover:text-orange-600 transition">
+                              #{order.id.replace('order_', 'ORD-').slice(-8).toUpperCase()}
                             </span>
+                            {relativeTime && (
+                              <span className="text-[10px] text-zinc-400 font-bold bg-slate-200/70 dark:bg-zinc-800 px-2 py-0.5 rounded-full">
+                                {relativeTime}
+                              </span>
+                            )}
+                          </div>
+                          {orderRestName && (
+                            <p className="text-[11px] font-bold text-orange-600 dark:text-orange-400 flex items-center gap-1 mt-0.5 truncate">
+                              <Store className="w-3 h-3 shrink-0" />
+                              <span className="truncate">{orderRestName}</span>
+                            </p>
                           )}
                         </div>
                       </div>
@@ -1390,6 +1404,25 @@ function OrderHistoryScreen() {
                           #{selectedOrderForModal.id.replace('order_', 'ORD-').slice(-8).toUpperCase()}
                         </span>
                       </h2>
+                      {(() => {
+                        const modalRestName =
+                          selectedOrderForModal.restaurantName ||
+                          restaurants.find(
+                            (r) =>
+                              String(r.id) ===
+                              String(
+                                selectedOrderForModal.restaurantId ||
+                                  selectedOrderForModal.items?.[0]?.foodItem?.restaurantId ||
+                                  ''
+                              )
+                          )?.name;
+                        return modalRestName ? (
+                          <p className="text-[11px] font-bold text-orange-600 dark:text-orange-400 flex items-center gap-1 mt-0.5">
+                            <Store className="w-3 h-3 shrink-0" />
+                            <span>{modalRestName}</span>
+                          </p>
+                        ) : null;
+                      })()}
                       <p className="text-[11px] text-zinc-400 font-mono mt-0.5">
                         {formatTimestamp(selectedOrderForModal.date)}
                       </p>

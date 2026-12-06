@@ -157,7 +157,13 @@ export function mapSupabaseRowToOrder(row: any): Order {
     hiddenByCustomer: Boolean(row.hidden_by_customer || row.hiddenByCustomer || checkoutData.hiddenByCustomer),
     receiptArchived: Boolean(row.receipt_archived || row.receiptArchived || checkoutData.receiptArchived),
     receiptArchivedAt: row.receipt_archived_at || row.receiptArchivedAt || checkoutData.receiptArchivedAt || undefined,
-    receiptArchivedBy: row.receipt_archived_by || row.receiptArchivedBy || checkoutData.receiptArchivedBy || undefined
+    receiptArchivedBy: row.receipt_archived_by || row.receiptArchivedBy || checkoutData.receiptArchivedBy || undefined,
+    reportArchived: Boolean(row.report_archived || row.reportArchived || checkoutData.reportArchived),
+    reportArchivedAt: row.report_archived_at || row.reportArchivedAt || checkoutData.reportArchivedAt || undefined,
+    reportArchivedBy: row.report_archived_by || row.reportArchivedBy || checkoutData.reportArchivedBy || undefined,
+    territoryArchived: Boolean(row.territory_archived || row.territoryArchived || checkoutData.territoryArchived),
+    territoryArchivedAt: row.territory_archived_at || row.territoryArchivedAt || checkoutData.territoryArchivedAt || undefined,
+    territoryArchivedBy: row.territory_archived_by || row.territoryArchivedBy || checkoutData.territoryArchivedBy || undefined
   };
 }
 

@@ -30,21 +30,29 @@ export function mapSupabaseRowToFoodItem(row: SupabaseFoodRow): FoodItem {
   const lowerCat = cat.toLowerCase();
   const lowerName = String(row.name || '').toLowerCase();
 
-  // Infer veg indicator if not directly stored in table
+  const rawVeg = String(row.veg_indicator ?? row.vegIndicator ?? '').trim().toLowerCase();
+  const isExplicitEgg = rawVeg === 'egg';
   const isVeg =
-    row.veg_indicator === 'Veg' ||
-    row.vegIndicator === 'Veg' ||
-    (lowerCat.includes('veg') && !lowerCat.includes('non')) ||
-    lowerName.includes('paneer') ||
-    lowerName.includes('veg') ||
-    lowerName.includes('dal') ||
-    lowerName.includes('idli') ||
-    lowerName.includes('dosa');
+    !isExplicitEgg &&
+    (rawVeg === 'veg' ||
+      (rawVeg === '' &&
+        ((lowerCat.includes('veg') && !lowerCat.includes('non')) ||
+          lowerName.includes('paneer') ||
+          lowerName.includes('veg') ||
+          lowerName.includes('dal') ||
+          lowerName.includes('idli') ||
+          lowerName.includes('dosa'))));
+
+  const resolvedVegIndicator: VegIndicator = isExplicitEgg
+    ? VegIndicator.EGG
+    : isVeg
+    ? VegIndicator.VEG
+    : VegIndicator.NON_VEG;
 
   return {
     id: String(row.id),
     name: String(row.name || 'Specialty Dish'),
-    description: String(row.description || ''),
+    description: row.description ? String(row.description).trim() : '',
     price: Number(row.price) || 0,
     category: cat,
     subcategory: row.subcategory || 'Classic Signature',
@@ -52,7 +60,7 @@ export function mapSupabaseRowToFoodItem(row: SupabaseFoodRow): FoodItem {
     image_url: imageUrl,
     is_available: isAvailable,
     isAvailable: isAvailable,
-    vegIndicator: isVeg ? VegIndicator.VEG : VegIndicator.NON_VEG,
+    vegIndicator: resolvedVegIndicator,
     rating: Number(row.rating) || 4.7,
     reviewsCount: Number(row.reviews_count) || 24,
     prepTime: Number(row.prep_time) || 20,
@@ -85,7 +93,8 @@ export function mapFoodItemToSupabaseRow(item: Partial<FoodItem>): Partial<Supab
       : true;
 
   const imageUrl = item.image_url || item.image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600&auto=format&fit=crop&q=80';
-  const isVeg = item.vegIndicator === VegIndicator.VEG || String(item.vegIndicator || '').toLowerCase() === 'veg';
+  const rawVeg = String(item.vegIndicator || '').toLowerCase();
+  const mappedVeg = rawVeg === 'egg' ? 'Egg' : rawVeg === 'veg' ? 'Veg' : 'NonVeg';
 
   return {
     ...(item.id ? { id: String(item.id) } : {}),
@@ -96,7 +105,7 @@ export function mapFoodItemToSupabaseRow(item: Partial<FoodItem>): Partial<Supab
     subcategory: item.subcategory ? String(item.subcategory).trim() : 'Classic',
     image_url: imageUrl,
     is_available: isAvailable,
-    veg_indicator: isVeg ? 'Veg' : 'NonVeg',
+    veg_indicator: mappedVeg,
     rating: Number(item.rating) || 4.8,
     reviews_count: Number(item.reviewsCount) || 12,
     prep_time: Number(item.prepTime) || 20,
@@ -117,36 +126,40 @@ export async function getFoodItemsFromSupabase(force: boolean = false): Promise<
     queryKey: QUERY_KEYS.FOOD_ITEMS,
     staleTime: force ? 0 : STALE_TIMES.FOOD_CATALOG, // 2 minutes
     queryFn: async () => {
+      let lastError: any = null;
       try {
         const { data, error } = await supabase
           .from('food_items')
           .select('*')
           .order('created_at', { ascending: false });
 
-        if (error) {
-          console.warn('Supabase getFoodItems notice:', error?.message || error);
-          // Seamlessly fall back to server API endpoint (/api/dishes) with cache
-          try {
-            const apiData = await fetchWithCache<FoodItem[]>('/api/dishes', undefined, { staleTime: STALE_TIMES.FOOD_CATALOG });
-            if (Array.isArray(apiData) && apiData.length > 0) {
-              return { data: apiData, error: null };
-            }
-          } catch {}
-          return { data: null, error: null };
+        if (!error && Array.isArray(data)) {
+          const mapped = data.map(mapSupabaseRowToFoodItem);
+          return { data: mapped, error: null };
         }
-
-        const mapped = (data || []).map(mapSupabaseRowToFoodItem);
-        return { data: mapped, error: null };
+        if (error) {
+          lastError = error;
+          console.warn('Supabase getFoodItems notice:', error?.message || error);
+        }
       } catch (err: any) {
+        lastError = err;
         console.warn('Notice querying Supabase food_items table:', err?.message || err);
-        try {
-          const apiData = await fetchWithCache<FoodItem[]>('/api/dishes', undefined, { staleTime: STALE_TIMES.FOOD_CATALOG });
-          if (Array.isArray(apiData) && apiData.length > 0) {
-            return { data: apiData, error: null };
-          }
-        } catch {}
-        return { data: null, error: null };
       }
+
+      // Fall back cleanly to authoritative persistent server store (/api/dishes)
+      try {
+        const apiData = await fetchWithCache<any>('/api/dishes', undefined, { staleTime: force ? 0 : STALE_TIMES.FOOD_CATALOG });
+        if (Array.isArray(apiData)) {
+          return { data: apiData.map(mapSupabaseRowToFoodItem), error: null };
+        }
+      } catch (apiErr: any) {
+        lastError = lastError || apiErr;
+      }
+
+      return {
+        data: null,
+        error: lastError || new Error('Connection warning: unable to reach Supabase database.')
+      };
     }
   });
 }
@@ -159,14 +172,17 @@ export function invalidateFoodCache() {
 }
 
 /**
- * Insert a new food item into Supabase public.food_items with server sync fallback.
+ * Insert a new food item into Supabase public.food_items via authenticated backend or Supabase client.
+ * Never returns synthetic fallback data when persistence fails.
  */
 export async function insertFoodItemToSupabase(item: Partial<FoodItem>): Promise<{
   data: FoodItem | null;
   error: any | null;
 }> {
   invalidateFoodCache();
-  // First attempt: Server API which manages Supabase insertion and persistent storage
+  let lastError: any = null;
+
+  // First attempt: Server API which verifies Super Admin auth, Supabase write, and persistent store
   try {
     const token = getStoredAuthToken();
     const res = await fetch('/api/admin/dishes', {
@@ -178,18 +194,20 @@ export async function insertFoodItemToSupabase(item: Partial<FoodItem>): Promise
       body: JSON.stringify(item)
     });
 
-    if (res.ok) {
-      const json = await res.json();
-      if (json.success && json.dish) {
-        invalidateFoodCache();
-        return { data: mapSupabaseRowToFoodItem(json.dish), error: null };
-      }
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success && json?.dish) {
+      invalidateFoodCache();
+      return { data: mapSupabaseRowToFoodItem(json.dish), error: null };
     }
-  } catch (apiErr) {
-    console.warn('API dish insert deferred, attempting direct Supabase write:', apiErr);
+    if (json?.error) {
+      lastError = json.error;
+    }
+  } catch (apiErr: any) {
+    lastError = apiErr?.message || 'Network request failed while saving dish.';
+    console.warn('API dish insert notice:', apiErr);
   }
 
-  // Second attempt: Direct Supabase client write
+  // Second attempt only if local backend returned non-auth/network unavailability
   try {
     const payload = mapFoodItemToSupabaseRow(item);
     const { data, error } = await supabase
@@ -201,39 +219,21 @@ export async function insertFoodItemToSupabase(item: Partial<FoodItem>): Promise
       invalidateFoodCache();
       return { data: mapSupabaseRowToFoodItem(data[0]), error: null };
     }
+    if (error) {
+      lastError = lastError || error.message;
+    }
   } catch (err: any) {
-    console.warn('Direct Supabase upsert notice:', err?.message);
+    lastError = lastError || err?.message;
   }
 
-  // Resilient fallback dish object to guarantee UI continuity
-  const fallbackItem: FoodItem = {
-    id: item.id || `dish_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-    name: item.name || 'Specialty Dish',
-    description: item.description || '',
-    price: Number(item.price) || 0,
-    category: item.category || 'Specialty',
-    subcategory: item.subcategory || 'Classic',
-    image: item.image || item.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600',
-    image_url: item.image_url || item.image,
-    isAvailable: item.isAvailable !== false && item.is_available !== false,
-    is_available: item.isAvailable !== false && item.is_available !== false,
-    vegIndicator: item.vegIndicator || VegIndicator.VEG,
-    rating: item.rating || 4.8,
-    reviewsCount: item.reviewsCount || 12,
-    prepTime: item.prepTime || 20,
-    ingredients: item.ingredients || ['Fresh native produce', 'Chef secret spices'],
-    spiceLevel: item.spiceLevel || 'Medium',
-    reviews: [],
-    restaurantId: item.restaurantId || 'rest_1',
-    created_at: new Date().toISOString()
+  return {
+    data: null,
+    error: lastError || 'Failed to save dish to database. Previous menu items preserved.'
   };
-
-  invalidateFoodCache();
-  return { data: fallbackItem, error: null };
 }
 
 /**
- * Update an existing food item in Supabase public.food_items with server sync fallback.
+ * Update an existing food item in Supabase public.food_items with honest failure reporting.
  */
 export async function updateFoodItemInSupabase(
   id: string,
@@ -242,6 +242,7 @@ export async function updateFoodItemInSupabase(
   data: FoodItem | null;
   error: any | null;
 }> {
+  let lastError: any = null;
   // First attempt: Server API endpoint
   try {
     const token = getStoredAuthToken();
@@ -254,14 +255,17 @@ export async function updateFoodItemInSupabase(
       body: JSON.stringify(updatedFields)
     });
 
-    if (res.ok) {
-      const json = await res.json();
-      if (json.success && json.dish) {
-        return { data: mapSupabaseRowToFoodItem(json.dish), error: null };
-      }
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success && json?.dish) {
+      invalidateFoodCache();
+      return { data: mapSupabaseRowToFoodItem(json.dish), error: null };
     }
-  } catch (apiErr) {
-    console.warn('API dish update deferred, attempting direct Supabase update:', apiErr);
+    if (json?.error) {
+      lastError = json.error;
+    }
+  } catch (apiErr: any) {
+    lastError = apiErr?.message || 'Network request failed while updating dish.';
+    console.warn('API dish update notice:', apiErr);
   }
 
   // Second attempt: Direct Supabase client
@@ -291,72 +295,58 @@ export async function updateFoodItemInSupabase(
       invalidateFoodCache();
       return { data: mapSupabaseRowToFoodItem(data[0]), error: null };
     }
+    if (error) {
+      lastError = lastError || error.message;
+    }
   } catch (err: any) {
-    console.warn('Direct Supabase update notice:', err?.message);
+    lastError = lastError || err?.message;
   }
 
-  return { data: null, error: null };
+  return {
+    data: null,
+    error: lastError || 'Failed to update dish in database. Previous dish data preserved.'
+  };
 }
 
 /**
- * Delete a food item from Supabase public.food_items with server sync fallback.
+ * Delete a food item from Supabase public.food_items and server store.
  */
 export async function deleteFoodItemFromSupabase(id: string): Promise<{
   success: boolean;
   error: any | null;
 }> {
   invalidateFoodCache();
+  let apiSuccess = false;
+  let lastError: any = null;
   try {
     const token = getStoredAuthToken();
-    await fetch(`/api/admin/dishes/${id}`, {
+    const res = await fetch(`/api/admin/dishes/${id}`, {
       method: 'DELETE',
       headers: {
         'Authorization': `Bearer ${token}`
       }
     });
-  } catch {}
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success) {
+      apiSuccess = true;
+    } else if (json?.error) {
+      lastError = json.error;
+    }
+  } catch (err: any) {
+    lastError = err?.message;
+  }
 
   try {
-    await supabase
+    const { error } = await supabase
       .from('food_items')
       .delete()
       .eq('id', id);
+    if (!error) apiSuccess = true;
+    else if (!apiSuccess) lastError = lastError || error.message;
   } catch {}
 
   invalidateFoodCache();
-  return { success: true, error: null };
-}
-
-/**
- * Bulk seed food items into Supabase public.food_items.
- */
-export async function seedFoodItemsToSupabase(items: FoodItem[]): Promise<{
-  count: number;
-  error: any | null;
-}> {
-  invalidateFoodCache();
-  try {
-    const payload = items.map((item, idx) => ({
-      ...mapFoodItemToSupabaseRow(item),
-      id: String(item.id || `dish_seed_${idx + 1}`)
-    }));
-    const { data, error } = await supabase
-      .from('food_items')
-      .upsert(payload, { onConflict: 'id' })
-      .select();
-
-    if (error) {
-      console.warn('Supabase seedFoodItems notice:', error.message);
-      return { count: 0, error };
-    }
-
-    invalidateFoodCache();
-    return { count: data?.length || 0, error: null };
-  } catch (err: any) {
-    console.warn('Supabase seedFoodItems exception:', err.message);
-    invalidateFoodCache();
-    return { count: 0, error: err };
-  }
+  return { success: apiSuccess, error: apiSuccess ? null : (lastError || 'Failed to delete dish') };
 }
 
 export const LIVE_FOOD_SYNC_CHANNEL = 'nuvo_food_items_live_sync';
@@ -395,6 +385,26 @@ export async function broadcastFoodMutation(
     });
   } catch (err) {
     console.warn('Realtime broadcast emission notice:', err);
+  }
+}
+
+/**
+ * Broadcast an instant category configuration update across connected customer & admin clients.
+ */
+export async function broadcastCategoriesMutation(categories: any[]): Promise<void> {
+  try {
+    const channel = supabase.channel(LIVE_FOOD_SYNC_CHANNEL);
+    await channel.send({
+      type: 'broadcast',
+      event: 'categories_mutation',
+      payload: {
+        categories,
+        senderSessionId: CLIENT_SESSION_ID,
+        timestamp: Date.now()
+      }
+    });
+  } catch (err) {
+    console.warn('Realtime category broadcast notice:', err);
   }
 }
 
@@ -441,7 +451,7 @@ export async function broadcastRestaurantMutation(
       }
     });
   } catch (err) {
-    console.warn('Realtime restaurant broadcast emission notice:', err);
+    console.warn('Realtime restaurant broadcast notice:', err);
   }
 }
 
@@ -465,7 +475,7 @@ export async function broadcastHotelMutation(
       }
     });
   } catch (err) {
-    console.warn('Realtime hotel broadcast emission notice:', err);
+    console.warn('Realtime hotel broadcast notice:', err);
   }
 }
 

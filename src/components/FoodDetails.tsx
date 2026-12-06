@@ -6,12 +6,12 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { motion } from 'motion/react';
-import { Star, Clock, X, Flame, ShieldAlert, BadgeInfo, CheckCircle, Sparkles, ChevronLeft } from 'lucide-react';
+import { Star, Clock, X, Flame, ShieldAlert, BadgeInfo, CheckCircle, Sparkles, ChevronLeft, Store } from 'lucide-react';
 import { VegIndicator } from '../types';
 import { queryClient } from '../utils/apiCache';
 
 function FoodDetails() {
-  const { selectedFoodItem, setSelectedFoodItem, addToCart, cart, updateCartQuantity } = useApp();
+  const { selectedFoodItem, setSelectedFoodItem, addToCart, cart, updateCartQuantity, restaurants } = useApp();
   const [spice, setSpice] = useState<'None' | 'Medium' | 'High'>('Medium');
   const [extraCheese, setExtraCheese] = useState(false);
   const [addedNotice, setAddedNotice] = useState(false);
@@ -150,6 +150,8 @@ function FoodDetails() {
           <span className="absolute bottom-3 left-4 shadow-md bg-white p-1 rounded-lg flex items-center justify-center">
             {selectedFoodItem.vegIndicator === VegIndicator.VEG ? (
               <span className="veg-icon"><span className="veg-dot" /></span>
+            ) : selectedFoodItem.vegIndicator === VegIndicator.EGG ? (
+              <span className="w-4 h-4 border-2 border-amber-500 rounded-sm flex items-center justify-center"><span className="w-2 h-2 rounded-full bg-amber-500" /></span>
             ) : (
               <span className="nonveg-icon"><span className="nonveg-dot" /></span>
             )}
@@ -159,11 +161,24 @@ function FoodDetails() {
         {/* Content body (Scrollable) */}
         <div className="p-5 overflow-y-auto space-y-5 flex-1">
           <div>
-            <div className="flex items-center justify-between pb-3 border-b border-slate-50 dark:border-zinc-800">
-              <h2 className="text-xl font-black text-zinc-900 dark:text-zinc-50 tracking-tight leading-snug">
-                {selectedFoodItem.name}
-              </h2>
-              <div className="flex items-center gap-1 bg-amber-500/10 px-2 py-1 rounded-lg text-xs font-bold text-amber-700 dark:text-amber-400">
+            <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-50 dark:border-zinc-800">
+              <div className="min-w-0">
+                <h2 className="text-xl font-black text-zinc-900 dark:text-zinc-50 tracking-tight leading-snug">
+                  {selectedFoodItem.name}
+                </h2>
+                {(() => {
+                  const dishRest = selectedFoodItem.restaurantId
+                    ? restaurants.find((r) => String(r.id) === String(selectedFoodItem.restaurantId))
+                    : undefined;
+                  return dishRest?.name ? (
+                    <p className="text-xs font-bold text-orange-600 dark:text-orange-400 flex items-center gap-1 mt-1 truncate">
+                      <Store className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{dishRest.name}</span>
+                    </p>
+                  ) : null;
+                })()}
+              </div>
+              <div className="flex items-center gap-1 bg-amber-500/10 px-2 py-1 rounded-lg text-xs font-bold text-amber-700 dark:text-amber-400 shrink-0">
                 <Star className="w-3.5 h-3.5 fill-amber-500" /> {selectedFoodItem.rating}
               </div>
             </div>

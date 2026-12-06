@@ -9,7 +9,7 @@ import { motion } from 'motion/react';
 import { 
   ShoppingBag, Trash2, Plus, Minus, Tag, Check, ArrowRight, MapPin, 
   Wallet, FileText, ChevronRight, ChevronLeft, X, PhoneCall, AlertTriangle, Coins, Sparkles,
-  Calendar, Clock, PlusCircle, RefreshCw, Camera, Award, CreditCard, MessageSquare, ShieldCheck
+  Calendar, Clock, PlusCircle, RefreshCw, Camera, Award, CreditCard, MessageSquare, ShieldCheck, Store
 } from 'lucide-react';
 import AddressSelectorModal from './AddressSelectorModal';
 import QRCodeScannerModal from './QRCodeScannerModal';
@@ -17,6 +17,7 @@ import PaymentMethodScreen from './PaymentMethodScreen';
 import { PaymentMethodType } from '../types';
 import { getActiveAuthToken } from '../utils/supabase/client';
 import { getUserScopedItem } from '../utils/userScopedStorage';
+import { getPreferredScheduleMode, setPreferredScheduleMode } from '../utils/customerPreferences';
 
 export default function CartScreen() {
   const { 
@@ -71,7 +72,13 @@ export default function CartScreen() {
   const savedUPIs = user?.id ? getUserScopedItem<any[]>(user.id, 'saved_upis', []) : [];
 
   // Scheduling states
-  const [scheduleMode, setScheduleMode] = useState<'ASAP' | 'SCHEDULED'>('ASAP');
+  const [scheduleMode, setScheduleModeState] = useState<'ASAP' | 'SCHEDULED'>(() =>
+    getPreferredScheduleMode()
+  );
+  const setScheduleMode = (mode: 'ASAP' | 'SCHEDULED') => {
+    setScheduleModeState(mode);
+    setPreferredScheduleMode(mode);
+  };
   
   // Calculate relative dates beautifully
   const todayISO = new Date().toISOString().split('T')[0];
@@ -153,7 +160,12 @@ export default function CartScreen() {
   let discount = 0;
   if (appliedCoupon) {
     if (appliedCoupon.discountType === 'percentage') {
-      discount = Math.min(100, Math.round(subtotal * (appliedCoupon.value / 100)));
+      const rawPercentageDiscount = Math.round(subtotal * (appliedCoupon.value / 100));
+      const cappedByMax =
+        appliedCoupon.maxDiscount && appliedCoupon.maxDiscount > 0
+          ? Math.min(appliedCoupon.maxDiscount, rawPercentageDiscount)
+          : rawPercentageDiscount;
+      discount = Math.min(subtotal, cappedByMax);
     } else {
       discount = Math.min(subtotal, appliedCoupon.value);
     }
@@ -535,7 +547,7 @@ export default function CartScreen() {
       initial={{ opacity: 0, x: 35 }}
       animate={{ opacity: 1, x: 0 }}
       transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-      className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-32 transition-colors duration-300"
+      className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-[calc(var(--nuvvo-bottom-nav-height,68px)+44px)] transition-colors duration-300"
     >
       
       {/* Header */}
@@ -570,9 +582,17 @@ export default function CartScreen() {
         {/* CART ITEMS LIST */}
         <div className="bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800 rounded-3xl p-4 shadow-sm space-y-4">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-xs font-bold font-mono tracking-widest text-zinc-400 uppercase">
-              Items Selected ({cart.reduce((acc, c) => acc + c.quantity, 0)})
-            </h3>
+            <div>
+              <h3 className="text-xs font-bold font-mono tracking-widest text-zinc-400 uppercase">
+                Items Selected ({cart.reduce((acc, c) => acc + c.quantity, 0)})
+              </h3>
+              {cartRestaurant?.name && (
+                <p className="text-xs font-extrabold text-orange-600 dark:text-orange-400 flex items-center gap-1 mt-0.5">
+                  <Store className="w-3.5 h-3.5 shrink-0" />
+                  <span>{cartRestaurant.name}</span>
+                </p>
+              )}
+            </div>
             {confirmClearCart ? (
               <div className="flex items-center gap-1.5">
                 <button
@@ -606,7 +626,12 @@ export default function CartScreen() {
           </div>
           
           <div className="divide-y divide-slate-100 dark:divide-zinc-800 space-y-3">
-            {cart.map((item, idx) => (
+            {cart.map((item, idx) => {
+              const itemRestaurant = item.foodItem.restaurantId
+                ? restaurants.find((r) => String(r.id) === String(item.foodItem.restaurantId))
+                : undefined;
+
+              return (
               <div key={`${item.foodItem.id}_${idx}`} className="flex items-start gap-3 pt-3 first:pt-0">
                 <img 
                   src={item.foodItem.image} 
@@ -622,7 +647,10 @@ export default function CartScreen() {
                   >
                     {item.foodItem.name}
                   </h4>
-                  <p className="text-[9px] text-zinc-400 uppercase font-mono mt-0.5">{item.foodItem.category}</p>
+                  <p className="text-[10px] text-zinc-500 dark:text-zinc-400 font-semibold mt-0.5 truncate">
+                    {itemRestaurant?.name ? `${itemRestaurant.name} • ` : ''}
+                    <span className="uppercase font-mono text-[9px] text-zinc-400">{item.foodItem.category}</span>
+                  </p>
                   
                   {/* Customization options listed */}
                   {Object.keys(item.selectedCustomizations).length > 0 && (
@@ -670,7 +698,8 @@ export default function CartScreen() {
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 

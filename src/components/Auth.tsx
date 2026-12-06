@@ -15,7 +15,7 @@ import NuvvoLogo from './NuvvoLogo';
 import ForgotPassword from './ForgotPassword';
 import { translations } from '../utils/translations';
 import { getAuthPersistencePreference } from '../utils/supabase/client';
-import { normalizeAdminPhoneDigits, normalizeAdminPhoneInput } from '../config/authConfig';
+import { normalizeAdminPhoneDigits, normalizeAdminPhoneInput, isSuperAdminRole } from '../config/authConfig';
 
 type AuthStep = 
   | 'customer_login'           // Username or Email + Password
@@ -486,10 +486,11 @@ export default function Auth() {
 
     if (res.success) {
       setAdminPinCode('');
+      const isSuper = !res.role || isSuperAdminRole(res.role);
       try {
-        localStorage.setItem('nuvvo_admin_target_tab', 'settings');
+        localStorage.setItem('nuvvo_admin_target_tab', isSuper ? 'restaurants' : 'settings');
       } catch {}
-      setCurrentPage('admin');
+      setCurrentPage(isSuper ? 'super-admin' : 'admin');
     } else {
       setErrorMsg(res.error || 'Incorrect Master Code or unauthorized administrator mobile number.');
     }
@@ -1224,13 +1225,13 @@ export default function Auth() {
             <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
               <div className="text-center mb-5">
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider mb-2 font-mono bg-rose-50 text-rose-600 border border-rose-200 dark:bg-rose-950/40 dark:border-rose-900/40">
-                  🛡️ Administrator Access Gateway
+                  🛡️ Admin Access Gateway
                 </div>
                 <h3 className="text-lg font-black text-zinc-900 dark:text-zinc-50">
                   Admin Master Code Login
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Enter your registered administrator mobile number and Master Code to open Admin Settings.
+                  Enter your authorized Admin mobile number and Master Code to open the unified dashboard.
                 </p>
               </div>
 
@@ -1238,7 +1239,7 @@ export default function Auth() {
                 {/* Registered Administrator Mobile Number (never prefilled) */}
                 <div>
                   <label htmlFor="admin-phone-input" className="block text-[10px] font-black text-zinc-500 uppercase tracking-wider mb-1">
-                    Administrator Mobile Number
+                    Admin Mobile Number
                   </label>
                   <div className="relative">
                     <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 font-bold font-mono text-sm">+91</span>
@@ -1301,20 +1302,20 @@ export default function Auth() {
                   className="w-full bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 disabled:opacity-60 text-white py-3.5 rounded-2xl font-black text-sm transition-all shadow-md shadow-rose-600/20 cursor-pointer active:scale-98 flex items-center justify-center gap-2"
                 >
                   <ShieldCheck className="w-4 h-4" />
-                  <span>{isLoading ? 'Verifying Master Code...' : 'Sign In & Open Admin Settings'}</span>
+                  <span>{isLoading ? 'Verifying Master Code...' : 'Sign In & Open Admin Dashboard'}</span>
                 </button>
               </form>
             </motion.div>
           )}
 
           {/* ========================================================= */}
-          {/* STEP: PARTNER & FRANCHISE PHONE ENTRY                     */}
+          {/* STEP: FRANCHISE PHONE ENTRY                               */}
           {/* ========================================================= */}
           {step === 'partner_phone' && (roleOption === 'Delivery Partner' || roleOption === 'Franchise') && (
             <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
               <div className="text-center mb-5">
                 <h3 className="text-lg font-black text-zinc-900 dark:text-zinc-50">
-                  {roleOption === 'Delivery Partner' ? 'Rider Delivery Portal' : 'Cloud Kitchen Franchise'}
+                  Cloud Kitchen Franchise
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
                   Enter your registered mobile number to receive an OTP

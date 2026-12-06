@@ -88,7 +88,17 @@ const LANGUAGE_OPTIONS: Array<{
 const DEFAULT_LANG_PREF: AiChatLanguagePref = { mode: 'auto', customLanguage: '' };
 
 function DesktopSupportWidgets() {
-  const { clickToWhatsAppSupport, user } = useApp();
+  const { clickToWhatsAppSupport, user, cart, currentPage } = useApp();
+  const [hasBottomMenuBar, setHasBottomMenuBar] = useState(false);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<{ active?: boolean }>).detail;
+      setHasBottomMenuBar(Boolean(detail?.active));
+    };
+    window.addEventListener('nuvvo:restaurant-menu-state', handler as EventListener);
+    return () => window.removeEventListener('nuvvo:restaurant-menu-state', handler as EventListener);
+  }, []);
 
   const userScopeKey = useMemo(() => {
     if (user?.id) return `uid_${String(user.id).trim()}`;
@@ -604,12 +614,20 @@ function DesktopSupportWidgets() {
       {/* Unified AI Chatbot & Highlighted WhatsApp Support Dock */}
       <div
         id="desktop-support-action-dock"
-        className="fixed bottom-22 right-4 z-30 flex flex-col items-end gap-2.5 pointer-events-auto"
+        className={`fixed right-2.5 sm:right-4 z-[85] flex flex-col items-end gap-2 pointer-events-auto transition-all duration-200 ${
+          hasBottomMenuBar && Array.isArray(cart) && cart.length > 0
+            ? 'bottom-[calc(var(--nuvvo-bottom-nav-height,68px)+128px)]'
+            : hasBottomMenuBar || (currentPage === 'home' && Array.isArray(cart) && cart.length > 0)
+            ? 'bottom-[calc(var(--nuvvo-bottom-nav-height,68px)+76px)]'
+            : currentPage === 'cart'
+            ? 'bottom-[calc(var(--nuvvo-bottom-nav-height,68px)+84px)]'
+            : 'bottom-[calc(var(--nuvvo-bottom-nav-height,68px)+14px)]'
+        }`}
       >
         <button
           type="button"
           onClick={() => setIsOpen(prev => !prev)}
-          className={`inline-flex h-10 items-center justify-center gap-1.5 px-3.5 rounded-full shadow-xl border-2 border-white dark:border-zinc-900 transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer relative group ${
+          className={`inline-flex h-9 sm:h-10 items-center justify-center gap-1.5 px-2.5 sm:px-3.5 rounded-full shadow-xl border-2 border-white dark:border-zinc-900 transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer relative group ${
             isOpen
               ? 'bg-zinc-900 text-white'
               : 'bg-purple-600 hover:bg-purple-700 dark:bg-purple-700 text-white'
@@ -626,8 +644,11 @@ function DesktopSupportWidgets() {
           ) : (
             <>
               <Bot className="w-4 h-4 shrink-0" />
-              <span className="text-[11px] font-black tracking-wide whitespace-nowrap">AI Chat</span>
-              <span className="bg-amber-500 text-amber-950 text-[8.5px] font-black px-1.5 py-0.5 rounded-full leading-none">
+              <span className="text-[11px] font-black tracking-wide whitespace-nowrap">
+                <span className="sm:hidden">AI</span>
+                <span className="hidden sm:inline">AI Chat</span>
+              </span>
+              <span className="hidden sm:inline-block bg-amber-500 text-amber-950 text-[8.5px] font-black px-1.5 py-0.5 rounded-full leading-none">
                 AI
               </span>
             </>
@@ -646,7 +667,7 @@ function DesktopSupportWidgets() {
             exit={{ opacity: 0, scale: 0.95, y: 30 }}
             transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
             id="desktop-support-chatbot-window"
-            className="fixed bottom-24 right-4 md:right-8 z-50 flex flex-col w-[calc(100vw-32px)] md:w-[420px] h-[560px] max-h-[82vh] bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-850 rounded-3xl shadow-2xl overflow-hidden transition-all duration-200"
+            className="fixed bottom-[calc(var(--nuvvo-bottom-nav-height,68px)+12px)] right-3 sm:right-6 z-[110] flex flex-col w-[calc(100vw-24px)] sm:w-[420px] h-[540px] max-h-[calc(100dvh-var(--nuvvo-bottom-nav-height,68px)-24px)] bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-850 rounded-3xl shadow-2xl overflow-hidden transition-all duration-200"
           >
             {/* Header */}
             <div className="bg-gradient-to-r from-purple-700 to-indigo-800 dark:from-purple-900 dark:to-zinc-900 px-3.5 py-3 text-white flex items-center justify-between gap-2 border-b border-purple-500/10">

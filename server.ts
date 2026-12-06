@@ -5,7 +5,6 @@ import path from "path";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
 import { FOOD_CATALOG, RESTAURANTS } from "./src/data/catalog.js";
-import { CHIRALA_TOP13_FOOD_ITEMS } from "./src/data/chiralaPartners.js";
 import { 
   getAdminSupabaseServerClient, 
   getPublicSupabaseServerClient, 
@@ -168,26 +167,6 @@ function loadServerDishes(): Map<string, any> {
       }
     }
   } catch {}
-
-  // If empty, prime with the baseline Chirala specialty dishes
-  if (map.size === 0) {
-    const baseDishes = [...CHIRALA_TOP13_FOOD_ITEMS, ...FOOD_CATALOG.slice(0, 15)];
-    for (const d of baseDishes) {
-      if (!serverDeletedDishes.has(String(d.id))) {
-        map.set(String(d.id), {
-          ...d,
-          id: String(d.id),
-          created_at: new Date().toISOString()
-        });
-      }
-    }
-    try {
-      if (!process.env.VERCEL) {
-        fs.writeFileSync(DISHES_FILE, JSON.stringify(Array.from(map.values()), null, 2), 'utf8');
-      }
-    } catch {}
-  }
-
   return map;
 }
 
@@ -284,7 +263,7 @@ function requireAdminAuth(req: express.Request, res: express.Response, next: exp
   next();
 }
 
-// Middleware to strictly enforce Super Admin privileges for destructive catalog deletions (Dishes & Restaurants)
+// Middleware to strictly enforce unified Admin privileges on protected catalog/config endpoints
 function requireSuperAdminAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
   const authHeader = req.headers.authorization;
   const token = authHeader && authHeader.startsWith('Bearer ')
@@ -292,7 +271,7 @@ function requireSuperAdminAuth(req: express.Request, res: express.Response, next
     : (req.body?.adminToken || req.query?.adminToken || '');
 
   if (!token) {
-    return res.status(401).json({ success: false, error: "Unauthorized: Active Super Admin authorization required." });
+    return res.status(401).json({ success: false, error: "Unauthorized: Active Admin authorization required." });
   }
 
   const verified = verifySignedSessionToken(token);
@@ -300,8 +279,8 @@ function requireSuperAdminAuth(req: express.Request, res: express.Response, next
     return res.status(401).json({ success: false, error: "Unauthorized: Invalid or expired administrator session." });
   }
 
-  if (verified.role !== 'super_admin') {
-    return res.status(403).json({ success: false, error: "Forbidden: Only a Super Admin role is permitted to delete dishes or restaurants." });
+  if (verified.role !== 'super_admin' && verified.role !== 'admin') {
+    return res.status(403).json({ success: false, error: "Forbidden: Only an authorized Admin is permitted to perform this action." });
   }
 
   (req as any).user = { phone: verified.phone, role: verified.role };
@@ -522,7 +501,289 @@ const INITIAL_HOTELS: HotelRecord[] = [
   }
 ];
 
-let serverRestaurants: any[] = [...RESTAURANTS];
+const RESTAURANTS_FILE = path.join(process.cwd(), '.server_restaurants.json');
+const CATEGORIES_FILE = path.join(process.cwd(), '.server_categories.json');
+const SYNC_META_FILE = path.join(process.cwd(), '.server_sync_meta.json');
+const BACKUP_DIR = path.join(process.cwd(), '.backups');
+
+const DEFAULT_FOOD_CATEGORIES = [
+  { id: 'cat_all', name: 'All', image: '', displayOrder: 0, isVisible: true },
+  { id: 'cat_biryani', name: 'Biryani', image: '', displayOrder: 1, isVisible: true },
+  { id: 'cat_starters', name: 'Starters', image: '', displayOrder: 2, isVisible: true },
+  { id: 'cat_fastfood', name: 'Fast Food', image: '', displayOrder: 3, isVisible: true },
+  { id: 'cat_thali', name: 'Thali', image: '', displayOrder: 4, isVisible: true },
+  { id: 'cat_desserts', name: 'Desserts', image: '', displayOrder: 5, isVisible: true },
+  { id: 'cat_beverages', name: 'Beverages', image: '', displayOrder: 6, isVisible: true }
+];
+
+interface SyncMetadataState {
+  lastDataSaveAt: string | null;
+  lastSavedTarget: string | null;
+  lastSaveDetails: string | null;
+  lastSaveSupabaseSynced: boolean;
+  lastBackupAt: string | null;
+  lastBackupId: string | null;
+  lastBackupChecksum: string | null;
+  snapshots: Array<{
+    id: string;
+    createdAt: string;
+    createdBy: string;
+    checksum: string;
+    encrypted: boolean;
+    sizeBytes: number;
+    counts: {
+      restaurants: number;
+      dishes: number;
+      categories: number;
+      banners: number;
+      coupons: number;
+    };
+    storageLocation: 'disk_and_supabase' | 'disk_only' | 'supabase_only';
+  }>;
+}
+
+function loadSyncMetaSync(): SyncMetadataState {
+  const empty: SyncMetadataState = {
+    lastDataSaveAt: null,
+    lastSavedTarget: null,
+    lastSaveDetails: null,
+    lastSaveSupabaseSynced: false,
+    lastBackupAt: null,
+    lastBackupId: null,
+    lastBackupChecksum: null,
+    snapshots: []
+  };
+  try {
+    if (!process.env.VERCEL && fs.existsSync(SYNC_META_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SYNC_META_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        return { ...empty, ...parsed, snapshots: Array.isArray(parsed.snapshots) ? parsed.snapshots : [] };
+      }
+    }
+  } catch {}
+  return empty;
+}
+
+let serverSyncMeta: SyncMetadataState = loadSyncMetaSync();
+
+function persistSyncMetaLocal(meta: SyncMetadataState) {
+  try {
+    if (!process.env.VERCEL) {
+      fs.writeFileSync(SYNC_META_FILE, JSON.stringify(meta, null, 2), 'utf8');
+    }
+  } catch {}
+}
+
+async function recordSyncSaveEvent(target: string, details: string, supabaseSynced: boolean): Promise<string> {
+  const now = new Date().toISOString();
+  serverSyncMeta = {
+    ...serverSyncMeta,
+    lastDataSaveAt: now,
+    lastSavedTarget: target,
+    lastSaveDetails: details,
+    lastSaveSupabaseSynced: supabaseSynced
+  };
+  persistSyncMetaLocal(serverSyncMeta);
+  try {
+    const { client } = getAdminSupabaseServerClient();
+    if (client) {
+      await client.from('app_settings').upsert([{
+        key: 'backup_sync_status',
+        value: serverSyncMeta,
+        description: 'Automatic data save and encrypted backup synchronization telemetry',
+        updated_at: now
+      }], { onConflict: 'key' });
+    }
+  } catch {}
+  return now;
+}
+
+function deriveBackupEncryptionKey(): Buffer {
+  return crypto.createHash('sha256').update(String(SESSION_SECRET || 'nuvvo-backup-key')).digest();
+}
+
+function encryptBackupJson(plainText: string): { iv: string; authTag: string; ciphertext: string; algorithm: 'aes-256-gcm' } {
+  const key = deriveBackupEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plainText, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return {
+    algorithm: 'aes-256-gcm',
+    iv: iv.toString('base64'),
+    authTag: authTag.toString('base64'),
+    ciphertext: encrypted.toString('base64')
+  };
+}
+
+function decryptBackupJson(envelope: { iv: string; authTag: string; ciphertext: string }): string {
+  const key = deriveBackupEncryptionKey();
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(envelope.iv, 'base64'));
+  decipher.setAuthTag(Buffer.from(envelope.authTag, 'base64'));
+  const plain = Buffer.concat([
+    decipher.update(Buffer.from(envelope.ciphertext, 'base64')),
+    decipher.final()
+  ]);
+  return plain.toString('utf8');
+}
+
+function sanitizeRestaurantForBackup(r: any) {
+  if (!r || typeof r !== 'object') return null;
+  const clone = { ...r };
+  delete clone.password;
+  delete clone.masterCode;
+  delete clone.secret;
+  delete clone.apiKey;
+  return clone;
+}
+
+function sanitizeDishForBackup(d: any) {
+  if (!d || typeof d !== 'object') return null;
+  return {
+    id: String(d.id),
+    name: String(d.name || ''),
+    description: String(d.description || ''),
+    price: Number(d.price) || 0,
+    discountPrice: d.discountPrice !== undefined && d.discountPrice !== null ? Number(d.discountPrice) : undefined,
+    category: String(d.category || 'Specialty'),
+    subcategory: String(d.subcategory || 'Classic'),
+    image: String(d.image_url || d.image || ''),
+    image_url: String(d.image_url || d.image || ''),
+    isAvailable: d.is_available !== false && d.isAvailable !== false,
+    vegIndicator: d.vegIndicator || d.veg_indicator || 'veg',
+    rating: Number(d.rating) || 4.8,
+    reviewsCount: Number(d.reviews_count || d.reviewsCount) || 12,
+    prepTime: Number(d.prep_time || d.prepTime) || 20,
+    spiceLevel: d.spice_level || d.spiceLevel || 'Medium',
+    restaurantId: d.restaurant_id || d.restaurantId || 'rest_1',
+    created_at: d.created_at
+  };
+}
+
+function loadServerRestaurantsSync(): any[] {
+  try {
+    if (!process.env.VERCEL && fs.existsSync(RESTAURANTS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(RESTAURANTS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) {
+        return parsed;
+      }
+    }
+  } catch {}
+  return [...RESTAURANTS];
+}
+
+let serverRestaurants: any[] = loadServerRestaurantsSync();
+
+async function getActiveRestaurants(): Promise<any[]> {
+  try {
+    const { client } = getAdminSupabaseServerClient();
+    if (client) {
+      const { data } = await client
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'restaurants_catalog')
+        .maybeSingle();
+      if (Array.isArray(data?.value)) {
+        serverRestaurants = data.value;
+      }
+    }
+  } catch {}
+  return serverRestaurants;
+}
+
+async function persistServerRestaurants(list: any[]): Promise<{ restaurants: any[]; supabaseSynced: boolean; error?: string }> {
+  serverRestaurants = list;
+  try {
+    if (!process.env.VERCEL) {
+      fs.writeFileSync(RESTAURANTS_FILE, JSON.stringify(serverRestaurants, null, 2), 'utf8');
+    }
+  } catch {}
+  let supabaseSynced = false;
+  let errorMsg: string | undefined;
+  try {
+    const { client } = getAdminSupabaseServerClient();
+    if (client) {
+      const { error } = await client.from('app_settings').upsert([{
+        key: 'restaurants_catalog',
+        value: serverRestaurants,
+        description: 'Super Admin managed restaurants catalog (preserving permanent IDs)',
+        updated_at: new Date().toISOString()
+      }], { onConflict: 'key' });
+      if (error) {
+        errorMsg = error.message;
+      } else {
+        supabaseSynced = true;
+      }
+    }
+  } catch (err: any) {
+    errorMsg = err?.message || 'Supabase persistence error';
+  }
+  await recordSyncSaveEvent('restaurants', `Saved ${serverRestaurants.length} restaurants`, supabaseSynced);
+  return { restaurants: serverRestaurants, supabaseSynced, error: errorMsg };
+}
+
+function loadServerCategoriesSync(): any[] {
+  try {
+    if (!process.env.VERCEL && fs.existsSync(CATEGORIES_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(CATEGORIES_FILE, 'utf8'));
+      if (Array.isArray(parsed)) {
+        return [...parsed].sort((a, b) => Number(a.displayOrder ?? 99) - Number(b.displayOrder ?? 99));
+      }
+    }
+  } catch {}
+  return [...DEFAULT_FOOD_CATEGORIES];
+}
+
+let serverCategories: any[] = loadServerCategoriesSync();
+
+async function getActiveCategories(): Promise<any[]> {
+  try {
+    const { client } = getAdminSupabaseServerClient();
+    if (client) {
+      const { data } = await client
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'food_categories')
+        .maybeSingle();
+      if (Array.isArray(data?.value)) {
+        serverCategories = [...data.value].sort((a, b) => Number(a.displayOrder ?? 99) - Number(b.displayOrder ?? 99));
+      }
+    }
+  } catch {}
+  return serverCategories;
+}
+
+async function persistServerCategories(list: any[]): Promise<{ categories: any[]; supabaseSynced: boolean; error?: string }> {
+  serverCategories = [...list].sort((a, b) => Number(a.displayOrder ?? 99) - Number(b.displayOrder ?? 99));
+  try {
+    if (!process.env.VERCEL) {
+      fs.writeFileSync(CATEGORIES_FILE, JSON.stringify(serverCategories, null, 2), 'utf8');
+    }
+  } catch {}
+  let supabaseSynced = false;
+  let errorMsg: string | undefined;
+  try {
+    const { client } = getAdminSupabaseServerClient();
+    if (client) {
+      const { error } = await client.from('app_settings').upsert([{
+        key: 'food_categories',
+        value: serverCategories,
+        description: 'Super Admin managed customer Home food categories (names, images, display order, visibility)',
+        updated_at: new Date().toISOString()
+      }], { onConflict: 'key' });
+      if (error) {
+        errorMsg = error.message;
+      } else {
+        supabaseSynced = true;
+      }
+    }
+  } catch (err: any) {
+    errorMsg = err?.message || 'Supabase persistence error';
+  }
+  await recordSyncSaveEvent('categories', `Saved ${serverCategories.length} categories`, supabaseSynced);
+  return { categories: serverCategories, supabaseSynced, error: errorMsg };
+}
+
 let serverHotels: HotelRecord[] = [...INITIAL_HOTELS];
 
 // Server-side rate-limit circuit breaker for Gemini API calls
@@ -648,6 +909,7 @@ app.put("/api/admin/store-operations", requireAdminAuth, async (req, res) => {
     lastUpdated: new Date().toISOString()
   };
   const saved = await persistStoreOperations(nextConfig);
+  await recordSyncSaveEvent('store_operations', 'Store operations & pricing saved', true);
   return res.json({ success: true, config: saved });
 });
 
@@ -887,7 +1149,12 @@ You MUST respond strictly with a valid JSON document matching this schema:
         image_url: row.image_url || row.image,
         isAvailable: row.is_available !== false && row.isAvailable !== false,
         is_available: row.is_available !== false && row.isAvailable !== false,
-        vegIndicator: (row.veg_indicator || row.vegIndicator || 'Veg').toString().toLowerCase() === 'veg' ? 'veg' : 'non-veg',
+        vegIndicator: (() => {
+          const v = (row.veg_indicator || row.vegIndicator || 'Veg').toString().toLowerCase();
+          if (v === 'egg') return 'egg';
+          if (v === 'veg') return 'veg';
+          return 'non-veg';
+        })(),
         rating: Number(row.rating) || 4.8,
         reviewsCount: Number(row.reviews_count || row.reviewsCount) || 12,
         prepTime: Number(row.prep_time || row.prepTime) || 20,
@@ -1670,6 +1937,8 @@ Current User Query: ${message}`;
     res.json({
       status: "ok",
       version: pkgVersion,
+      androidVersionCode: 2,
+      androidVersionName: "1.1",
       latestVersion,
       updateAvailable,
       uptime: process.uptime(),
@@ -2249,54 +2518,758 @@ Current User Query: ${message}`;
     }
   });
 
-  // --- RESTAURANTS MANAGEMENT APIS ---
-  app.get("/api/restaurants", (_req, res) => {
-    res.json(serverRestaurants);
+  // --- RESTAURANTS MANAGEMENT APIS (STRICT SUPER ADMIN MUTATIONS, PERMANENT IDs) ---
+  app.get("/api/restaurants", async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+    const activeList = await getActiveRestaurants();
+    res.json(activeList);
   });
 
-  app.post("/api/admin/restaurants", requireAdminAuth, (req, res) => {
-    const { name, description, address, phone, image, status, cuisines, rating } = req.body;
-    if (!name) return res.status(400).json({ error: "Restaurant name is required." });
+  app.post("/api/admin/restaurants", requireSuperAdminAuth, async (req, res) => {
+    const {
+      id,
+      name,
+      description,
+      address,
+      phone,
+      image,
+      status,
+      cuisines,
+      cuisine,
+      businessType,
+      rating,
+      reviewsCount,
+      deliveryTime,
+      costForTwo,
+      distance,
+      openingTime,
+      closingTime,
+      weeklySchedule,
+      forceStatus,
+      offers,
+      isApproved,
+      isActive,
+    } = req.body;
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ success: false, error: "Restaurant name is required." });
+    }
+    const existingList = await getActiveRestaurants();
+    const restId = id ? String(id).trim() : `rest_${Date.now()}`;
+    const resolvedCuisines = Array.isArray(cuisines)
+      ? cuisines.filter(Boolean)
+      : cuisine
+      ? [String(cuisine).trim()]
+      : ['Multi-Cuisine'];
+
     const newRestaurant = {
-      id: `rest_${Date.now()}`,
+      id: restId,
       name: String(name).trim(),
       description: String(description || '').trim(),
       address: String(address || 'Chirala Central').trim(),
       phone: String(phone || '').trim(),
-      image: image || "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=600&auto=format&fit=crop&q=80",
+      image: image ? String(image).trim() : "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=600&auto=format&fit=crop&q=80",
       status: status || 'Active',
-      cuisines: Array.isArray(cuisines) ? cuisines : ['Multi-Cuisine'],
-      rating: Number(rating) || 4.5,
-      deliveryTime: "25-35 mins",
-      minOrder: 150,
-      isApproved: true,
-      isActive: status !== 'Inactive'
+      cuisines: resolvedCuisines,
+      businessType: businessType || 'Family',
+      rating: typeof rating === 'number' && rating > 0 ? rating : 0,
+      reviewsCount: typeof reviewsCount === 'number' && reviewsCount > 0 ? reviewsCount : 0,
+      deliveryTime: Number(deliveryTime) || 30,
+      costForTwo: Number(costForTwo) || 300,
+      ...(typeof distance === 'number' ? { distance } : {}),
+      openingTime: openingTime || '09:00',
+      closingTime: closingTime || '23:00',
+      weeklySchedule: Array.isArray(weeklySchedule) ? weeklySchedule : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+      forceStatus: forceStatus || 'auto',
+      offers: Array.isArray(offers) ? offers.filter(Boolean) : [],
+      isApproved: isApproved !== false,
+      isActive: isActive !== undefined ? Boolean(isActive) : status !== 'Inactive',
     };
-    serverRestaurants = [newRestaurant, ...serverRestaurants];
+    const nextList = [newRestaurant, ...existingList.filter((r: any) => String(r.id) !== restId)];
+    const persisted = await persistServerRestaurants(nextList);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({
+        success: false,
+        error: persisted.error || 'Failed to save restaurant in Supabase. Previous saved data preserved.'
+      });
+    }
     broadcastCatalogSSE('restaurant_created', newRestaurant);
-    res.status(201).json({ success: true, restaurant: newRestaurant });
+    res.status(201).json({
+      success: true,
+      restaurant: newRestaurant,
+      supabaseSynced: persisted.supabaseSynced,
+      lastSavedAt: serverSyncMeta.lastDataSaveAt
+    });
   });
 
-  app.put("/api/admin/restaurants/:id", requireAdminAuth, (req, res) => {
+  app.put("/api/admin/restaurants/:id", requireSuperAdminAuth, async (req, res) => {
     const { id } = req.params;
-    const index = serverRestaurants.findIndex((r: any) => String(r.id) === String(id));
-    if (index === -1) return res.status(404).json({ error: "Restaurant not found." });
-    
-    serverRestaurants[index] = {
-      ...serverRestaurants[index],
+    const existingList = await getActiveRestaurants();
+    const index = existingList.findIndex((r: any) => String(r.id) === String(id));
+    if (index === -1) return res.status(404).json({ success: false, error: "Restaurant not found." });
+
+    const prev = existingList[index];
+    const nextImage =
+      typeof req.body.image === 'string' && req.body.image.trim()
+        ? req.body.image.trim()
+        : prev.image;
+
+    const updated = {
+      ...prev,
       ...req.body,
-      id: serverRestaurants[index].id,
-      isActive: req.body.status ? req.body.status === 'Active' : serverRestaurants[index].isActive
+      id: prev.id, // Permanent restaurant_id must never change on rename
+      image: nextImage,
+      name: req.body.name !== undefined && String(req.body.name).trim()
+        ? String(req.body.name).trim()
+        : prev.name,
+      deliveryTime: req.body.deliveryTime !== undefined ? Number(req.body.deliveryTime) || prev.deliveryTime || 30 : prev.deliveryTime,
+      isActive:
+        req.body.isActive !== undefined
+          ? Boolean(req.body.isActive)
+          : req.body.status
+          ? req.body.status === 'Active'
+          : prev.isActive,
     };
-    broadcastCatalogSSE('restaurant_updated', serverRestaurants[index]);
-    res.json({ success: true, restaurant: serverRestaurants[index] });
+    const nextList = existingList.map((r: any, idx: number) => (idx === index ? updated : r));
+    const persisted = await persistServerRestaurants(nextList);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({
+        success: false,
+        error: persisted.error || 'Failed to update restaurant in Supabase. Previous saved data preserved.'
+      });
+    }
+    broadcastCatalogSSE('restaurant_updated', updated);
+    res.json({
+      success: true,
+      restaurant: updated,
+      supabaseSynced: persisted.supabaseSynced,
+      lastSavedAt: serverSyncMeta.lastDataSaveAt
+    });
   });
 
-  app.delete("/api/admin/restaurants/:id", requireSuperAdminAuth, (req, res) => {
+  app.delete("/api/admin/restaurants/:id", requireSuperAdminAuth, async (req, res) => {
     const { id } = req.params;
-    serverRestaurants = serverRestaurants.filter((r: any) => String(r.id) !== String(id));
+    const existingList = await getActiveRestaurants();
+    const nextList = existingList.filter((r: any) => String(r.id) !== String(id));
+    const persisted = await persistServerRestaurants(nextList);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({
+        success: false,
+        error: persisted.error || 'Failed to delete restaurant in Supabase.'
+      });
+    }
     broadcastCatalogSSE('restaurant_deleted', { id });
-    res.json({ success: true, message: "Restaurant removed successfully." });
+    res.json({
+      success: true,
+      message: "Restaurant removed successfully.",
+      supabaseSynced: persisted.supabaseSynced,
+      lastSavedAt: serverSyncMeta.lastDataSaveAt
+    });
+  });
+
+  // --- FOOD CATEGORIES MANAGEMENT APIS (NEVER DELETES FOOD ITEMS) ---
+  app.get("/api/categories", async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+    const categories = await getActiveCategories();
+    res.json({ success: true, categories });
+  });
+
+  app.post("/api/admin/categories", requireSuperAdminAuth, async (req, res) => {
+    const { name, image, displayOrder, isVisible } = req.body || {};
+    const cleanName = String(name || '').trim();
+    if (!cleanName) {
+      return res.status(400).json({ success: false, error: "Category name is required." });
+    }
+    const current = await getActiveCategories();
+    const duplicate = current.find((c: any) => String(c.name || '').trim().toLowerCase() === cleanName.toLowerCase());
+    if (duplicate) {
+      return res.status(409).json({ success: false, error: `Category "${cleanName}" already exists.` });
+    }
+    const newCategory = {
+      id: `cat_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      name: cleanName,
+      image: typeof image === 'string' ? image.trim() : '',
+      displayOrder: Number.isFinite(Number(displayOrder)) ? Number(displayOrder) : current.length,
+      isVisible: isVisible !== false,
+      updatedAt: new Date().toISOString()
+    };
+    const nextList = [...current, newCategory];
+    const persisted = await persistServerCategories(nextList);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({
+        success: false,
+        error: persisted.error || 'Failed to save category in Supabase.'
+      });
+    }
+    broadcastCatalogSSE('categories_updated', { categories: persisted.categories });
+    return res.status(201).json({
+      success: true,
+      category: newCategory,
+      categories: persisted.categories,
+      supabaseSynced: persisted.supabaseSynced,
+      lastSavedAt: serverSyncMeta.lastDataSaveAt
+    });
+  });
+
+  app.put("/api/admin/categories/:id", requireSuperAdminAuth, async (req, res) => {
+    const { id } = req.params;
+    const current = await getActiveCategories();
+    const idx = current.findIndex((c: any) => String(c.id) === String(id));
+    if (idx === -1) {
+      return res.status(404).json({ success: false, error: "Category not found." });
+    }
+    const prev = current[idx];
+    const nextName = req.body?.name !== undefined ? String(req.body.name).trim() : prev.name;
+    if (!nextName) {
+      return res.status(400).json({ success: false, error: "Category name cannot be empty." });
+    }
+    const duplicate = current.find(
+      (c: any, i: number) => i !== idx && String(c.name || '').trim().toLowerCase() === nextName.toLowerCase()
+    );
+    if (duplicate) {
+      return res.status(409).json({ success: false, error: `Category "${nextName}" already exists.` });
+    }
+    const updated = {
+      ...prev,
+      name: prev.id === 'cat_all' ? prev.name : nextName,
+      image: req.body?.image !== undefined ? String(req.body.image || '').trim() : prev.image,
+      displayOrder: req.body?.displayOrder !== undefined ? Number(req.body.displayOrder) : prev.displayOrder,
+      isVisible: prev.id === 'cat_all' ? true : req.body?.isVisible !== undefined ? Boolean(req.body.isVisible) : prev.isVisible,
+      updatedAt: new Date().toISOString()
+    };
+    const nextList = current.map((c: any, i: number) => (i === idx ? updated : c));
+    const persisted = await persistServerCategories(nextList);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({
+        success: false,
+        error: persisted.error || 'Failed to update category in Supabase.'
+      });
+    }
+    broadcastCatalogSSE('categories_updated', { categories: persisted.categories });
+    return res.json({
+      success: true,
+      category: updated,
+      categories: persisted.categories,
+      supabaseSynced: persisted.supabaseSynced,
+      lastSavedAt: serverSyncMeta.lastDataSaveAt
+    });
+  });
+
+  app.delete("/api/admin/categories/:id", requireSuperAdminAuth, async (req, res) => {
+    const { id } = req.params;
+    if (String(id) === 'cat_all') {
+      return res.status(400).json({ success: false, error: 'Default "All" category cannot be removed.' });
+    }
+    const current = await getActiveCategories();
+    const target = current.find((c: any) => String(c.id) === String(id));
+    if (!target) {
+      return res.status(404).json({ success: false, error: "Category not found." });
+    }
+    // Strictly removes ONLY the category configuration entry; associated food items are preserved intact.
+    const nextList = current.filter((c: any) => String(c.id) !== String(id));
+    const persisted = await persistServerCategories(nextList);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({
+        success: false,
+        error: persisted.error || 'Failed to delete category in Supabase.'
+      });
+    }
+    broadcastCatalogSSE('categories_updated', { categories: persisted.categories });
+    return res.json({
+      success: true,
+      message: `Category "${target.name}" removed from category list. Associated food items remain preserved.`,
+      categories: persisted.categories,
+      supabaseSynced: persisted.supabaseSynced,
+      lastSavedAt: serverSyncMeta.lastDataSaveAt
+    });
+  });
+
+  // --- ENCRYPTED SANITIZED BACKUP & SYNC STATUS APIS (SUPER ADMIN ONLY) ---
+  async function loadLatestSyncMeta(): Promise<SyncMetadataState> {
+    try {
+      const { client } = getAdminSupabaseServerClient();
+      if (client) {
+        const { data } = await client
+          .from('app_settings')
+          .select('value')
+          .eq('key', 'backup_sync_status')
+          .maybeSingle();
+        if (data?.value && typeof data.value === 'object') {
+          serverSyncMeta = {
+            ...serverSyncMeta,
+            ...(data.value as any),
+            snapshots: Array.isArray((data.value as any).snapshots)
+              ? (data.value as any).snapshots
+              : serverSyncMeta.snapshots
+          };
+        }
+      }
+    } catch {}
+    return serverSyncMeta;
+  }
+
+  async function buildSanitizedBackupPayload(createdBy: string) {
+    const restaurants = (await getActiveRestaurants()).map(sanitizeRestaurantForBackup).filter(Boolean);
+    const categories = await getActiveCategories();
+    const storeOperations = await getActiveStoreOperations();
+
+    // Collect saved dishes from Supabase + persistent disk store (excluding deleted)
+    const dishMap = new Map<string, any>();
+    for (const [id, d] of serverDishes.entries()) {
+      if (!serverDeletedDishes.has(String(id))) {
+        dishMap.set(String(id), sanitizeDishForBackup(d));
+      }
+    }
+    try {
+      const { client } = getAdminSupabaseServerClient();
+      if (client) {
+        const { data, error } = await client.from('food_items').select('*').limit(1000);
+        if (!error && Array.isArray(data)) {
+          for (const row of data) {
+            if (!serverDeletedDishes.has(String(row.id))) {
+              dishMap.set(String(row.id), sanitizeDishForBackup(row));
+            }
+          }
+        }
+      }
+    } catch {}
+    const dishes = Array.from(dishMap.values()).filter(Boolean);
+
+    // Fetch sanitized app_settings entries (banners, coupons, referral_settings, app_theme)
+    const readAppSetting = async (settingKey: string) => {
+      try {
+        const { client } = getAdminSupabaseServerClient();
+        if (client) {
+          const { data } = await client.from('app_settings').select('value').eq('key', settingKey).maybeSingle();
+          if (data?.value !== undefined) return data.value;
+        }
+      } catch {}
+      return serverSettings.get(settingKey)?.value ?? null;
+    };
+
+    const banners = await readAppSetting('home_banners');
+    const coupons = await readAppSetting('promo_coupons');
+    const referralSettings = await readAppSetting('referral_settings');
+    const theme = await readAppSetting('app_theme');
+
+    const snapshotBody = {
+      schemaVersion: 'nuvvo_sanitized_backup_v1',
+      exportedAt: new Date().toISOString(),
+      exportedBy: createdBy,
+      scope: 'catalog_and_business_settings_only',
+      securityNotice: 'Customer PII, orders, credentials, Master Codes, signing keys, and secrets are strictly excluded.',
+      restaurants,
+      dishes,
+      categories,
+      storeOperations,
+      banners: Array.isArray(banners) ? banners : [],
+      coupons: Array.isArray(coupons) ? coupons : [],
+      referralSettings: referralSettings || null,
+      theme: theme || null
+    };
+
+    const canonicalJson = JSON.stringify(snapshotBody);
+    const checksum = crypto.createHash('sha256').update(canonicalJson).digest('hex');
+
+    return {
+      snapshotBody,
+      canonicalJson,
+      checksum,
+      counts: {
+        restaurants: restaurants.length,
+        dishes: dishes.length,
+        categories: categories.length,
+        banners: Array.isArray(banners) ? banners.length : 0,
+        coupons: Array.isArray(coupons) ? coupons.length : 0
+      }
+    };
+  }
+
+  function detectRuntimeGitAndVercelStatus() {
+    const gitDirExists = fs.existsSync(path.join(process.cwd(), '.git'));
+    let localHeadSha: string | null = null;
+    let localBranch: string | null = null;
+    if (gitDirExists) {
+      try {
+        const headRaw = fs.readFileSync(path.join(process.cwd(), '.git', 'HEAD'), 'utf8').trim();
+        if (headRaw.startsWith('ref:')) {
+          const refRel = headRaw.replace(/^ref:\s*/, '').trim();
+          localBranch = refRel.split('/').pop() || refRel;
+          const refPath = path.join(process.cwd(), '.git', refRel);
+          if (fs.existsSync(refPath)) {
+            localHeadSha = fs.readFileSync(refPath, 'utf8').trim().slice(0, 12);
+          }
+        } else {
+          localHeadSha = headRaw.slice(0, 12);
+        }
+      } catch {}
+    }
+
+    const vercelGitSha = process.env.VERCEL_GIT_COMMIT_SHA ? String(process.env.VERCEL_GIT_COMMIT_SHA).slice(0, 12) : null;
+    const vercelGitBranch = process.env.VERCEL_GIT_COMMIT_REF ? String(process.env.VERCEL_GIT_COMMIT_REF) : null;
+    const vercelGitRepo = process.env.VERCEL_GIT_REPO_SLUG ? String(process.env.VERCEL_GIT_REPO_SLUG) : null;
+    const gitSha = vercelGitSha || localHeadSha;
+    const gitBranch = vercelGitBranch || localBranch;
+    const hasGithubToken = Boolean(process.env.GITHUB_TOKEN || process.env.GH_TOKEN);
+
+    const isVercel = Boolean(process.env.VERCEL);
+    const hasVercelDeployHook = Boolean(process.env.VERCEL_DEPLOY_HOOK_URL);
+
+    return {
+      git: {
+        available: Boolean(gitSha || gitDirExists),
+        commitSha: gitSha,
+        branch: gitBranch,
+        repoSlug: vercelGitRepo,
+        githubApiConfigured: hasGithubToken,
+        autoCommitOnDataSave: false,
+        statusNote: gitSha
+          ? `Running build ${gitSha}${gitBranch ? ` on ${gitBranch}` : ''}. Ordinary business saves write to Supabase and do not commit code.`
+          : 'No .git repository or GitHub token is present in this runtime. Business data saves persist directly to Supabase and encrypted snapshots—they do not auto-commit to GitHub.'
+      },
+      vercel: {
+        isVercelRuntime: isVercel,
+        env: process.env.VERCEL_ENV || (isVercel ? 'production' : 'local_node'),
+        url: process.env.VERCEL_URL || null,
+        deploymentId: process.env.VERCEL_DEPLOYMENT_ID || null,
+        deployHookConfigured: hasVercelDeployHook,
+        autoDeployOnDataSave: false,
+        statusNote: isVercel
+          ? `Running on Vercel (${process.env.VERCEL_ENV || 'production'}). Catalog/menu saves apply immediately without triggering deployments.`
+          : 'Not running inside a Vercel deployment runtime and no Vercel deploy token/hook is configured. Menu & settings changes sync live through Supabase without redeploying.'
+      }
+    };
+  }
+
+  app.get("/api/admin/backup/status", requireSuperAdminAuth, async (_req, res) => {
+    try {
+      const meta = await loadLatestSyncMeta();
+      const diagnostics = await checkServerSupabaseDiagnostics();
+      const runtime = detectRuntimeGitAndVercelStatus();
+
+      return res.json({
+        success: true,
+        syncStatus: meta,
+        supabase: diagnostics,
+        git: runtime.git,
+        vercel: runtime.vercel,
+        limitations: [
+          'Encrypted snapshots include restaurants, dishes, categories, banners, coupons, and store settings only. Customer PII, orders, passwords, OTPs, Master Codes, signing keys, and secrets are excluded.',
+          'Restoring a backup replaces catalog & store settings only—it never deletes or overwrites orders or customer accounts.',
+          'Scheduled unattended off-site cloud backups require Supabase Pro Point-in-Time Recovery (PITR) or an external cron calling /api/admin/backup/create with Super Admin auth.'
+        ]
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Failed to read backup status.' });
+    }
+  });
+
+  app.post("/api/admin/backup/create", requireSuperAdminAuth, async (req, res) => {
+    try {
+      const createdBy = String((req as any).user?.phone || 'super_admin');
+      const { snapshotBody, canonicalJson, checksum, counts } = await buildSanitizedBackupPayload(createdBy);
+      const encryptedEnvelope = {
+        format: 'nuvvo_encrypted_backup_v1',
+        createdAt: snapshotBody.exportedAt,
+        checksum,
+        counts,
+        ...encryptBackupJson(canonicalJson)
+      };
+
+      const snapshotId = `bkp_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      const serialized = JSON.stringify(encryptedEnvelope);
+      let diskSaved = false;
+      let supabaseSaved = false;
+
+      if (!process.env.VERCEL) {
+        try {
+          if (!fs.existsSync(BACKUP_DIR)) {
+            fs.mkdirSync(BACKUP_DIR, { recursive: true });
+          }
+          fs.writeFileSync(path.join(BACKUP_DIR, `${snapshotId}.enc.json`), serialized, 'utf8');
+          diskSaved = true;
+        } catch {}
+      }
+
+      // Persist latest encrypted snapshot to Supabase app_settings when payload is within safe JSON budget (< 1.8 MB)
+      try {
+        const { client } = getAdminSupabaseServerClient();
+        if (client && Buffer.byteLength(serialized, 'utf8') < 1_800_000) {
+          const { error } = await client.from('app_settings').upsert([{
+            key: 'nuvvo_encrypted_backup_latest',
+            value: { snapshotId, envelope: encryptedEnvelope },
+            description: 'Latest encrypted sanitized catalog/settings backup snapshot',
+            updated_at: snapshotBody.exportedAt
+          }], { onConflict: 'key' });
+          if (!error) supabaseSaved = true;
+        }
+      } catch {}
+
+      if (!diskSaved && !supabaseSaved) {
+        return res.status(503).json({
+          success: false,
+          error: 'Could not write encrypted snapshot to disk or Supabase app_settings (check Supabase service key or payload size).'
+        });
+      }
+
+      const storageLocation: 'disk_and_supabase' | 'disk_only' | 'supabase_only' =
+        diskSaved && supabaseSaved ? 'disk_and_supabase' : diskSaved ? 'disk_only' : 'supabase_only';
+
+      const snapshotSummary = {
+        id: snapshotId,
+        createdAt: snapshotBody.exportedAt,
+        createdBy,
+        checksum,
+        encrypted: true,
+        sizeBytes: Buffer.byteLength(serialized, 'utf8'),
+        counts,
+        storageLocation
+      };
+
+      serverSyncMeta = {
+        ...serverSyncMeta,
+        lastBackupAt: snapshotBody.exportedAt,
+        lastBackupId: snapshotId,
+        lastBackupChecksum: checksum,
+        snapshots: [snapshotSummary, ...(serverSyncMeta.snapshots || [])].slice(0, 15)
+      };
+      persistSyncMetaLocal(serverSyncMeta);
+
+      try {
+        const { client } = getAdminSupabaseServerClient();
+        if (client) {
+          await client.from('app_settings').upsert([{
+            key: 'backup_sync_status',
+            value: serverSyncMeta,
+            description: 'Automatic data save and encrypted backup synchronization telemetry',
+            updated_at: snapshotBody.exportedAt
+          }], { onConflict: 'key' });
+        }
+      } catch {}
+
+      return res.status(201).json({
+        success: true,
+        snapshot: snapshotSummary,
+        syncStatus: serverSyncMeta
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Backup creation failed.' });
+    }
+  });
+
+  app.get("/api/admin/backup/export", requireSuperAdminAuth, async (req, res) => {
+    try {
+      const format = String(req.query?.format || 'encrypted').toLowerCase();
+      const createdBy = String((req as any).user?.phone || 'super_admin');
+      const { snapshotBody, canonicalJson, checksum, counts } = await buildSanitizedBackupPayload(createdBy);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+
+      if (format === 'sanitized_json' || format === 'json') {
+        const bundle = { ...snapshotBody, checksum, counts };
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="nuvvo-backup-sanitized-${stamp}.json"`);
+        return res.send(JSON.stringify(bundle, null, 2));
+      }
+
+      const encryptedBundle = {
+        format: 'nuvvo_encrypted_backup_v1',
+        createdAt: snapshotBody.exportedAt,
+        checksum,
+        counts,
+        ...encryptBackupJson(canonicalJson)
+      };
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="nuvvo-backup-encrypted-${stamp}.enc.json"`);
+      return res.send(JSON.stringify(encryptedBundle, null, 2));
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Backup export failed.' });
+    }
+  });
+
+  async function resolveAndValidateBackupInput(reqBody: any): Promise<{ ok: boolean; payload?: any; checksum?: string; error?: string }> {
+    const { snapshotId, backupBundle } = reqBody || {};
+    let candidate: any = backupBundle;
+
+    if (!candidate && snapshotId) {
+      const diskPath = path.join(BACKUP_DIR, `${String(snapshotId).replace(/[^a-zA-Z0-9_-]/g, '')}.enc.json`);
+      if (!process.env.VERCEL && fs.existsSync(diskPath)) {
+        candidate = JSON.parse(fs.readFileSync(diskPath, 'utf8'));
+      } else {
+        const { client } = getAdminSupabaseServerClient();
+        if (client) {
+          const { data } = await client
+            .from('app_settings')
+            .select('value')
+            .eq('key', 'nuvvo_encrypted_backup_latest')
+            .maybeSingle();
+          if (data?.value && (data.value as any).snapshotId === snapshotId) {
+            candidate = (data.value as any).envelope;
+          }
+        }
+      }
+    }
+
+    if (!candidate || typeof candidate !== 'object') {
+      return { ok: false, error: 'Snapshot not found or invalid backup payload.' };
+    }
+
+    let plainPayload = candidate;
+    if (candidate.format === 'nuvvo_encrypted_backup_v1' && candidate.ciphertext && candidate.iv && candidate.authTag) {
+      try {
+        const decryptedText = decryptBackupJson(candidate);
+        plainPayload = JSON.parse(decryptedText);
+      } catch {
+        return { ok: false, error: 'Encrypted backup integrity verification or decryption failed (key mismatch or tampered file).' };
+      }
+    }
+
+    if (plainPayload.schemaVersion !== 'nuvvo_sanitized_backup_v1' || !Array.isArray(plainPayload.restaurants) || !Array.isArray(plainPayload.dishes)) {
+      return { ok: false, error: 'Invalid backup schema. Only verified Nuvvo sanitized catalog backups can be restored.' };
+    }
+
+    const { checksum: embeddedChecksum, counts: _c, ...withoutMeta } = plainPayload;
+    const computedChecksum = crypto.createHash('sha256').update(JSON.stringify(withoutMeta)).digest('hex');
+    const declaredChecksum = candidate.checksum || embeddedChecksum;
+    if (declaredChecksum && declaredChecksum !== computedChecksum) {
+      return { ok: false, error: 'Backup SHA-256 checksum mismatch. Restore aborted safely.' };
+    }
+
+    return { ok: true, payload: plainPayload, checksum: computedChecksum };
+  }
+
+  app.post("/api/admin/backup/preview", requireSuperAdminAuth, async (req, res) => {
+    try {
+      const parsed = await resolveAndValidateBackupInput(req.body);
+      if (!parsed.ok || !parsed.payload) {
+        return res.status(400).json({ success: false, error: parsed.error || 'Unable to inspect backup.' });
+      }
+      const p = parsed.payload;
+      return res.json({
+        success: true,
+        checksum: parsed.checksum,
+        exportedAt: p.exportedAt,
+        exportedBy: p.exportedBy,
+        counts: {
+          restaurants: p.restaurants.length,
+          dishes: p.dishes.length,
+          categories: Array.isArray(p.categories) ? p.categories.length : 0,
+          banners: Array.isArray(p.banners) ? p.banners.length : 0,
+          coupons: Array.isArray(p.coupons) ? p.coupons.length : 0
+        },
+        safetyGuarantee: 'Preview only. Restoring replaces catalog & business settings while leaving orders, customer accounts, credentials, and receipts untouched.'
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Backup preview failed.' });
+    }
+  });
+
+  app.post("/api/admin/backup/restore", requireSuperAdminAuth, async (req, res) => {
+    try {
+      if (req.body?.confirmRestore !== true) {
+        return res.status(400).json({ success: false, error: 'Explicit confirmRestore: true confirmation is required.' });
+      }
+      const parsed = await resolveAndValidateBackupInput(req.body);
+      if (!parsed.ok || !parsed.payload) {
+        return res.status(400).json({ success: false, error: parsed.error || 'Backup validation failed.' });
+      }
+
+      const p = parsed.payload;
+
+      // 1. Restore Restaurants
+      const restResult = await persistServerRestaurants(p.restaurants);
+
+      // 2. Restore Categories if included
+      let catResult: any = { supabaseSynced: true };
+      if (Array.isArray(p.categories) && p.categories.length > 0) {
+        catResult = await persistServerCategories(p.categories);
+      }
+
+      // 3. Restore Store Operations if included
+      if (p.storeOperations && typeof p.storeOperations === 'object') {
+        await persistStoreOperations(p.storeOperations);
+      }
+
+      // 4. Restore Dishes cleanly without removing existing unrelated tables/orders
+      serverDeletedDishes.clear();
+      persistServerDeletedDishes(serverDeletedDishes);
+      serverDishes.clear();
+      const supabaseRows: any[] = [];
+      for (const dish of p.dishes) {
+        if (!dish || !dish.id) continue;
+        const normalized = sanitizeDishForBackup(dish);
+        if (!normalized) continue;
+        serverDishes.set(String(normalized.id), normalized);
+        supabaseRows.push({
+          id: String(normalized.id),
+          name: normalized.name,
+          description: normalized.description,
+          price: normalized.price,
+          category: normalized.category,
+          subcategory: normalized.subcategory,
+          image_url: normalized.image_url || normalized.image,
+          is_available: normalized.isAvailable !== false,
+          veg_indicator:
+            String(normalized.vegIndicator).toLowerCase() === 'egg'
+              ? 'Egg'
+              : String(normalized.vegIndicator).toLowerCase() === 'veg'
+              ? 'Veg'
+              : 'NonVeg',
+          rating: normalized.rating,
+          reviews_count: normalized.reviewsCount,
+          prep_time: normalized.prepTime,
+          spice_level: normalized.spiceLevel,
+          restaurant_id: normalized.restaurantId
+        });
+      }
+      persistServerDishes(serverDishes);
+
+      let dishesSupabaseSynced = false;
+      try {
+        const { client } = getAdminSupabaseServerClient();
+        if (client && supabaseRows.length > 0) {
+          // Upsert restored dishes in chunks
+          for (let i = 0; i < supabaseRows.length; i += 50) {
+            const { error } = await client
+              .from('food_items')
+              .upsert(supabaseRows.slice(i, i + 50), { onConflict: 'id' });
+            if (!error) dishesSupabaseSynced = true;
+          }
+        }
+        if (client && Array.isArray(p.banners)) {
+          await client.from('app_settings').upsert([{
+            key: 'home_banners',
+            value: p.banners,
+            updated_at: new Date().toISOString()
+          }], { onConflict: 'key' });
+        }
+        if (client && Array.isArray(p.coupons)) {
+          await client.from('app_settings').upsert([{
+            key: 'promo_coupons',
+            value: p.coupons,
+            updated_at: new Date().toISOString()
+          }], { onConflict: 'key' });
+        }
+      } catch {}
+
+      await recordSyncSaveEvent(
+        'backup_restore',
+        `Restored ${p.restaurants.length} restaurants, ${p.dishes.length} dishes, ${Array.isArray(p.categories) ? p.categories.length : 0} categories`,
+        Boolean(restResult.supabaseSynced && catResult.supabaseSynced && dishesSupabaseSynced)
+      );
+
+      broadcastCatalogSSE('backup_restored', { timestamp: Date.now() });
+
+      return res.json({
+        success: true,
+        message: `Backup restored cleanly (${p.restaurants.length} restaurants, ${p.dishes.length} dishes). Orders and customer accounts remained untouched.`,
+        counts: {
+          restaurants: p.restaurants.length,
+          dishes: p.dishes.length,
+          categories: Array.isArray(p.categories) ? p.categories.length : 0
+        }
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Backup restore failed.' });
+    }
   });
 
   // --- HOTELS MANAGEMENT APIS ---
@@ -2442,10 +3415,13 @@ Current User Query: ${message}`;
     }
   }
 
-  // --- DISHES MANAGEMENT APIS (SUPABASE public.food_items INTEGRATED WITH RESILIENT FALLBACK) ---
+  // --- DISHES MANAGEMENT APIS (PERSISTENT SUPABASE + SAVED STORE, NEVER RESTORES SAMPLE MENUS) ---
   app.get("/api/dishes", async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
     try {
       let supabaseDishes: any[] = [];
+      let supabaseQueryOk = false;
+      let supabaseErrorMsg: string | null = null;
       try {
         const publicClient = getPublicSupabaseServerClient();
         const { data, error } = await publicClient
@@ -2455,48 +3431,67 @@ Current User Query: ${message}`;
 
         if (!error && Array.isArray(data)) {
           supabaseDishes = data;
+          supabaseQueryOk = true;
         } else if (error) {
+          supabaseErrorMsg = error.message;
           console.warn('Supabase /api/dishes query notice:', error.message);
         }
       } catch (err: any) {
+        supabaseErrorMsg = err?.message || 'Supabase unavailable';
         console.warn('Supabase client connection notice:', err?.message);
       }
 
-      // Build unified combined dishes map
       const combinedMap = new Map<string, any>();
 
-      // 1. Prime with baseline persistent server dishes (excluding deleted)
+      // Always keep local saved serverDishes when not Vercel ephemeral, or when Supabase is unreachable
       for (const [id, dish] of serverDishes.entries()) {
         if (!serverDeletedDishes.has(String(id))) {
           combinedMap.set(String(id), dish);
         }
       }
 
-      // 2. Overlay live Supabase food_items records (excluding deleted)
-      for (const row of supabaseDishes) {
-        if (serverDeletedDishes.has(String(row.id))) {
-          continue;
+      if (supabaseQueryOk) {
+        for (const row of supabaseDishes) {
+          if (serverDeletedDishes.has(String(row.id))) {
+            continue;
+          }
+          const localOverride = combinedMap.get(String(row.id)) || {};
+          const rawVeg = String(row.veg_indicator || row.vegIndicator || 'Veg').toLowerCase();
+          const mappedVeg =
+            localOverride.vegIndicator === 'egg'
+              ? 'egg'
+              : rawVeg === 'egg'
+              ? 'egg'
+              : rawVeg === 'veg'
+              ? 'veg'
+              : 'non-veg';
+          const mapped = {
+            ...localOverride,
+            id: String(row.id),
+            name: row.name,
+            description: row.description ? String(row.description).trim() : '',
+            price: Number(row.price) || 0,
+            category: row.category || 'Specialty',
+            subcategory: row.subcategory || 'Classic',
+            image: row.image_url || localOverride.image || '',
+            image_url: row.image_url || localOverride.image_url || '',
+            isAvailable: row.is_available !== false,
+            is_available: row.is_available !== false,
+            vegIndicator: mappedVeg,
+            rating: Number(row.rating) || localOverride.rating || 4.8,
+            reviewsCount: Number(row.reviews_count) || localOverride.reviewsCount || 12,
+            prepTime: Number(row.prep_time) || localOverride.prepTime || 20,
+            spiceLevel: row.spice_level || localOverride.spiceLevel || 'Medium',
+            restaurantId: row.restaurant_id || localOverride.restaurantId || 'rest_1',
+            created_at: row.created_at || localOverride.created_at
+          };
+          combinedMap.set(String(mapped.id), mapped);
         }
-        const mapped = {
-          id: String(row.id),
-          name: row.name,
-          description: row.description || '',
-          price: Number(row.price) || 0,
-          category: row.category || 'Specialty',
-          subcategory: row.subcategory || 'Classic',
-          image: row.image_url || "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600&auto=format&fit=crop&q=80",
-          image_url: row.image_url,
-          isAvailable: row.is_available !== false,
-          is_available: row.is_available !== false,
-          vegIndicator: row.veg_indicator || row.vegIndicator || 'Veg',
-          rating: Number(row.rating) || 4.8,
-          reviewsCount: Number(row.reviews_count) || 12,
-          prepTime: Number(row.prep_time) || 20,
-          spiceLevel: row.spice_level || 'Medium',
-          restaurantId: row.restaurant_id || 'rest_1',
-          created_at: row.created_at
-        };
-        combinedMap.set(String(mapped.id), mapped);
+      } else if (combinedMap.size === 0 && supabaseErrorMsg) {
+        return res.status(503).json({
+          success: false,
+          error: `Database connection warning: ${supabaseErrorMsg}`
+        });
       }
 
       return res.json(Array.from(combinedMap.values()));
@@ -2998,6 +3993,11 @@ Current User Query: ${message}`;
         whatsappResult = { success: false, status: 'failed', error: waErr?.message };
       }
 
+      // Increment coupon usage count on verified order creation (non-blocking)
+      if (normalizedOrder.couponUsed) {
+        incrementCouponUsageOnOrder(String(normalizedOrder.couponUsed)).catch(() => {});
+      }
+
       return res.status(201).json({
         success: true,
         orderId: normalizedOrder.id,
@@ -3391,6 +4391,122 @@ Current User Query: ${message}`;
   app.post('/api/admin/receipts/restore', requireAdminAuth, async (req, res) => {
     return handleAdminReceiptArchiveToggle(req, res, false);
   });
+
+  // --- REVERSIBLE ORDER ARCHIVAL FOR REPORTS & TERRITORY CONSOLE VIEWS (PRESERVES ORIGINAL FINANCIALS) ---
+  const handleAdminOrderScopeArchive = async (
+    req: express.Request,
+    res: express.Response,
+    scope: 'report' | 'territory',
+    archiveState: boolean
+  ) => {
+    try {
+      const rawIds = Array.isArray(req.body?.orderIds)
+        ? req.body.orderIds
+        : req.body?.orderId
+        ? [req.body.orderId]
+        : [];
+      const orderIds = Array.from(
+        new Set(rawIds.map((id: any) => String(id || '').trim()).filter(Boolean))
+      ) as string[];
+
+      if (orderIds.length === 0) {
+        return res.status(400).json({ success: false, error: 'At least one order ID is required.' });
+      }
+
+      const adminActor = String((req as any).user?.phone || 'admin');
+      const nowIso = new Date().toISOString();
+      const { client: adminClient } = getAdminSupabaseServerClient();
+
+      const flagField = scope === 'report' ? 'reportArchived' : 'territoryArchived';
+      const atField = scope === 'report' ? 'reportArchivedAt' : 'territoryArchivedAt';
+      const byField = scope === 'report' ? 'reportArchivedBy' : 'territoryArchivedBy';
+
+      const updatedIds: string[] = [];
+      let supabaseSyncedCount = 0;
+
+      for (const orderId of orderIds) {
+        const localExisting = serverOrders.get(orderId) || null;
+        let supabaseExisting: any = null;
+        try {
+          if (adminClient) {
+            const { data } = await adminClient.from('orders').select('*').eq('id', orderId).maybeSingle();
+            if (data) supabaseExisting = data;
+          }
+        } catch {}
+
+        const baseOrder = supabaseExisting || localExisting;
+        if (!baseOrder) continue;
+
+        const baseAddrObj =
+          typeof baseOrder.address === 'object' && baseOrder.address !== null
+            ? { ...baseOrder.address }
+            : { formatted: String(baseOrder.address || '') };
+
+        const prevCheckout =
+          baseAddrObj.checkout_data && typeof baseAddrObj.checkout_data === 'object'
+            ? { ...baseAddrObj.checkout_data }
+            : {};
+
+        baseAddrObj.checkout_data = {
+          ...prevCheckout,
+          [flagField]: archiveState,
+          [atField]: archiveState ? nowIso : null,
+          [byField]: archiveState ? adminActor : null
+        };
+
+        if (supabaseExisting && adminClient) {
+          try {
+            const { error: upErr } = await adminClient
+              .from('orders')
+              .update({ address: baseAddrObj })
+              .eq('id', orderId);
+            if (!upErr) supabaseSyncedCount += 1;
+          } catch {}
+        }
+
+        const updatedLocal = {
+          ...baseOrder,
+          address: baseAddrObj,
+          [flagField]: archiveState,
+          [atField]: archiveState ? nowIso : undefined,
+          updated_at: nowIso
+        };
+        serverOrders.set(orderId, updatedLocal);
+        updatedIds.push(orderId);
+      }
+
+      if (updatedIds.length > 0 && !process.env.VERCEL) {
+        persistServerOrders(serverOrders);
+      }
+
+      return res.json({
+        success: true,
+        scope,
+        archived: archiveState,
+        updatedIds,
+        supabaseSyncedCount,
+        reversible: true
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || `Failed to update ${scope} view archival state.`
+      });
+    }
+  };
+
+  app.post('/api/admin/orders/report-archive', requireAdminAuth, (req, res) =>
+    handleAdminOrderScopeArchive(req, res, 'report', true)
+  );
+  app.post('/api/admin/orders/report-restore', requireAdminAuth, (req, res) =>
+    handleAdminOrderScopeArchive(req, res, 'report', false)
+  );
+  app.post('/api/admin/orders/territory-archive', requireAdminAuth, (req, res) =>
+    handleAdminOrderScopeArchive(req, res, 'territory', true)
+  );
+  app.post('/api/admin/orders/territory-restore', requireAdminAuth, (req, res) =>
+    handleAdminOrderScopeArchive(req, res, 'territory', false)
+  );
 
   // --- PHONEPE PAYMENT GATEWAY APIS (OFFICIAL PG v1 STANDARD CHECKOUT) ---
 
@@ -4291,6 +5407,7 @@ Current User Query: ${message}`;
         if (error) {
           console.warn(`[Settings POST] Supabase app_settings table notice:`, error.message);
           const missingTable = error.code === 'PGRST205';
+          await recordSyncSaveEvent('settings', `${String(key)} (local only)`, false);
           if (process.env.VERCEL) {
             return res.status(503).json({
               success: false,
@@ -4305,19 +5422,23 @@ Current User Query: ${message}`;
             missingTable,
             setting: payload,
             supabaseError: error.message,
+            lastSavedAt: serverSyncMeta.lastDataSaveAt,
             notice: "Saved on local server store only (Supabase app_settings unavailable)."
           });
         }
 
+        const savedAt = await recordSyncSaveEvent('settings', String(key), true);
         return res.json({
           success: true,
           supabaseSynced: true,
           missingTable: false,
-          setting: data?.[0] || payload
+          setting: data?.[0] || payload,
+          lastSavedAt: savedAt
         });
       }
     } catch (e: any) {
       console.warn(`[Settings POST] Exception writing to Supabase:`, e?.message);
+      await recordSyncSaveEvent('settings', `${String(key)} (error)`, false);
       if (process.env.VERCEL) {
         return res.status(503).json({
           success: false,
@@ -4330,6 +5451,7 @@ Current User Query: ${message}`;
         supabaseSynced: false,
         setting: payload,
         supabaseError: e?.message,
+        lastSavedAt: serverSyncMeta.lastDataSaveAt,
         notice: "Saved on local server store only."
       });
     }
@@ -4342,12 +5464,224 @@ Current User Query: ${message}`;
       });
     }
 
-    return res.json({ success: true, supabaseSynced: false, setting: payload });
+    const localSavedAt = await recordSyncSaveEvent('settings', String(key), false);
+    return res.json({ success: true, supabaseSynced: false, setting: payload, lastSavedAt: localSavedAt });
   });
 
-  app.post("/api/admin/dishes", requireAdminAuth, async (req, res) => {
+  // --- PERSISTENT PROMO COUPONS MANAGEMENT & SERVER-SIDE VALIDATION ---
+  async function getActiveCoupons(): Promise<any[]> {
+    try {
+      const { client } = getAdminSupabaseServerClient();
+      if (client) {
+        const { data, error } = await client
+          .from('app_settings')
+          .select('value')
+          .eq('key', 'promo_coupons')
+          .maybeSingle();
+        if (!error && Array.isArray(data?.value)) {
+          serverSettings.set('promo_coupons', {
+            key: 'promo_coupons',
+            value: data.value,
+            updated_at: new Date().toISOString()
+          });
+          persistServerSettingsMap(serverSettings);
+          return data.value;
+        }
+      }
+    } catch {}
+    const cached = serverSettings.get('promo_coupons')?.value;
+    return Array.isArray(cached) ? cached : [];
+  }
+
+  async function persistActiveCoupons(coupons: any[]): Promise<{ supabaseSynced: boolean; error?: string }> {
+    const cleanList = Array.isArray(coupons) ? coupons : [];
+    const payload = {
+      key: 'promo_coupons',
+      value: cleanList,
+      description: 'Persistent promotional coupon vouchers',
+      updated_at: new Date().toISOString()
+    };
+    serverSettings.set('promo_coupons', payload);
+    persistServerSettingsMap(serverSettings);
+
+    try {
+      const { client } = getAdminSupabaseServerClient();
+      if (client) {
+        const { error } = await client
+          .from('app_settings')
+          .upsert([payload], { onConflict: 'key' });
+        if (!error) {
+          await recordSyncSaveEvent('coupons', `Saved ${cleanList.length} coupon(s)`, true);
+          return { supabaseSynced: true };
+        }
+        return { supabaseSynced: false, error: error.message };
+      }
+    } catch (e: any) {
+      return { supabaseSynced: false, error: e?.message };
+    }
+    return { supabaseSynced: false };
+  }
+
+  async function incrementCouponUsageOnOrder(code: string) {
+    const cleanCode = String(code || '').trim().toUpperCase();
+    if (!cleanCode) return;
+    const list = await getActiveCoupons();
+    let changed = false;
+    const nextList = list.map((c: any) => {
+      if (String(c?.code || '').trim().toUpperCase() === cleanCode) {
+        changed = true;
+        return { ...c, usedCount: Number(c.usedCount || 0) + 1 };
+      }
+      return c;
+    });
+    if (changed) {
+      await persistActiveCoupons(nextList);
+    }
+  }
+
+  function sanitizeCouponInput(raw: any, existing?: any) {
+    const code = String(raw?.code ?? existing?.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    const discountType = (raw?.discountType === 'flat' ? 'flat' : 'percentage') as 'flat' | 'percentage';
+    const value = Math.max(1, Number(raw?.value ?? existing?.value ?? 10));
+    const minOrder = Math.max(0, Number(raw?.minOrder ?? existing?.minOrder ?? 0));
+    const maxDiscountRaw = raw?.maxDiscount !== undefined && raw?.maxDiscount !== '' && raw?.maxDiscount !== null
+      ? Number(raw.maxDiscount)
+      : existing?.maxDiscount;
+    const maxDiscount = typeof maxDiscountRaw === 'number' && !isNaN(maxDiscountRaw) && maxDiscountRaw > 0
+      ? maxDiscountRaw
+      : undefined;
+    const maxUsesRaw = raw?.maxUses !== undefined && raw?.maxUses !== '' && raw?.maxUses !== null
+      ? Number(raw.maxUses)
+      : existing?.maxUses;
+    const maxUses = typeof maxUsesRaw === 'number' && !isNaN(maxUsesRaw) && maxUsesRaw > 0
+      ? Math.floor(maxUsesRaw)
+      : undefined;
+
+    return {
+      code,
+      name: String(raw?.name ?? existing?.name ?? code).trim() || code,
+      description: String(raw?.description ?? existing?.description ?? '').trim() || `Save with ${code}`,
+      discountType,
+      value: discountType === 'percentage' ? Math.min(100, value) : value,
+      minOrder,
+      ...(maxDiscount ? { maxDiscount } : {}),
+      ...(raw?.startDate || existing?.startDate ? { startDate: String(raw?.startDate ?? existing?.startDate).trim() } : {}),
+      ...(raw?.expiryDate || existing?.expiryDate ? { expiryDate: String(raw?.expiryDate ?? existing?.expiryDate).trim() } : {}),
+      ...(maxUses ? { maxUses } : {}),
+      usedCount: Number(raw?.usedCount ?? existing?.usedCount ?? 0),
+      applicableRestaurantIds: Array.isArray(raw?.applicableRestaurantIds)
+        ? raw.applicableRestaurantIds.map((id: any) => String(id).trim()).filter(Boolean)
+        : Array.isArray(existing?.applicableRestaurantIds)
+        ? existing.applicableRestaurantIds
+        : [],
+      isActive: raw?.isActive !== undefined ? Boolean(raw.isActive) : (existing?.isActive !== false),
+      updatedAt: new Date().toISOString()
+    };
+  }
+
+  app.get("/api/coupons", async (req, res) => {
+    const authHeader = req.headers.authorization;
+    const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.substring(7).trim() : '';
+    const verified = token ? verifySignedSessionToken(token) : { valid: false };
+    const isAdminCaller = verified.valid && (verified.role === 'admin' || verified.role === 'super_admin');
+    const coupons = await getActiveCoupons();
+    if (isAdminCaller) {
+      return res.json({ success: true, coupons });
+    }
+    const visible = coupons.filter((c: any) => c && c.isActive !== false);
+    return res.json({ success: true, coupons: visible });
+  });
+
+  app.post("/api/coupons/validate", async (req, res) => {
+    const { code, subtotal = 0, restaurantId } = req.body || {};
+    const cleanCode = String(code || '').trim().toUpperCase();
+    if (!cleanCode) {
+      return res.status(400).json({ success: false, message: 'Coupon code is required.' });
+    }
+    const coupons = await getActiveCoupons();
+    const coupon = coupons.find((c: any) => String(c?.code || '').toUpperCase() === cleanCode);
+    if (!coupon) {
+      return res.status(404).json({ success: false, message: 'Invalid or unavailable promotional code.' });
+    }
+    if (coupon.isActive === false) {
+      return res.status(400).json({ success: false, message: 'This promotional code is currently paused.' });
+    }
+    const now = Date.now();
+    if (coupon.startDate) {
+      const startTs = new Date(`${coupon.startDate}T00:00:00`).getTime();
+      if (!isNaN(startTs) && now < startTs) {
+        return res.status(400).json({ success: false, message: `Promo code ${coupon.code} starts on ${coupon.startDate}.` });
+      }
+    }
+    if (coupon.expiryDate) {
+      const expTs = new Date(`${coupon.expiryDate}T23:59:59`).getTime();
+      if (!isNaN(expTs) && now > expTs) {
+        return res.status(400).json({ success: false, message: `Promo code ${coupon.code} expired on ${coupon.expiryDate}.` });
+      }
+    }
+    if (typeof coupon.maxUses === 'number' && coupon.maxUses > 0 && Number(coupon.usedCount || 0) >= coupon.maxUses) {
+      return res.status(400).json({ success: false, message: `Promo code ${coupon.code} has reached its usage limit.` });
+    }
+    if (Array.isArray(coupon.applicableRestaurantIds) && coupon.applicableRestaurantIds.length > 0 && restaurantId) {
+      if (!coupon.applicableRestaurantIds.includes(String(restaurantId))) {
+        return res.status(400).json({ success: false, message: `Promo code ${coupon.code} is not valid for the selected restaurant.` });
+      }
+    }
+    const numericSubtotal = Math.max(0, Number(subtotal) || 0);
+    if (numericSubtotal < Number(coupon.minOrder || 0)) {
+      return res.status(400).json({ success: false, message: `Minimum order requirement is ₹${coupon.minOrder}.` });
+    }
+
+    let discountAmount = coupon.discountType === 'flat'
+      ? Number(coupon.value || 0)
+      : Math.round(numericSubtotal * (Number(coupon.value || 0) / 100));
+    if (typeof coupon.maxDiscount === 'number' && coupon.maxDiscount > 0) {
+      discountAmount = Math.min(discountAmount, coupon.maxDiscount);
+    }
+    discountAmount = Math.max(0, Math.min(numericSubtotal, discountAmount));
+
+    return res.json({ success: true, coupon, discountAmount });
+  });
+
+  app.post("/api/admin/coupons", requireAdminAuth, async (req, res) => {
+    const sanitized = sanitizeCouponInput(req.body || {});
+    if (!sanitized.code) {
+      return res.status(400).json({ success: false, error: 'Valid coupon code is required.' });
+    }
+    const current = await getActiveCoupons();
+    const existing = current.find((c: any) => String(c?.code || '').toUpperCase() === sanitized.code);
+    const merged = existing ? sanitizeCouponInput(req.body, existing) : sanitized;
+    const nextList = [merged, ...current.filter((c: any) => String(c?.code || '').toUpperCase() !== sanitized.code)];
+    const persisted = await persistActiveCoupons(nextList);
+    return res.status(201).json({ success: true, coupon: merged, coupons: nextList, supabaseSynced: persisted.supabaseSynced });
+  });
+
+  app.put("/api/admin/coupons/:code", requireAdminAuth, async (req, res) => {
+    const targetCode = String(req.params.code || '').trim().toUpperCase();
+    const current = await getActiveCoupons();
+    const existingIdx = current.findIndex((c: any) => String(c?.code || '').toUpperCase() === targetCode);
+    if (existingIdx === -1) {
+      return res.status(404).json({ success: false, error: 'Coupon not found.' });
+    }
+    const existing = current[existingIdx];
+    const updated = sanitizeCouponInput({ ...req.body, code: req.body?.code || targetCode }, existing);
+    const nextList = current.filter((c: any, idx: number) => idx !== existingIdx && String(c?.code || '').toUpperCase() !== updated.code);
+    nextList.splice(existingIdx, 0, updated);
+    const persisted = await persistActiveCoupons(nextList);
+    return res.json({ success: true, coupon: updated, coupons: nextList, supabaseSynced: persisted.supabaseSynced });
+  });
+
+  app.delete("/api/admin/coupons/:code", requireAdminAuth, async (req, res) => {
+    const targetCode = String(req.params.code || '').trim().toUpperCase();
+    const current = await getActiveCoupons();
+    const nextList = current.filter((c: any) => String(c?.code || '').toUpperCase() !== targetCode);
+    const persisted = await persistActiveCoupons(nextList);
+    return res.json({ success: true, deletedCode: targetCode, coupons: nextList, supabaseSynced: persisted.supabaseSynced });
+  });
+
+  app.post("/api/admin/dishes", requireSuperAdminAuth, async (req, res) => {
     const { 
-      name, description, price, image, image_url, category, subcategory, 
+      name, description, price, discountPrice, image, image_url, category, subcategory, 
       restaurantId, restaurant_id, isAvailable, is_available, vegIndicator, veg_indicator,
       prepTime, prep_time, spiceLevel, spice_level, rating, reviewsCount, reviews_count,
       ingredients
@@ -4364,7 +5698,9 @@ Current User Query: ${message}`;
     const dishCat = String(category || 'Specialty').trim();
     const dishSub = String(subcategory || 'Chef Special').trim();
     const isAvail = isAvailable !== false && is_available !== false;
-    const vegVal = (veg_indicator || vegIndicator) === 'Veg' || (veg_indicator || vegIndicator) === 'veg' ? 'Veg' : 'NonVeg';
+    const rawVegInput = String(veg_indicator || vegIndicator || '').trim().toLowerCase();
+    const vegVal = rawVegInput === 'egg' ? 'Egg' : rawVegInput === 'veg' ? 'Veg' : 'NonVeg';
+    const clientVegVal = rawVegInput === 'egg' ? 'egg' : rawVegInput === 'veg' ? 'veg' : 'non-veg';
 
     const payloadForSupabase = {
       id: dishId,
@@ -4386,23 +5722,36 @@ Current User Query: ${message}`;
     let savedDish: any = {
       id: dishId,
       ...payloadForSupabase,
+      ...(discountPrice !== undefined && discountPrice !== '' && Number(discountPrice) > 0 ? { discountPrice: Number(discountPrice) } : {}),
       image: dishImg,
+      vegIndicator: clientVegVal,
       isAvailable: isAvail,
+      restaurantId: payloadForSupabase.restaurant_id,
       ingredients: Array.isArray(ingredients) ? ingredients : ['Fresh regional ingredients', 'House special spices'],
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString()
     };
 
     let supabaseSaved = false;
+    let supabaseErr: string | undefined;
 
     // Attempt direct Supabase database upsert
     try {
       const { client: adminClient } = getAdminSupabaseServerClient();
       if (adminClient) {
-        const { data, error } = await adminClient
+        let { data, error } = await adminClient
           .from('food_items')
           .upsert([payloadForSupabase], { onConflict: 'id' })
           .select();
+
+        if (error && vegVal === 'Egg') {
+          const fallbackRetry = await adminClient
+            .from('food_items')
+            .upsert([{ ...payloadForSupabase, veg_indicator: 'NonVeg' }], { onConflict: 'id' })
+            .select();
+          data = fallbackRetry.data;
+          error = fallbackRetry.error;
+        }
 
         if (!error && data && data.length > 0) {
           savedDish = {
@@ -4410,51 +5759,70 @@ Current User Query: ${message}`;
             ...data[0],
             id: String(data[0].id),
             image: data[0].image_url || dishImg,
+            vegIndicator: clientVegVal,
+            restaurantId: data[0].restaurant_id || payloadForSupabase.restaurant_id,
             isAvailable: data[0].is_available !== false
           };
           supabaseSaved = true;
         } else if (error) {
-          console.warn('Supabase upsert notice (saving to resilient store):', error.message);
+          supabaseErr = error.message;
+          console.warn('Supabase upsert notice:', error.message);
         }
       }
     } catch (err: any) {
+      supabaseErr = err?.message;
       console.warn('Supabase insert exception notice:', err?.message);
     }
 
-    // Always persist to server dishes store to guarantee durability and zero data loss
+    if (process.env.VERCEL && !supabaseSaved) {
+      return res.status(503).json({
+        success: false,
+        supabaseSaved: false,
+        error: supabaseErr || 'Database write failed; previous menu preserved.'
+      });
+    }
+
+    serverDeletedDishes.delete(String(savedDish.id));
+    persistServerDeletedDishes(serverDeletedDishes);
     serverDishes.set(String(savedDish.id), savedDish);
     persistServerDishes(serverDishes);
 
-    // Broadcast to all active clients via Server-Sent Events
+    const lastSavedAt = await recordSyncSaveEvent('dishes', `Created "${savedDish.name}"`, supabaseSaved);
     broadcastCatalogSSE('dish_created', savedDish);
 
     return res.status(201).json({ 
       success: true, 
       dish: savedDish,
       supabaseSaved,
+      lastSavedAt,
       message: `Dish "${savedDish.name}" saved successfully!`
     });
   });
 
-  app.put("/api/admin/dishes/:id", requireAdminAuth, async (req, res) => {
+  app.put("/api/admin/dishes/:id", requireSuperAdminAuth, async (req, res) => {
     const { id } = req.params;
     const existingDish = serverDishes.get(String(id)) || {};
 
     const payloadForSupabase: any = {};
     if (req.body.name !== undefined) payloadForSupabase.name = String(req.body.name).trim();
-    if (req.body.description !== undefined) payloadForSupabase.description = String(req.body.description).trim();
+    if (req.body.description !== undefined) payloadForSupabase.description = String(req.body.description || '').trim();
     if (req.body.price !== undefined) payloadForSupabase.price = Number(req.body.price);
     if (req.body.category !== undefined) payloadForSupabase.category = String(req.body.category).trim();
-    if (req.body.subcategory !== undefined) payloadForSupabase.subcategory = String(req.body.subcategory).trim();
+    if (req.body.subcategory !== undefined) payloadForSupabase.subcategory = String(req.body.subcategory || '').trim();
     if (req.body.image !== undefined || req.body.image_url !== undefined) {
-      payloadForSupabase.image_url = req.body.image_url || req.body.image;
+      const candidateImg = String(req.body.image_url || req.body.image || '').trim();
+      if (candidateImg) {
+        payloadForSupabase.image_url = candidateImg;
+      }
     }
     if (req.body.isAvailable !== undefined || req.body.is_available !== undefined) {
       payloadForSupabase.is_available = req.body.is_available !== undefined ? Boolean(req.body.is_available) : Boolean(req.body.isAvailable);
     }
+    let resolvedClientVeg = existingDish.vegIndicator;
     if (req.body.vegIndicator !== undefined || req.body.veg_indicator !== undefined) {
-      const val = req.body.veg_indicator || req.body.vegIndicator;
-      payloadForSupabase.veg_indicator = (val === 'Veg' || val === 'veg') ? 'Veg' : 'NonVeg';
+      const val = String(req.body.veg_indicator || req.body.vegIndicator || '').trim().toLowerCase();
+      payloadForSupabase.veg_indicator = val === 'egg' ? 'Egg' : val === 'veg' ? 'Veg' : 'NonVeg';
+      resolvedClientVeg = val === 'egg' ? 'egg' : val === 'veg' ? 'veg' : 'non-veg';
     }
     if (req.body.restaurantId !== undefined || req.body.restaurant_id !== undefined) {
       payloadForSupabase.restaurant_id = req.body.restaurant_id || req.body.restaurantId;
@@ -4473,54 +5841,87 @@ Current User Query: ${message}`;
     }
     payloadForSupabase.updated_at = new Date().toISOString();
 
+    const preservedImage = payloadForSupabase.image_url || existingDish.image || existingDish.image_url;
+
     let updatedDish: any = {
       ...existingDish,
       ...req.body,
       ...payloadForSupabase,
       id: String(id),
-      image: payloadForSupabase.image_url || existingDish.image || existingDish.image_url,
+      image: preservedImage,
+      image_url: preservedImage,
+      ...(resolvedClientVeg ? { vegIndicator: resolvedClientVeg } : {}),
+      restaurantId: payloadForSupabase.restaurant_id || existingDish.restaurantId || existingDish.restaurant_id,
       isAvailable: payloadForSupabase.is_available !== undefined ? payloadForSupabase.is_available : existingDish.isAvailable
     };
+
+    let supabaseSaved = false;
+    let supabaseErr: string | undefined;
 
     // Attempt Supabase database upsert
     try {
       const { client: adminClient } = getAdminSupabaseServerClient();
       if (adminClient) {
-        const { data, error } = await adminClient
+        let { data, error } = await adminClient
           .from('food_items')
           .upsert([{ id: String(id), ...payloadForSupabase }], { onConflict: 'id' })
           .select();
+
+        if (error && payloadForSupabase.veg_indicator === 'Egg') {
+          const fallbackRetry = await adminClient
+            .from('food_items')
+            .upsert([{ id: String(id), ...payloadForSupabase, veg_indicator: 'NonVeg' }], { onConflict: 'id' })
+            .select();
+          data = fallbackRetry.data;
+          error = fallbackRetry.error;
+        }
 
         if (!error && data && data.length > 0) {
           updatedDish = {
             ...updatedDish,
             ...data[0],
             id: String(data[0].id),
-            image: data[0].image_url || updatedDish.image,
+            image: data[0].image_url || preservedImage,
+            ...(resolvedClientVeg ? { vegIndicator: resolvedClientVeg } : {}),
+            restaurantId: data[0].restaurant_id || updatedDish.restaurantId,
             isAvailable: data[0].is_available !== false
           };
+          supabaseSaved = true;
         } else if (error) {
-          console.warn('Supabase update notice (saving to resilient store):', error.message);
+          supabaseErr = error.message;
+          console.warn('Supabase update notice:', error.message);
         }
       }
     } catch (err: any) {
+      supabaseErr = err?.message;
       console.warn('Supabase update exception notice:', err?.message);
+    }
+
+    if (process.env.VERCEL && !supabaseSaved) {
+      return res.status(503).json({
+        success: false,
+        supabaseSaved: false,
+        error: supabaseErr || 'Failed to update dish in Supabase. Previous dish data preserved.'
+      });
     }
 
     serverDishes.set(String(id), updatedDish);
     persistServerDishes(serverDishes);
 
+    const lastSavedAt = await recordSyncSaveEvent('dishes', `Updated "${updatedDish.name || id}"`, supabaseSaved);
     broadcastCatalogSSE('dish_updated', updatedDish);
 
     return res.json({ 
       success: true, 
       dish: updatedDish,
+      supabaseSaved,
+      lastSavedAt,
       message: "Dish updated successfully!"
     });
   });
 
   const handleDishDelete = async (id: string, res: express.Response) => {
-    // Attempt Supabase database delete
+    let supabaseDeleted = false;
     try {
       const { client: adminClient } = getAdminSupabaseServerClient();
       if (adminClient) {
@@ -4529,11 +5930,14 @@ Current User Query: ${message}`;
           .delete()
           .eq('id', id);
 
-        if (err1 && !isNaN(Number(id))) {
-          await adminClient
+        if (!err1) {
+          supabaseDeleted = true;
+        } else if (!isNaN(Number(id))) {
+          const { error: err2 } = await adminClient
             .from('food_items')
             .delete()
             .eq('id', Number(id));
+          if (!err2) supabaseDeleted = true;
         }
       }
     } catch (err: any) {
@@ -4546,11 +5950,14 @@ Current User Query: ${message}`;
     serverDishes.delete(String(id));
     persistServerDishes(serverDishes);
 
+    const lastSavedAt = await recordSyncSaveEvent('dishes', `Deleted dish ${id}`, supabaseDeleted);
     broadcastCatalogSSE('dish_deleted', { id });
 
     return res.json({ 
       success: true, 
-      message: `Dish ${id} removed successfully.` 
+      supabaseDeleted,
+      lastSavedAt,
+      message: `Dish ${id} removed permanently.` 
     });
   };
 
@@ -4564,64 +5971,268 @@ Current User Query: ${message}`;
     await handleDishDelete(id, res);
   });
 
-  app.post("/api/admin/dishes/seed", requireAdminAuth, async (_req, res) => {
-    // Prime the server dishes store with all baseline items
-    let addedCount = 0;
-    const defaultPool = [...CHIRALA_TOP13_FOOD_ITEMS, ...FOOD_CATALOG];
-    for (const item of defaultPool) {
-      if (!serverDishes.has(String(item.id))) {
-        serverDishes.set(String(item.id), {
-          ...item,
-          id: String(item.id),
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString()
-        });
-        addedCount++;
-      }
+  app.post("/api/admin/dishes/seed", requireSuperAdminAuth, async (_req, res) => {
+    return res.status(410).json({
+      success: false,
+      error: "Seed Baseline Menu has been permanently disabled to prevent overwriting or restoring sample dishes."
+    });
+  });
+
+  // Batch creation of multiple food items under a restaurant (prevents partial duplicates)
+  app.post("/api/admin/dishes/batch", requireSuperAdminAuth, async (req, res) => {
+    const { restaurantId, items } = req.body || {};
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, error: 'At least one food item is required in batch.' });
     }
-    persistServerDishes(serverDishes);
 
-    // Attempt to seed to Supabase table
-    let supabaseInserted = 0;
-    try {
-      const { client: adminClient } = getAdminSupabaseServerClient();
-      if (adminClient) {
-        const payload = defaultPool.map((item: any, idx: number) => ({
-          id: String(item.id || `dish_seed_${idx + 1}`),
-          name: item.name,
-          description: item.description || '',
-          price: Number(item.price) || 0,
-          category: item.category || 'Specialty',
-          subcategory: item.subcategory || 'Signature',
-          image_url: item.image || item.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600',
-          is_available: item.isAvailable !== false,
-          veg_indicator: item.vegIndicator === 'veg' || item.vegIndicator === 'Veg' ? 'Veg' : 'NonVeg',
-          rating: item.rating || 4.7,
-          reviews_count: item.reviewsCount || 15,
-          prep_time: item.prepTime || 20,
-          spice_level: item.spiceLevel || 'Medium',
-          restaurant_id: item.restaurantId || 'rest_1'
-        }));
+    const fallbackRestId = String(restaurantId || '').trim();
+    const created: any[] = [];
+    const failed: Array<{ index: number; name: string; reason: string }> = [];
 
-        const { data, error } = await adminClient
-          .from('food_items')
-          .upsert(payload.slice(0, 30), { onConflict: 'id' })
-          .select();
+    for (let i = 0; i < items.length; i++) {
+      const row = items[i] || {};
+      const itemName = String(row.name || '').trim();
+      const itemPrice = Number(row.price);
+      const targetRestId = String(row.restaurantId || row.restaurant_id || fallbackRestId).trim();
 
-        if (!error && data) {
-          supabaseInserted = data.length;
+      if (!itemName || !Number.isFinite(itemPrice) || itemPrice <= 0) {
+        failed.push({ index: i, name: itemName || `Item #${i + 1}`, reason: 'Name and a valid positive price are required.' });
+        continue;
+      }
+      if (!targetRestId) {
+        failed.push({ index: i, name: itemName, reason: 'Target restaurant ID is required.' });
+        continue;
+      }
+
+      const dishId = row.id ? String(row.id) : `dish_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`;
+      const dishImg = String(row.image_url || row.image || "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600&auto=format&fit=crop&q=80").trim();
+      const rawVeg = String(row.veg_indicator || row.vegIndicator || '').trim().toLowerCase();
+      const vegVal = rawVeg === 'egg' ? 'Egg' : rawVeg === 'veg' ? 'Veg' : 'NonVeg';
+      const clientVegVal = rawVeg === 'egg' ? 'egg' : rawVeg === 'veg' ? 'veg' : 'non-veg';
+      const isAvail = row.isAvailable !== false && row.is_available !== false;
+
+      const supaPayload = {
+        id: dishId,
+        name: itemName,
+        description: String(row.description || '').trim(),
+        price: itemPrice,
+        category: String(row.category || 'Specialty').trim(),
+        subcategory: String(row.subcategory || '').trim(),
+        image_url: dishImg,
+        is_available: isAvail,
+        veg_indicator: vegVal,
+        rating: Number(row.rating) || 0,
+        reviews_count: Number(row.reviewsCount || row.reviews_count) || 0,
+        prep_time: Number(row.prepTime || row.prep_time) || 20,
+        spice_level: row.spiceLevel || row.spice_level || 'Medium',
+        restaurant_id: targetRestId
+      };
+
+      let savedDish: any = {
+        id: dishId,
+        ...supaPayload,
+        ...(row.discountPrice !== undefined && row.discountPrice !== '' && Number(row.discountPrice) > 0
+          ? { discountPrice: Number(row.discountPrice) }
+          : {}),
+        image: dishImg,
+        vegIndicator: clientVegVal,
+        isAvailable: isAvail,
+        restaurantId: targetRestId,
+        ingredients: Array.isArray(row.ingredients) ? row.ingredients : [],
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      };
+
+      let supabaseSaved = false;
+      let supabaseErr = '';
+      try {
+        const { client: adminClient } = getAdminSupabaseServerClient();
+        if (adminClient) {
+          let { data, error } = await adminClient
+            .from('food_items')
+            .upsert([supaPayload], { onConflict: 'id' })
+            .select();
+          if (error && vegVal === 'Egg') {
+            const retryRes = await adminClient
+              .from('food_items')
+              .upsert([{ ...supaPayload, veg_indicator: 'NonVeg' }], { onConflict: 'id' })
+              .select();
+            data = retryRes.data;
+            error = retryRes.error;
+          }
+          if (!error && Array.isArray(data) && data.length > 0) {
+            savedDish = {
+              ...savedDish,
+              ...data[0],
+              id: String(data[0].id),
+              image: data[0].image_url || dishImg,
+              vegIndicator: clientVegVal,
+              restaurantId: data[0].restaurant_id || targetRestId,
+              isAvailable: data[0].is_available !== false
+            };
+            supabaseSaved = true;
+          } else if (error) {
+            supabaseErr = error.message;
+          }
         }
+      } catch (err: any) {
+        supabaseErr = err?.message || 'Supabase write exception';
       }
-    } catch (e: any) {
-      console.warn("Supabase seed notice:", e?.message);
+
+      if (process.env.VERCEL && !supabaseSaved) {
+        failed.push({ index: i, name: itemName, reason: supabaseErr || 'Database write failed.' });
+        continue;
+      }
+
+      serverDeletedDishes.delete(String(savedDish.id));
+      serverDishes.set(String(savedDish.id), savedDish);
+      created.push(savedDish);
+      broadcastCatalogSSE('dish_created', savedDish);
     }
 
-    broadcastCatalogSSE('catalog_seeded', { count: serverDishes.size });
-    return res.json({ 
-      success: true, 
-      count: serverDishes.size, 
-      supabaseInserted,
-      message: `Menu catalog seeded with ${serverDishes.size} dishes successfully.` 
+    if (created.length > 0) {
+      persistServerDeletedDishes(serverDeletedDishes);
+      persistServerDishes(serverDishes);
+      await recordSyncSaveEvent('dishes', `Batch saved ${created.length} dish(es)`, true);
+    }
+
+    return res.status(created.length > 0 ? 201 : 400).json({
+      success: created.length > 0,
+      createdCount: created.length,
+      failedCount: failed.length,
+      created,
+      failed
+    });
+  });
+
+  // Safe Food Item Transfer between restaurants (preserves dish IDs, metadata, and historical orders)
+  app.post("/api/admin/dishes/transfer", requireSuperAdminAuth, async (req, res) => {
+    const { dishIds, targetRestaurantId, newRestaurant } = req.body || {};
+    const idsToTransfer = Array.isArray(dishIds)
+      ? Array.from(new Set(dishIds.map((id: any) => String(id || '').trim()).filter(Boolean)))
+      : [];
+
+    if (idsToTransfer.length === 0) {
+      return res.status(400).json({ success: false, error: 'Please select at least one food item to transfer.' });
+    }
+
+    const activeRestaurants = await getActiveRestaurants();
+    let destRestaurant = targetRestaurantId
+      ? activeRestaurants.find((r: any) => String(r.id) === String(targetRestaurantId).trim())
+      : null;
+
+    if (!destRestaurant && newRestaurant && String(newRestaurant.name || '').trim()) {
+      const createdRestId = `rest_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      destRestaurant = {
+        id: createdRestId,
+        name: String(newRestaurant.name).trim(),
+        description: String(newRestaurant.description || '').trim(),
+        address: String(newRestaurant.address || 'Chirala Central').trim(),
+        phone: String(newRestaurant.phone || '').trim(),
+        image: String(newRestaurant.image || '').trim() || "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=600&auto=format&fit=crop&q=80",
+        status: 'Active',
+        cuisines: Array.isArray(newRestaurant.cuisines) && newRestaurant.cuisines.length > 0
+          ? newRestaurant.cuisines
+          : [String(newRestaurant.cuisine || newRestaurant.businessType || 'Multi-Cuisine').trim()],
+        businessType: newRestaurant.businessType || 'Family',
+        rating: 0,
+        reviewsCount: 0,
+        deliveryTime: Number(newRestaurant.deliveryTime) || 30,
+        costForTwo: Number(newRestaurant.costForTwo) || 300,
+        openingTime: newRestaurant.openingTime || '09:00',
+        closingTime: newRestaurant.closingTime || '23:00',
+        weeklySchedule: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+        forceStatus: 'auto',
+        offers: [],
+        isApproved: true,
+        isActive: true
+      };
+      const updatedRests = [destRestaurant, ...activeRestaurants];
+      const persistedRest = await persistServerRestaurants(updatedRests);
+      if (process.env.VERCEL && !persistedRest.supabaseSynced) {
+        return res.status(503).json({
+          success: false,
+          error: persistedRest.error || 'Failed to create destination restaurant.'
+        });
+      }
+      broadcastCatalogSSE('restaurant_created', destRestaurant);
+    }
+
+    if (!destRestaurant) {
+      return res.status(404).json({ success: false, error: 'Destination restaurant not found or missing name.' });
+    }
+
+    const transferredIds: string[] = [];
+    const failed: Array<{ id: string; reason: string }> = [];
+    const { client: adminClient } = getAdminSupabaseServerClient();
+
+    for (const id of idsToTransfer) {
+      let existingDish = serverDishes.get(id) || null;
+      if (!existingDish && adminClient) {
+        try {
+          const { data } = await adminClient.from('food_items').select('*').eq('id', id).maybeSingle();
+          if (data) existingDish = data;
+        } catch {}
+      }
+      if (!existingDish) {
+        failed.push({ id, reason: 'Dish not found.' });
+        continue;
+      }
+
+      let supabaseUpdated = false;
+      if (adminClient) {
+        try {
+          const { error: upErr } = await adminClient
+            .from('food_items')
+            .update({
+              restaurant_id: destRestaurant.id,
+              updated_at: new Date().toISOString()
+            })
+            .eq('id', id);
+          if (!upErr) supabaseUpdated = true;
+        } catch {}
+      }
+
+      if (process.env.VERCEL && !supabaseUpdated) {
+        failed.push({ id, reason: 'Database update failed during transfer.' });
+        continue;
+      }
+
+      const nextDish = {
+        ...existingDish,
+        id: String(existingDish.id),
+        restaurant_id: destRestaurant.id,
+        restaurantId: destRestaurant.id,
+        updated_at: new Date().toISOString()
+      };
+      serverDishes.set(id, nextDish);
+      transferredIds.push(id);
+      broadcastCatalogSSE('dish_updated', nextDish);
+    }
+
+    if (transferredIds.length > 0) {
+      persistServerDishes(serverDishes);
+      const lastSavedAt = await recordSyncSaveEvent(
+        'dishes',
+        `Transferred ${transferredIds.length} item(s) to ${destRestaurant.name}`,
+        true
+      );
+      broadcastCatalogSSE('catalog_refresh', { restaurantId: destRestaurant.id, transferredIds });
+
+      return res.json({
+        success: true,
+        transferredIds,
+        failed,
+        destinationRestaurant: destRestaurant,
+        lastSavedAt
+      });
+    }
+
+    return res.status(400).json({
+      success: false,
+      transferredIds,
+      failed,
+      error: failed[0]?.reason || 'No food items could be transferred.'
     });
   });
 

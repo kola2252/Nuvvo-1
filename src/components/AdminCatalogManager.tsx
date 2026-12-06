@@ -17,9 +17,10 @@ import {
 } from 'lucide-react';
 import LazyImage from './LazyImage';
 import { FoodItem, Restaurant } from '../types';
-import { Lock } from 'lucide-react';
+import { Lock, Upload } from 'lucide-react';
 import { isSuperAdminRole, hasActiveSuperAdminJwtSession } from '../config/authConfig';
 import { tAdmin } from '../utils/translations';
+import { compressAndDedupeImageFile } from '../utils/imageUploadSafe';
 
 function AdminCatalogManager() {
   const { 
@@ -28,9 +29,9 @@ function AdminCatalogManager() {
     updateFoodItem, 
     deleteFoodItem,
     deleteRestaurant,
-    seedDishesToSupabase,
     restaurants,
     foodLoading,
+    catalogSyncStatus,
     user,
     isSuperAdmin,
     requestAdminSaveConfirmation,
@@ -44,17 +45,16 @@ function AdminCatalogManager() {
 
   const [activeTab, setActiveTab] = useState<'dishes' | 'restaurants' | 'hotels'>('dishes');
   const [searchTerm, setSearchTerm] = useState('');
-  const [isSeeding, setIsSeeding] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const handleDeleteDish = (dish: FoodItem) => {
     if (!canSuperAdminDelete) {
-      setFeedback({ type: 'error', message: 'Access Denied: Only an authorized Super Admin role can delete dishes.' });
+      setFeedback({ type: 'error', message: 'Access Denied: Only an authorized Admin can delete dishes.' });
       return;
     }
     requestAdminSaveConfirmation({
       title: `Permanently Delete Dish: "${dish.name}"`,
-      itemType: 'Dish Deletion (Super Admin Only)',
+      itemType: 'Dish Deletion (Admin Only)',
       actionVariant: 'delete',
       confirmLabel: 'Delete Dish',
       description: `Are you sure you want to permanently delete "${dish.name}" (₹${dish.price}) from the catalog?`,
@@ -76,12 +76,12 @@ function AdminCatalogManager() {
 
   const handleDeleteRestaurant = (rest: Restaurant) => {
     if (!canSuperAdminDelete) {
-      setFeedback({ type: 'error', message: 'Access Denied: Only an authorized Super Admin role can delete restaurants.' });
+      setFeedback({ type: 'error', message: 'Access Denied: Only an authorized Admin can delete restaurants.' });
       return;
     }
     requestAdminSaveConfirmation({
       title: `Permanently Delete Restaurant: "${rest.name}"`,
-      itemType: 'Restaurant Deletion (Super Admin Only)',
+      itemType: 'Restaurant Deletion (Admin Only)',
       actionVariant: 'delete',
       confirmLabel: 'Delete Restaurant',
       description: `Are you sure you want to permanently remove "${rest.name}" from active partner restaurants?`,
@@ -102,35 +102,23 @@ function AdminCatalogManager() {
   const [editingDishId, setEditingDishId] = useState<string | null>(null);
   const [dishForm, setDishForm] = useState({
     name: '',
+    restaurantId: '',
     category: 'Biryani & Rice',
     subcategory: 'Chef Special',
     price: '',
     discountPrice: '',
     description: '',
     image: 'https://images.unsplash.com/photo-1589302168068-964664d93dc0?w=600&auto=format&fit=crop&q=80',
-    vegIndicator: 'non-veg' as 'veg' | 'non-veg',
+    vegIndicator: 'non-veg' as 'veg' | 'egg' | 'non-veg',
     isAvailable: true,
   });
 
-  const handleSeed = async () => {
-    setIsSeeding(true);
-    setFeedback(null);
-    try {
-      const res = await seedDishesToSupabase();
-      if (res.success) {
-        setFeedback({ type: 'success', message: `Successfully seeded ${res.count || 28} curated dishes!` });
-      } else {
-        setFeedback({ type: 'error', message: res.error || 'Failed to seed dishes into Supabase' });
-      }
-    } catch {
-      setFeedback({ type: 'error', message: 'Network exception during seeding' });
-    } finally {
-      setIsSeeding(false);
-    }
-  };
-
   const handleSaveDish = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canSuperAdminDelete) {
+      setFeedback({ type: 'error', message: 'Access Denied: Only Admin can manage food items.' });
+      return;
+    }
     if (!dishForm.name.trim()) {
       setFeedback({ type: 'error', message: 'Dish name is required.' });
       return;
@@ -141,25 +129,34 @@ function AdminCatalogManager() {
       return;
     }
 
+    const existingDish = editingDishId ? foodCatalog.find(d => String(d.id) === String(editingDishId)) : undefined;
+    const resolvedImage = dishForm.image.trim() || existingDish?.image || existingDish?.image_url || '';
+
+    const resolvedRestId =
+      dishForm.restaurantId || existingDish?.restaurantId || restaurants[0]?.id || undefined;
+
     const payload: Omit<FoodItem, 'id'> = {
       name: dishForm.name.trim(),
-      category: dishForm.category,
-      subcategory: dishForm.subcategory,
+      restaurantId: resolvedRestId,
+      category: dishForm.category.trim() || 'Specialty',
+      subcategory: dishForm.subcategory.trim() || 'Classic',
       price: priceNum,
       discountPrice: dishForm.discountPrice ? Number(dishForm.discountPrice) : undefined,
       description: dishForm.description.trim(),
-      image: dishForm.image.trim(),
+      image: resolvedImage,
+      image_url: resolvedImage,
       vegIndicator: dishForm.vegIndicator,
       isAvailable: dishForm.isAvailable,
-      rating: 4.8,
-      reviewsCount: 12,
-      prepTime: 20,
-      spiceLevel: 'Medium',
-      reviews: [],
-      ingredients: ["Fresh Native Produce", "Natural Unrefined Oils", "Chef Secret Spices"],
-      customizations: [],
-      isBestSeller: false,
-      isTrending: false,
+      is_available: dishForm.isAvailable,
+      rating: existingDish?.rating ?? 4.8,
+      reviewsCount: existingDish?.reviewsCount ?? 12,
+      prepTime: existingDish?.prepTime ?? 20,
+      spiceLevel: existingDish?.spiceLevel ?? 'Medium',
+      reviews: existingDish?.reviews ?? [],
+      ingredients: existingDish?.ingredients ?? ['Fresh Native Produce', 'Natural Unrefined Oils', 'Chef Secret Spices'],
+      customizations: existingDish?.customizations ?? [],
+      isBestSeller: existingDish?.isBestSeller ?? false,
+      isTrending: existingDish?.isTrending ?? false,
     };
 
     if (editingDishId) {
@@ -183,16 +180,21 @@ function AdminCatalogManager() {
   };
 
   const startEditDish = (dish: FoodItem) => {
+    if (!canSuperAdminDelete) {
+      setFeedback({ type: 'error', message: 'Access Denied: Only Admin can edit dishes.' });
+      return;
+    }
     setEditingDishId(dish.id);
     setDishForm({
       name: dish.name,
+      restaurantId: dish.restaurantId || restaurants[0]?.id || '',
       category: dish.category || 'Specialty',
       subcategory: dish.subcategory || 'Classic',
       price: String(dish.price),
       discountPrice: dish.discountPrice ? String(dish.discountPrice) : '',
       description: dish.description || '',
       image: dish.image || '',
-      vegIndicator: (dish.vegIndicator || 'veg') as 'veg' | 'non-veg',
+      vegIndicator: (dish.vegIndicator || 'veg') as 'veg' | 'egg' | 'non-veg',
       isAvailable: dish.isAvailable !== false,
     });
     setIsAddingDish(true);
@@ -216,38 +218,54 @@ function AdminCatalogManager() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handleSeed}
-            disabled={isSeeding}
-            className="px-3 py-1.5 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white text-xs font-black rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isSeeding ? 'animate-spin' : ''}`} />
-            {isSeeding ? tAdmin('seeding', adminLanguage) : tAdmin('seedBaselineMenu', adminLanguage)}
-          </button>
+        {canSuperAdminDelete ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {catalogSyncStatus?.state !== 'idle' || catalogSyncStatus?.lastSavedAt ? (
+              <span
+                className={`px-2.5 py-1 rounded-xl text-[10px] font-black inline-flex items-center gap-1 border ${
+                  catalogSyncStatus.state === 'saving'
+                    ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                    : catalogSyncStatus.state === 'error'
+                    ? 'bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800'
+                    : 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                }`}
+              >
+                {catalogSyncStatus.state === 'saving'
+                  ? 'Saving...'
+                  : catalogSyncStatus.state === 'error'
+                  ? `Save Failed${catalogSyncStatus.message ? `: ${catalogSyncStatus.message}` : ''}`
+                  : `Saved${catalogSyncStatus.lastSavedAt ? ` · ${new Date(catalogSyncStatus.lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`}
+              </span>
+            ) : null}
 
-          <button
-            onClick={() => {
-              setEditingDishId(null);
-              setDishForm({
-                name: '',
-                category: 'Biryani & Rice',
-                subcategory: 'Chef Special',
-                price: '',
-                discountPrice: '',
-                description: '',
-                image: 'https://images.unsplash.com/photo-1589302168068-964664d93dc0?w=600&auto=format&fit=crop&q=80',
-                vegIndicator: 'non-veg',
-                isAvailable: true,
-              });
-              setIsAddingDish(true);
-            }}
-            className="px-3 py-1.5 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-black rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer hover:opacity-90"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            {tAdmin('addDishBtn', adminLanguage)}
-          </button>
-        </div>
+            <button
+              onClick={() => {
+                setEditingDishId(null);
+                setDishForm({
+                  name: '',
+                  restaurantId: restaurants[0]?.id || '',
+                  category: 'Biryani & Rice',
+                  subcategory: 'Chef Special',
+                  price: '',
+                  discountPrice: '',
+                  description: '',
+                  image: 'https://images.unsplash.com/photo-1589302168068-964664d93dc0?w=600&auto=format&fit=crop&q=80',
+                  vegIndicator: 'non-veg',
+                  isAvailable: true,
+                });
+                setIsAddingDish(true);
+              }}
+              className="px-3 py-1.5 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-black rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer hover:opacity-90"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {tAdmin('addDishBtn', adminLanguage)}
+            </button>
+          </div>
+        ) : (
+          <span className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 text-[11px] font-black inline-flex items-center gap-1.5 border border-rose-200 dark:border-rose-900/40">
+            <Lock className="w-3.5 h-3.5" /> Admin Only
+          </span>
+        )}
       </div>
 
       {feedback && (
@@ -316,6 +334,21 @@ function AdminCatalogManager() {
           </div>
 
           <form onSubmit={handleSaveDish} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-bold text-zinc-500 mb-1">Restaurant *</label>
+              <select
+                value={dishForm.restaurantId}
+                onChange={e => setDishForm({ ...dishForm, restaurantId: e.target.value })}
+                className="w-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-1.5 text-xs font-bold text-zinc-900 dark:text-zinc-100"
+              >
+                {restaurants.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div>
               <label className="block text-[11px] font-bold text-zinc-500 mb-1">{tAdmin('dishNameLabel', adminLanguage)} *</label>
               <input
@@ -335,6 +368,17 @@ function AdminCatalogManager() {
                 value={dishForm.category}
                 onChange={e => setDishForm({ ...dishForm, category: e.target.value })}
                 placeholder="Biryani, Starters, Fast Food, etc."
+                className="w-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-zinc-500 mb-1">Subcategory</label>
+              <input
+                type="text"
+                value={dishForm.subcategory}
+                onChange={e => setDishForm({ ...dishForm, subcategory: e.target.value })}
+                placeholder="Dum, Tandoori, Classic..."
                 className="w-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100"
               />
             </div>
@@ -362,38 +406,77 @@ function AdminCatalogManager() {
               />
             </div>
 
-            <div className="sm:col-span-2">
-              <label className="block text-[11px] font-bold text-zinc-500 mb-1">Image URL</label>
-              <input
-                type="url"
-                value={dishForm.image}
-                onChange={e => setDishForm({ ...dishForm, image: e.target.value })}
-                placeholder="https://images.unsplash.com/..."
-                className="w-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100"
-              />
+            <div className="sm:col-span-2 space-y-2">
+              <label className="block text-[11px] font-bold text-zinc-500">Dish Image (Upload or URL)</label>
+              <div className="flex flex-col sm:flex-row gap-3 items-start">
+                <div className="w-24 h-24 rounded-2xl overflow-hidden bg-slate-200 dark:bg-zinc-700 border border-slate-200 dark:border-zinc-700 shrink-0">
+                  {dishForm.image ? (
+                    <img src={dishForm.image} alt="Dish preview" className="w-full h-full object-cover" />
+                  ) : null}
+                </div>
+                <div className="flex-1 space-y-2 w-full">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-xs font-bold text-zinc-700 dark:text-zinc-200 cursor-pointer hover:border-orange-500">
+                    <Upload className="w-3.5 h-3.5 text-orange-500" />
+                    <span>Upload / Replace Image</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (evt) => {
+                        const file = evt.target.files?.[0];
+                        if (!file) return;
+                        const res = await compressAndDedupeImageFile(file);
+                        if (res.ok && res.dataUrl) {
+                          setDishForm(prev => ({ ...prev, image: res.dataUrl! }));
+                        } else {
+                          setFeedback({ type: 'error', message: res.error || 'Image upload failed; previous image kept.' });
+                        }
+                      }}
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    value={dishForm.image.startsWith('data:') ? '' : dishForm.image}
+                    onChange={e => setDishForm({ ...dishForm, image: e.target.value })}
+                    placeholder="Or paste image URL (https://...)"
+                    className="w-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100"
+                  />
+                </div>
+              </div>
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block text-[11px] font-bold text-zinc-500 mb-1">Description</label>
+              <label className="block text-[11px] font-bold text-zinc-500 mb-1">Description (Optional)</label>
               <textarea
                 value={dishForm.description}
                 onChange={e => setDishForm({ ...dishForm, description: e.target.value })}
-                placeholder="Flavorful preparation crafted with authentic spices..."
+                placeholder="Optional dish details..."
                 rows={2}
                 className="w-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100"
               />
             </div>
 
-            <div className="flex items-center gap-4 sm:col-span-2">
-              <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={dishForm.vegIndicator === 'veg'}
-                  onChange={e => setDishForm({ ...dishForm, vegIndicator: e.target.checked ? 'veg' : 'non-veg' })}
-                  className="rounded text-emerald-600"
-                />
-                <span className="text-emerald-600 dark:text-emerald-400">Pure Vegetarian</span>
-              </label>
+            <div className="flex flex-wrap items-center gap-4 sm:col-span-2">
+              <div className="flex items-center gap-1.5">
+                {([
+                  { id: 'veg', label: 'Veg', cls: 'border-emerald-500 bg-emerald-50 text-emerald-700' },
+                  { id: 'egg', label: 'Egg', cls: 'border-amber-500 bg-amber-50 text-amber-700' },
+                  { id: 'non-veg', label: 'Non-Veg', cls: 'border-rose-500 bg-rose-50 text-rose-700' }
+                ] as const).map(opt => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setDishForm({ ...dishForm, vegIndicator: opt.id })}
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer ${
+                      dishForm.vegIndicator === opt.id
+                        ? opt.cls
+                        : 'border-slate-200 dark:border-zinc-700 text-zinc-500'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
 
               <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
                 <input
@@ -464,14 +547,14 @@ function AdminCatalogManager() {
                       type="button"
                       onClick={() => handleDeleteDish(dish)}
                       className="p-1.5 text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-zinc-700 rounded-lg cursor-pointer transition-colors"
-                      title="Delete dish (Super Admin)"
+                      title="Delete dish (Admin)"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   ) : (
                     <span
                       className="px-2 py-1 text-[9.5px] font-bold text-zinc-400 bg-slate-100 dark:bg-zinc-800 rounded-lg inline-flex items-center gap-1"
-                      title="Only Super Admin can delete dishes"
+                      title="Only Admin can delete dishes"
                     >
                       <Lock className="w-3 h-3" />
                       <span>{tAdmin('lockedLabel', adminLanguage)}</span>

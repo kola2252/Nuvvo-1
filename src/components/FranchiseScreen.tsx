@@ -184,11 +184,11 @@ export default function FranchiseScreen() {
   const faqs = [
     { q: "What is Nuvvo's franchise commission split ratio?", a: "Nuvvo works on a localized sharing model. City Master and Area Franchisees retain up to 80% share on registration payouts from restaurants, plus a 2.5% lifetime platform volume bonus on total sales generated within their assigned zip codes." },
     { q: "Do I need physical premises or a storefront corporate office?", a: "For Area and Cloud Kitchen categories, a dedicated physical operations hub containing a minimum of 180 sq.ft for logistics sorting is mandatory. Business development roles can execute virtually from general home-offices." },
-    { q: "Can I sell/transfer my territorial locks later on?", a: "Yes. Once an active franchise is operational for over 180 days, you can officially register a transfer request to an evaluated secondary buyer via Super Admin authorization." }
+    { q: "Can I sell/transfer my territorial locks later on?", a: "Yes. Once an active franchise is operational for over 180 days, you can officially register a transfer request to an evaluated secondary buyer via Admin authorization." }
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-32 transition-colors duration-300 font-sans text-xs">
+    <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-[calc(var(--nuvvo-bottom-nav-height,68px)+64px)] transition-colors duration-300 font-sans text-xs">
       
       {/* HEADER BAR */}
       <header className="sticky top-0 bg-white dark:bg-zinc-900 border-b border-slate-100 dark:border-zinc-800 p-4 z-40 flex items-center justify-between">
@@ -360,7 +360,7 @@ export default function FranchiseScreen() {
             <div>
               <strong className="block text-[10.5px] uppercase tracking-wide">Enterprise Permissions Lock</strong>
               <p className="text-[9px] text-zinc-600 dark:text-zinc-400 leading-snug mt-0.5">
-                You have active rights to recruit localized menus, register couriers, and extract zone performance files. Access to modifying database schema configs or setting visual gateways remains restricted to Super Admin cell.
+                You have active rights to recruit localized menus, register couriers, and extract zone performance files. Access to modifying database schema configs or setting visual gateways remains restricted to the Admin cell.
               </p>
             </div>
           </div>

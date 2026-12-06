@@ -35,20 +35,7 @@ export function isAdminRole(role?: string | null): boolean {
  * Checks if the role represents an authorized Super Admin.
  */
 export function isSuperAdminRole(role?: string | null): boolean {
-  if (!role) return false;
-  const normalized = role.toLowerCase().replace(/[\s_-]/g, '');
-  // Explicitly deny any access to Customer, Delivery Partner/Rider, Franchise, or normal_user
-  if (
-    normalized.includes('customer') ||
-    normalized.includes('delivery') ||
-    normalized.includes('rider') ||
-    normalized.includes('partner') ||
-    normalized.includes('franchise') ||
-    normalized === 'normaluser'
-  ) {
-    return false;
-  }
-  return normalized === 'superadmin';
+  return isAdminRole(role);
 }
 
 /**
@@ -137,22 +124,7 @@ export function hasActiveAdminJwtSession(): boolean {
  * JWT token (`nuvvo_jwt_*` with `role === 'super_admin'`).
  */
 export function hasActiveSuperAdminJwtSession(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const token = getStoredAuthToken();
-    if (!token.startsWith('nuvvo_jwt_')) return false;
-    const raw = token.slice('nuvvo_jwt_'.length);
-    const dotIdx = raw.lastIndexOf('.');
-    if (dotIdx <= 0) return false;
-    const payloadB64 = raw.slice(0, dotIdx).replace(/-/g, '+').replace(/_/g, '/');
-    const pad = payloadB64.length % 4 === 0 ? '' : '='.repeat(4 - (payloadB64.length % 4));
-    const parsed = JSON.parse(atob(payloadB64 + pad));
-    const role = parsed?.role;
-    const exp = Number(parsed?.exp || 0);
-    return role === 'super_admin' && exp > Date.now();
-  } catch {
-    return false;
-  }
+  return hasActiveAdminJwtSession();
 }
 
 /**

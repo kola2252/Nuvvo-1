@@ -1,13 +1,37 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { Home as HomeIcon, ShoppingBag, Clock, User, Building } from 'lucide-react';
 import { motion } from 'motion/react';
-import { t } from '../utils/translations';
 
 export default function BottomNav() {
   const { currentPage, setCurrentPage, cart, language } = useApp();
+  const navRef = useRef<HTMLElement>(null);
 
-  const totalCartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+  useEffect(() => {
+    const syncNavHeight = () => {
+      if (typeof document === 'undefined' || !navRef.current) return;
+      const height = Math.round(navRef.current.getBoundingClientRect().height);
+      if (height > 0) {
+        document.documentElement.style.setProperty('--nuvvo-bottom-nav-height', `${height}px`);
+      }
+    };
+
+    syncNavHeight();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && navRef.current) {
+      ro = new ResizeObserver(syncNavHeight);
+      ro.observe(navRef.current);
+    }
+    window.addEventListener('resize', syncNavHeight);
+    return () => {
+      window.removeEventListener('resize', syncNavHeight);
+      if (ro) ro.disconnect();
+    };
+  }, []);
+
+  const totalCartCount = Array.isArray(cart)
+    ? cart.reduce((sum, item) => sum + (Number(item?.quantity) || 0), 0)
+    : 0;
 
   const getNavLabel = (key: 'home' | 'delivery' | 'cart' | 'orders' | 'settings' | 'franchise') => {
     if (language === 'te') {
@@ -45,50 +69,55 @@ export default function BottomNav() {
 
   // Active bottom navigation items: Home, Cart, Orders, Settings, Franchise
   const fullNavItems = [
-    { 
-      id: 'home', 
+    {
+      id: 'home',
       target: 'home',
-      label: getNavLabel('home'), 
-      icon: HomeIcon, 
-      title: getNavLabel('home') 
+      label: getNavLabel('home'),
+      icon: HomeIcon,
+      title: getNavLabel('home'),
     },
-    { 
-      id: 'cart', 
+    {
+      id: 'cart',
       target: 'cart',
-      label: getNavLabel('cart'), 
-      icon: ShoppingBag, 
-      badge: totalCartCount, 
-      title: getNavLabel('cart') 
+      label: getNavLabel('cart'),
+      icon: ShoppingBag,
+      badge: totalCartCount,
+      title: getNavLabel('cart'),
     },
-    { 
-      id: 'orders', 
+    {
+      id: 'orders',
       target: 'orders',
-      label: getNavLabel('orders'), 
-      icon: Clock, 
-      title: getNavLabel('orders') 
+      label: getNavLabel('orders'),
+      icon: Clock,
+      title: getNavLabel('orders'),
     },
-    { 
-      id: 'account', 
+    {
+      id: 'account',
       target: 'account',
-      label: getNavLabel('settings'), 
-      icon: User, 
-      title: getNavLabel('settings') 
+      label: getNavLabel('settings'),
+      icon: User,
+      title: getNavLabel('settings'),
     },
-    { 
-      id: 'franchise', 
+    {
+      id: 'franchise',
       target: 'franchise',
-      label: getNavLabel('franchise'), 
-      icon: Building, 
-      title: getNavLabel('franchise') 
+      label: getNavLabel('franchise'),
+      icon: Building,
+      title: getNavLabel('franchise'),
     },
   ];
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 z-50 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border-t border-slate-200 dark:border-zinc-800 shadow-lg safe-bottom">
-      <div className="w-full max-w-xl md:max-w-3xl lg:max-w-4xl mx-auto px-3 sm:px-6 py-1.5 flex items-center justify-around">
+    <nav
+      ref={navRef}
+      data-testid="permanent-bottom-nav"
+      aria-label="Primary Navigation"
+      className="fixed bottom-0 left-0 right-0 z-[120] bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border-t border-slate-200 dark:border-zinc-800 shadow-[0_-4px_20px_rgba(0,0,0,0.06)] safe-bottom select-none"
+    >
+      <div className="w-full max-w-xl md:max-w-3xl lg:max-w-4xl mx-auto px-2 sm:px-6 py-1.5 min-h-[60px] flex items-center justify-around">
         {fullNavItems.map((item) => {
           const Icon = item.icon;
-          const isActive = 
+          const isActive =
             (item.id === 'home' && currentPage === 'home') ||
             (item.id === 'cart' && currentPage === 'cart') ||
             (item.id === 'orders' && (currentPage === 'orders' || currentPage === 'order-history')) ||
@@ -98,11 +127,18 @@ export default function BottomNav() {
           return (
             <button
               key={item.id}
-              onClick={() => setCurrentPage(item.target)}
+              type="button"
+              onClick={() => {
+                if (item.target === 'home' && typeof window !== 'undefined') {
+                  window.dispatchEvent(new CustomEvent('nuvvo:home-tab-click'));
+                }
+                setCurrentPage(item.target);
+              }}
               title={item.title}
               aria-label={item.title}
+              aria-current={isActive ? 'page' : undefined}
               data-testid={`nav-${item.id}`}
-              className={`relative flex flex-col items-center justify-center py-1 px-1.5 rounded-2xl transition-all duration-200 cursor-pointer ${
+              className={`relative flex-1 max-w-[92px] flex flex-col items-center justify-center py-1 px-1 rounded-2xl transition-colors duration-200 cursor-pointer ${
                 isActive
                   ? 'text-orange-600 dark:text-orange-500 font-bold'
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
@@ -120,7 +156,7 @@ export default function BottomNav() {
                   </motion.span>
                 )}
               </div>
-              <span className="text-[10px] mt-0.5 font-medium tracking-tight truncate max-w-[58px]">
+              <span className="text-[10px] mt-0.5 font-medium tracking-tight truncate max-w-[64px]">
                 {item.label}
               </span>
               {isActive && (

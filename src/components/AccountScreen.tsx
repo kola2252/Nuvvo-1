@@ -9,18 +9,51 @@ import { motion, AnimatePresence } from 'motion/react';
 import { 
   User, MapPin, Heart, Shield, LogOut, Sun, Moon, 
   Settings, ToggleLeft, ToggleRight, Trash, Globe, ShieldAlert, Award, Upload,
-  History, RefreshCw, ChevronDown, ChevronLeft, CheckCircle, Edit, Plus, X, Map, Check,
+  History, RefreshCw, ChevronDown, ChevronLeft, ChevronRight, CheckCircle, Edit, Plus, X, Map, Check,
   Bell, Sparkles, CreditCard, Lock, Camera, Star, ShoppingBag, Search,
   Share2, Copy, Gift, Users, Wallet, Receipt, Printer, Download,
   ChevronUp, Mail, AlertCircle, MessageSquare, Eye, EyeOff, KeyRound,
-  CheckSquare, Square, Trash2, RotateCcw, PhoneCall
+  CheckSquare, Square, Trash2, RotateCcw, PhoneCall, Leaf, HelpCircle,
+  Info, FileText, Ticket, Banknote, Monitor, Type
 } from 'lucide-react';
 import { Address, SavedCard, SavedUPI } from '../types';
 import OrderHistory from './OrderHistory';
 import AdminCatalogManager from './AdminCatalogManager';
-import { isAdminRole, isSuperAdminRole, isAuthorizedAdminPhone, hasActiveAdminJwtSession } from '../config/authConfig';
+import { isAdminRole, isSuperAdminRole, isAuthorizedAdminPhone, hasActiveAdminJwtSession, hasActiveSuperAdminJwtSession } from '../config/authConfig';
 import { getActiveAuthToken } from '../utils/supabase/client';
 import { getUserScopedItem, setUserScopedItem } from '../utils/userScopedStorage';
+import {
+  getVegMode,
+  setVegMode,
+  VEG_MODE_EVENT,
+  getHiddenRestaurants,
+  unhideRestaurantById,
+  clearHiddenRestaurants,
+  HIDDEN_RESTAURANTS_EVENT,
+  getAppearanceMode,
+  setAppearanceMode,
+  AppearanceMode,
+  getAccessibleText,
+  setAccessibleText,
+} from '../utils/customerPreferences';
+
+type AccountSubView =
+  | null
+  | 'wallet'
+  | 'coupons'
+  | 'rewards'
+  | 'appearance'
+  | 'notifications'
+  | 'payment'
+  | 'orders'
+  | 'addresses'
+  | 'hidden'
+  | 'referral'
+  | 'support'
+  | 'security'
+  | 'partner'
+  | 'about'
+  | 'privacy';
 
 export default function AccountScreen() {
   const { 
@@ -45,14 +78,98 @@ export default function AccountScreen() {
     archiveOrderReceipts,
     restoreOrderReceipts,
     refreshOrders,
-    storeOperationsConfig
+    storeOperationsConfig,
+    couponsList,
+    applyCouponCode,
+    appliedCoupon,
+    favoriteFoods,
+    favoriteRestaurants,
   } = useApp();
 
   // Role-based authorization verified securely via server-signed JWT
   const isAuthorizedPhone = isAuthorizedAdminPhone(user?.phone);
   const isAuthorizedAdmin = isAuthorizedPhone || ((isAdmin || isAdminRole(user?.role)) && isAuthorizedPhone);
-  const isSuperAdminCell = isAuthorizedPhone || ((isSuperAdmin || isSuperAdminRole(user?.role)) && isAuthorizedPhone);
+  const isSuperAdminCell = isSuperAdminRole(user?.role) || hasActiveSuperAdminJwtSession();
   const isCustomerAccount = !user?.role || user.role === 'Customer';
+
+  const [activeSection, setActiveSection] = useState<AccountSubView>(null);
+  const [vegMode, setVegModeState] = useState<boolean>(() => getVegMode(user?.id));
+  const [hiddenRestaurantIds, setHiddenRestaurantIds] = useState<string[]>(() =>
+    getHiddenRestaurants(user?.id)
+  );
+  const [appearanceMode, setAppearanceModeState] = useState<AppearanceMode>(() =>
+    getAppearanceMode(darkMode)
+  );
+  const [accessibleText, setAccessibleTextState] = useState<boolean>(() => getAccessibleText());
+  const [couponActionFeedback, setCouponActionFeedback] = useState<string | null>(null);
+  const [reorderFeedback, setReorderFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    setVegModeState(getVegMode(user?.id));
+    setHiddenRestaurantIds(getHiddenRestaurants(user?.id));
+  }, [user?.id]);
+
+  useEffect(() => {
+    const onVegChange = (e: Event) => {
+      const enabled = Boolean((e as CustomEvent<{ enabled?: boolean }>).detail?.enabled);
+      setVegModeState(enabled);
+    };
+    const onHiddenChange = () => {
+      setHiddenRestaurantIds(getHiddenRestaurants(user?.id));
+    };
+    window.addEventListener(VEG_MODE_EVENT, onVegChange as EventListener);
+    window.addEventListener(HIDDEN_RESTAURANTS_EVENT, onHiddenChange as EventListener);
+    return () => {
+      window.removeEventListener(VEG_MODE_EVENT, onVegChange as EventListener);
+      window.removeEventListener(HIDDEN_RESTAURANTS_EVENT, onHiddenChange as EventListener);
+    };
+  }, [user?.id]);
+
+  const openSection = (section: AccountSubView) => {
+    setActiveSection(section);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const handleToggleVegMode = () => {
+    const next = !vegMode;
+    setVegMode(user?.id, next);
+    setVegModeState(next);
+  };
+
+  const handleSelectAppearance = (mode: AppearanceMode) => {
+    setAppearanceMode(mode);
+    setAppearanceModeState(mode);
+    const shouldBeDark =
+      mode === 'dark'
+        ? true
+        : mode === 'light'
+        ? false
+        : typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+    if (Boolean(shouldBeDark) !== Boolean(darkMode)) {
+      toggleDarkMode();
+    }
+  };
+
+  const handleToggleAccessibleText = () => {
+    const next = !accessibleText;
+    setAccessibleText(next);
+    setAccessibleTextState(next);
+  };
+
+  const handleQuickReorder = () => {
+    const safeOrders = Array.isArray(orders) ? orders : [];
+    const latestOrder =
+      safeOrders.find((o) => o && o.status !== 'cancelled' && o.status !== 'rejected') || safeOrders[0];
+    if (!latestOrder) {
+      setReorderFeedback('No past orders found yet — explore Chirala kitchens on Home.');
+      setTimeout(() => setReorderFeedback(null), 3500);
+      return;
+    }
+    reorderItems(latestOrder);
+    setCurrentPage('cart');
+  };
 
   const [isEditingInfo, setIsEditingInfo] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
@@ -516,6 +633,7 @@ export default function AccountScreen() {
   const [invoiceSelectMode, setInvoiceSelectMode] = useState(false);
   const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
   const [showArchivedInvoices, setShowArchivedInvoices] = useState(false);
+  const [invoicePage, setInvoicePage] = useState(1);
   const [invoiceActionBusy, setInvoiceActionBusy] = useState(false);
   const [invoiceActionFeedback, setInvoiceActionFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -1208,19 +1326,31 @@ Thank you for dining with Nuvvo Gourmet!`;
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-36 transition-colors duration-300">
+    <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-[calc(var(--nuvvo-bottom-nav-height,68px)+76px)] transition-colors duration-300">
       
       {/* Header */}
-      <div className="sticky top-0 bg-white dark:bg-zinc-900 border-b border-slate-100 dark:border-zinc-800 p-4 z-40 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <button
-            onClick={pageHistory.length > 1 ? goBack : closePage}
-            className="p-1.5 bg-slate-150 dark:bg-zinc-800 hover:bg-slate-250 dark:hover:bg-zinc-700 rounded-full text-zinc-700 dark:text-zinc-300 transition-all cursor-pointer active:scale-95 flex items-center justify-center shrink-0"
-            title="Go Back"
-            id="account-screen-back-btn"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
+      <div className="sticky top-0 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border-b border-slate-100 dark:border-zinc-800 p-4 z-40 flex items-center justify-between">
+        <div className="flex items-center gap-2 min-w-0">
+          {activeSection !== null ? (
+            <button
+              type="button"
+              onClick={() => openSection(null)}
+              data-testid="account-section-back-btn"
+              className="p-2 bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 rounded-full text-zinc-700 dark:text-zinc-200 transition-all cursor-pointer active:scale-95 flex items-center justify-center shrink-0"
+              title="Back to Account Hub"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          ) : (
+            <button
+              onClick={pageHistory.length > 1 ? goBack : closePage}
+              className="p-1.5 bg-slate-150 dark:bg-zinc-800 hover:bg-slate-250 dark:hover:bg-zinc-700 rounded-full text-zinc-700 dark:text-zinc-300 transition-all cursor-pointer active:scale-95 flex items-center justify-center shrink-0"
+              title="Go Back"
+              id="account-screen-back-btn"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          )}
           <button
             onClick={closePage}
             className="p-1.5 bg-slate-150 dark:bg-zinc-800 hover:bg-slate-250 dark:hover:bg-zinc-700 rounded-full text-zinc-700 dark:text-zinc-300 transition-all cursor-pointer active:scale-95 flex items-center justify-center shrink-0"
@@ -1229,13 +1359,45 @@ Thank you for dining with Nuvvo Gourmet!`;
           >
             <X className="w-4 h-4" />
           </button>
-          <h2 className="text-xl font-black text-zinc-900 dark:text-zinc-50 tracking-tight ml-1">Your Account</h2>
+          <h2 className="text-lg sm:text-xl font-black text-zinc-900 dark:text-zinc-50 tracking-tight ml-1 truncate">
+            {activeSection === null
+              ? 'Your Account'
+              : activeSection === 'wallet'
+              ? 'Nuvvo Wallet'
+              : activeSection === 'coupons'
+              ? 'Available Coupons'
+              : activeSection === 'rewards'
+              ? 'Rewards & Loyalty'
+              : activeSection === 'appearance'
+              ? 'Appearance & Themes'
+              : activeSection === 'notifications'
+              ? 'Notification Preferences'
+              : activeSection === 'payment'
+              ? 'Payment Method & Receipts'
+              : activeSection === 'orders'
+              ? 'Your Orders & Receipts'
+              : activeSection === 'addresses'
+              ? 'Address Book'
+              : activeSection === 'hidden'
+              ? 'Hidden Restaurants'
+              : activeSection === 'referral'
+              ? 'Redeem & Refer Friends'
+              : activeSection === 'support'
+              ? 'Help & Customer Support'
+              : activeSection === 'security'
+              ? 'Security & Password'
+              : activeSection === 'partner'
+              ? 'Partner & Admin Portals'
+              : activeSection === 'about'
+              ? 'About Nuvvo'
+              : 'Privacy Policy & Terms'}
+          </h2>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             id="account-dark-mode-toggle"
-            onClick={toggleDarkMode}
+            onClick={() => handleSelectAppearance(darkMode ? 'light' : 'dark')}
             aria-pressed={darkMode}
             aria-label={darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             title={darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
@@ -1248,12 +1410,12 @@ Thank you for dining with Nuvvo Gourmet!`;
             {darkMode ? (
               <>
                 <Sun className="w-3.5 h-3.5" />
-                <span>Light</span>
+                <span className="hidden sm:inline">Light</span>
               </>
             ) : (
               <>
                 <Moon className="w-3.5 h-3.5" />
-                <span>Dark</span>
+                <span className="hidden sm:inline">Dark</span>
               </>
             )}
           </button>
@@ -1266,9 +1428,21 @@ Thank you for dining with Nuvvo Gourmet!`;
         </div>
       </div>
 
-      <div className="p-4 sm:p-6 lg:p-8 max-w-3xl mx-auto space-y-4">
-        
-        {/* CORE USER BIO PROFILE */}
+      <div className="p-4 sm:p-6 lg:p-8 max-w-3xl mx-auto space-y-5">
+        {activeSection !== null && (
+          <button
+            type="button"
+            onClick={() => openSection(null)}
+            className="inline-flex items-center gap-1.5 text-xs font-extrabold text-orange-600 dark:text-orange-400 hover:underline cursor-pointer bg-transparent border-0 p-0"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            <span>Back to Profile Hub</span>
+          </button>
+        )}
+
+        {/* CORE USER BIO PROFILE (Shown on main Account Hub) */}
+        {activeSection === null && (
+        <>
         <div className="space-y-1.5">
           <div className="flex items-center justify-between px-1">
             <h3 className="text-xs font-black text-zinc-950 dark:text-zinc-50 uppercase tracking-widest flex items-center gap-1.5">
@@ -1776,7 +1950,894 @@ Thank you for dining with Nuvvo Gourmet!`;
           </div>
         </div>
 
+        {/* GROUPED ACCOUNT HUB (ZOMATO-INSPIRED CLEAN STRUCTURE) */}
+        {(() => {
+          const safeCoupons = (Array.isArray(couponsList) ? couponsList : []).filter(
+            (c) => c && c.isActive !== false
+          );
+          const safeOrders = Array.isArray(orders) ? orders : [];
+          const favCount =
+            (Array.isArray(favoriteFoods) ? favoriteFoods.length : 0) +
+            (Array.isArray(favoriteRestaurants) ? favoriteRestaurants.length : 0);
+          const langLabel =
+            language === 'te' ? 'తెలుగు' : language === 'hi' ? 'हिन्दी' : 'English';
+          const appearanceLabel =
+            appearanceMode === 'system'
+              ? 'System'
+              : appearanceMode === 'dark' || darkMode
+              ? 'Dark'
+              : 'Light';
+
+          return (
+            <div data-testid="account-grouped-hub" className="space-y-5">
+              {/* Super Admin Quick Banner when Authorized */}
+              {isAuthorizedAdmin && (
+                <div className="bg-gradient-to-r from-red-500/10 via-rose-500/10 to-amber-500/10 border border-red-500/30 rounded-3xl p-4 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-black text-red-700 dark:text-red-300 uppercase tracking-wider">
+                      {isSuperAdminCell ? 'Unified Super Admin Control' : 'Admin Dashboard'}
+                    </p>
+                    <p className="text-[11px] text-zinc-600 dark:text-zinc-400 truncate">
+                      Manage restaurants, menus, orders, WhatsApp alerts & settings
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCurrentPage(isSuperAdminCell ? 'super-admin' : 'admin')}
+                    className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-black text-xs shrink-0 cursor-pointer shadow-xs"
+                  >
+                    {isSuperAdminCell ? 'Super Admin' : 'Admin'}
+                  </button>
+                </div>
+              )}
+
+              {/* Account Overview 3 Quick Cards */}
+              <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5">
+                <button
+                  type="button"
+                  data-testid="overview-wallet-btn"
+                  onClick={() => openSection('wallet')}
+                  className="bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 rounded-2xl p-3.5 text-left hover:border-orange-400 transition-all cursor-pointer shadow-2xs"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 flex items-center justify-center mb-2">
+                    <Wallet className="w-4 h-4" />
+                  </div>
+                  <p className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400">Wallet</p>
+                  <p className="text-sm sm:text-base font-black text-zinc-950 dark:text-zinc-50 tabular-nums mt-0.5">
+                    ₹{walletBalance}
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="overview-coupons-btn"
+                  onClick={() => openSection('coupons')}
+                  className="bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 rounded-2xl p-3.5 text-left hover:border-orange-400 transition-all cursor-pointer shadow-2xs"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mb-2">
+                    <Ticket className="w-4 h-4" />
+                  </div>
+                  <p className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400">Coupons</p>
+                  <p className="text-sm sm:text-base font-black text-zinc-950 dark:text-zinc-50 tabular-nums mt-0.5">
+                    {safeCoupons.length} active
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="overview-rewards-btn"
+                  onClick={() => openSection('rewards')}
+                  className="bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 rounded-2xl p-3.5 text-left hover:border-orange-400 transition-all cursor-pointer shadow-2xs"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mb-2">
+                    <Award className="w-4 h-4" />
+                  </div>
+                  <p className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400">Rewards</p>
+                  <p className="text-sm sm:text-base font-black text-zinc-950 dark:text-zinc-50 tabular-nums mt-0.5">
+                    {nuvvoPoints} pts
+                  </p>
+                </button>
+              </div>
+
+              {reorderFeedback && (
+                <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs font-bold text-amber-800 dark:text-amber-300">
+                  {reorderFeedback}
+                </div>
+              )}
+
+              {/* Section 1: Your Preferences */}
+              <div className="space-y-1.5">
+                <h3 className="text-[11px] font-black uppercase tracking-widest text-zinc-500 dark:text-zinc-400 px-1">
+                  Your Preferences
+                </h3>
+                <div className="bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 rounded-3xl overflow-hidden divide-y divide-slate-100 dark:divide-zinc-800 shadow-2xs">
+                  {/* Veg Mode */}
+                  <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center shrink-0">
+                        <Leaf className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Veg Mode</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Show only pure vegetarian dishes across Home & Menus
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={vegMode}
+                      data-testid="account-veg-mode-toggle"
+                      onClick={handleToggleVegMode}
+                      className="cursor-pointer bg-transparent border-0 p-0 shrink-0"
+                    >
+                      {vegMode ? (
+                        <ToggleRight className="w-10 h-6 text-emerald-600" />
+                      ) : (
+                        <ToggleLeft className="w-10 h-6 text-zinc-300 dark:text-zinc-700" />
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Language Settings */}
+                  <div className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 flex items-center justify-center shrink-0">
+                        <Globe className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Language</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Active: {langLabel}</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 bg-slate-100 dark:bg-zinc-800 p-1 rounded-xl">
+                      {(
+                        [
+                          { id: 'en', label: 'EN' },
+                          { id: 'te', label: 'తెలుగు' },
+                          { id: 'hi', label: 'हिन्दी' },
+                        ] as const
+                      ).map((l) => (
+                        <button
+                          key={l.id}
+                          type="button"
+                          onClick={() => setLanguage(l.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer transition-all ${
+                            language === l.id
+                              ? 'bg-orange-600 text-white shadow-xs'
+                              : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900'
+                          }`}
+                        >
+                          {l.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Appearance (Light / Dark / System + 20 Themes) */}
+                  <button
+                    type="button"
+                    data-testid="account-row-appearance"
+                    onClick={() => openSection('appearance')}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 flex items-center justify-center shrink-0">
+                        <Monitor className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Appearance</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                          {appearanceLabel} • {currentTheme.name}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  {/* Notification Preferences */}
+                  <button
+                    type="button"
+                    data-testid="account-row-notifications"
+                    onClick={() => openSection('notifications')}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 flex items-center justify-center shrink-0">
+                        <Bell className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">
+                          Notification Preferences
+                        </p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {[orderUpdatesEnabled && 'Orders', promotionalAlertsEnabled && 'Offers', deliveryUpdatesEnabled && 'Delivery']
+                            .filter(Boolean)
+                            .join(' • ') || 'Muted'}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  {/* Recommendation & Data Saver Preferences */}
+                  <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-sky-50 dark:bg-sky-950/40 text-sky-600 flex items-center justify-center shrink-0">
+                        <Sparkles className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">
+                          Data Saver & Recommendations
+                        </p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Lighter dish images on slow mobile networks
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="settings-slow-internet-toggle"
+                      onClick={toggleSlowInternetMode}
+                      className="cursor-pointer bg-transparent border-0 p-0 shrink-0"
+                    >
+                      {slowInternetMode ? (
+                        <ToggleRight className="w-10 h-6 text-sky-600" />
+                      ) : (
+                        <ToggleLeft className="w-10 h-6 text-zinc-300 dark:text-zinc-700" />
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Payment Method (Preserving COD cleanly) */}
+                  <button
+                    type="button"
+                    data-testid="account-row-payment"
+                    onClick={() => openSection('payment')}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center shrink-0">
+                        <Banknote className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Payment Method</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Cash on Delivery (COD) • Tax Invoices
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Section 2: Food Delivery */}
+              <div className="space-y-1.5">
+                <h3 className="text-[11px] font-black uppercase tracking-widest text-zinc-500 dark:text-zinc-400 px-1">
+                  Food Delivery
+                </h3>
+                <div className="bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 rounded-3xl overflow-hidden divide-y divide-slate-100 dark:divide-zinc-800 shadow-2xs">
+                  <button
+                    type="button"
+                    data-testid="account-row-orders"
+                    onClick={() => openSection('orders')}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 flex items-center justify-center shrink-0">
+                        <ShoppingBag className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Your Orders</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {safeOrders.length} orders placed
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="account-row-reorder"
+                    onClick={handleQuickReorder}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center shrink-0">
+                        <RotateCcw className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Reorder</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Quickly add items from your most recent meal
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="account-row-addresses"
+                    onClick={() => openSection('addresses')}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-sky-50 dark:bg-sky-950/40 text-sky-600 flex items-center justify-center shrink-0">
+                        <MapPin className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Address Book</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {user?.addresses?.length || 0} saved delivery locations
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="account-row-collections"
+                    onClick={() => setCurrentPage('favorites')}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 flex items-center justify-center shrink-0">
+                        <Heart className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Your Collections</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {favCount} favourite dishes & restaurants
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="account-row-hidden"
+                    onClick={() => openSection('hidden')}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
+                        <EyeOff className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Hidden Restaurants</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {hiddenRestaurantIds.length === 0
+                            ? 'No hidden restaurants'
+                            : `${hiddenRestaurantIds.length} hidden — tap to manage`}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="account-row-help"
+                    onClick={() => {
+                      setTicketCategory('Order Issue');
+                      openSection('support');
+                    }}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 flex items-center justify-center shrink-0">
+                        <HelpCircle className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Ordering Help</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          FAQs, delivery charges & order cancellation help
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Section 3: Rewards & Offers */}
+              <div className="space-y-1.5">
+                <h3 className="text-[11px] font-black uppercase tracking-widest text-zinc-500 dark:text-zinc-400 px-1">
+                  Rewards & Offers
+                </h3>
+                <div className="bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 rounded-3xl overflow-hidden divide-y divide-slate-100 dark:divide-zinc-800 shadow-2xs">
+                  <button
+                    type="button"
+                    data-testid="account-row-coupons"
+                    onClick={() => openSection('coupons')}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center shrink-0">
+                        <Ticket className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Available Coupons</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {safeCoupons.length} promo codes ready to apply
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="account-row-referral"
+                    onClick={() => openSection('referral')}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 flex items-center justify-center shrink-0">
+                        <Gift className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">
+                          Redeem Referral & Invite Friends
+                        </p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Share {referralCode || 'your code'} or redeem invite bonuses
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="account-row-loyalty"
+                    onClick={() => openSection('rewards')}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 flex items-center justify-center shrink-0">
+                        <Award className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Loyalty Rewards</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {nuvvoPoints} Nuvvo Points • Daily check-in & Lucky Wheel
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Section 4: More */}
+              <div className="space-y-1.5">
+                <h3 className="text-[11px] font-black uppercase tracking-widest text-zinc-500 dark:text-zinc-400 px-1">
+                  More
+                </h3>
+                <div className="bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 rounded-3xl overflow-hidden divide-y divide-slate-100 dark:divide-zinc-800 shadow-2xs">
+                  <button
+                    type="button"
+                    data-testid="account-row-feedback"
+                    onClick={() => {
+                      setTicketCategory('General');
+                      setTicketSubject('App & Order Feedback');
+                      openSection('support');
+                    }}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 flex items-center justify-center shrink-0">
+                        <Star className="w-4 h-4" />
+                      </div>
+                      <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Send Feedback</p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="account-row-support"
+                    onClick={() => openSection('support')}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center shrink-0">
+                        <MessageSquare className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Customer Support</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Call, WhatsApp & Support Tickets ({supportTickets.length})
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="account-row-safety-report"
+                    onClick={() => {
+                      setTicketCategory('Order Issue');
+                      setTicketSubject('Food Safety / Order Quality Report');
+                      openSection('support');
+                    }}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 flex items-center justify-center shrink-0">
+                        <ShieldAlert className="w-4 h-4" />
+                      </div>
+                      <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">
+                        Report Order or Food Safety Issue
+                      </p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-sky-50 dark:bg-sky-950/40 text-sky-600 flex items-center justify-center shrink-0">
+                        <Type className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">Accessibility</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Larger readable text across menus & checkout
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={accessibleText}
+                      data-testid="account-accessibility-toggle"
+                      onClick={handleToggleAccessibleText}
+                      className="cursor-pointer bg-transparent border-0 p-0 shrink-0"
+                    >
+                      {accessibleText ? (
+                        <ToggleRight className="w-10 h-6 text-sky-600" />
+                      ) : (
+                        <ToggleLeft className="w-10 h-6 text-zinc-300 dark:text-zinc-700" />
+                      )}
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="account-row-about"
+                    onClick={() => openSection('about')}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 flex items-center justify-center shrink-0">
+                        <Info className="w-4 h-4" />
+                      </div>
+                      <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">About Nuvvo</p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="account-row-privacy"
+                    onClick={() => openSection('privacy')}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 flex items-center justify-center shrink-0">
+                        <FileText className="w-4 h-4" />
+                      </div>
+                      <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">
+                        Privacy Policy & Terms
+                      </p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  {user && (
+                    <button
+                      type="button"
+                      data-testid="account-row-security"
+                      onClick={() => openSection('security')}
+                      className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 flex items-center justify-center shrink-0">
+                          <Lock className="w-4 h-4" />
+                        </div>
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">
+                          Security & Change Password
+                        </p>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="account-row-partner"
+                    onClick={() => openSection('partner')}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 flex items-center justify-center shrink-0">
+                        <Users className="w-4 h-4" />
+                      </div>
+                      <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">
+                        Partner, Franchise & Vendor Hub
+                      </p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
+                  {user && user.role === 'Customer' && (
+                    <button
+                      type="button"
+                      data-testid="account-row-delete"
+                      onClick={() => {
+                        setDeletePasswordInput('');
+                        setDeleteErrorMessage('');
+                        setShowDeleteModal(true);
+                      }}
+                      className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-rose-50/60 dark:hover:bg-rose-950/20 transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 flex items-center justify-center shrink-0">
+                          <Trash className="w-4 h-4" />
+                        </div>
+                        <p className="text-sm font-extrabold text-rose-600 dark:text-rose-400">Delete Account</p>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-rose-400 shrink-0" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="account-row-logout"
+                    onClick={logoutUser}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-rose-50/60 dark:hover:bg-rose-950/20 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 flex items-center justify-center shrink-0">
+                        <LogOut className="w-4 h-4" />
+                      </div>
+                      <p className="text-sm font-extrabold text-rose-600 dark:text-rose-400">Log Out</p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-rose-400 shrink-0" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        </>
+        )}
+
+        {/* FOCUSED SUB-VIEW: AVAILABLE COUPONS */}
+        {activeSection === 'coupons' && (
+          <div data-testid="account-coupons-panel" className="space-y-4">
+            {couponActionFeedback && (
+              <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                {couponActionFeedback}
+              </div>
+            )}
+            {(() => {
+              const safeCoupons = (Array.isArray(couponsList) ? couponsList : []).filter(
+                (c) => c && c.isActive !== false
+              );
+              if (safeCoupons.length === 0) {
+                return (
+                  <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-8 text-center">
+                    <Ticket className="w-10 h-10 text-orange-400 mx-auto mb-2 opacity-75" />
+                    <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">
+                      No active coupons right now
+                    </p>
+                    <p className="text-xs text-zinc-500 mt-1">
+                      Check back soon or earn Nuvvo Points on every order.
+                    </p>
+                  </div>
+                );
+              }
+              return (
+                <div className="space-y-3">
+                  {safeCoupons.map((coupon) => {
+                    const isApplied = appliedCoupon?.code?.toUpperCase() === coupon.code.toUpperCase();
+                    return (
+                      <div
+                        key={coupon.code}
+                        className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-4 shadow-2xs flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="px-2.5 py-1 rounded-xl bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/50 text-orange-700 dark:text-orange-300 font-mono font-black text-xs">
+                              {coupon.code}
+                            </span>
+                            <span className="text-xs font-black text-emerald-600 dark:text-emerald-400">
+                              {coupon.discountType === 'percentage'
+                                ? `${coupon.value}% OFF`
+                                : `₹${coupon.value} OFF`}
+                            </span>
+                          </div>
+                          <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                            {coupon.description}
+                          </p>
+                          <p className="text-[11px] text-zinc-400 tabular-nums">
+                            Min order: ₹{coupon.minOrder || 0}
+                            {coupon.expiryDate ? ` • Valid till ${coupon.expiryDate}` : ''}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            try {
+                              navigator.clipboard?.writeText?.(coupon.code);
+                            } catch {}
+                            const res = applyCouponCode(coupon.code);
+                            setCouponActionFeedback(
+                              res.success
+                                ? `Coupon ${coupon.code} copied & applied to your Cart!`
+                                : `${coupon.code} copied! (${res.message})`
+                            );
+                            setTimeout(() => setCouponActionFeedback(null), 4000);
+                          }}
+                          className={`px-3.5 py-2 rounded-xl text-xs font-black shrink-0 cursor-pointer transition-all ${
+                            isApplied
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-orange-600 hover:bg-orange-700 text-white'
+                          }`}
+                        >
+                          {isApplied ? 'Applied' : 'Copy & Apply'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {/* FOCUSED SUB-VIEW: HIDDEN RESTAURANTS */}
+        {activeSection === 'hidden' && (
+          <div data-testid="account-hidden-restaurants-panel" className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-xs space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-zinc-800 pb-3">
+              <div>
+                <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-100">
+                  Hidden Restaurants ({hiddenRestaurantIds.length})
+                </h4>
+                <p className="text-xs text-zinc-500">
+                  Restaurants hidden from your Home feed appear here. You can unhide them anytime.
+                </p>
+              </div>
+              {hiddenRestaurantIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearHiddenRestaurants(user?.id);
+                    setHiddenRestaurantIds([]);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 text-xs font-black cursor-pointer"
+                >
+                  Restore All
+                </button>
+              )}
+            </div>
+
+            {hiddenRestaurantIds.length === 0 ? (
+              <div className="py-8 text-center">
+                <EyeOff className="w-9 h-9 text-zinc-300 mx-auto mb-2" />
+                <p className="text-sm font-bold text-zinc-700 dark:text-zinc-300">No hidden restaurants</p>
+                <p className="text-xs text-zinc-500 mt-1">
+                  Tap the eye icon on any restaurant card on Home to hide it from your feed.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {hiddenRestaurantIds.map((hid) => {
+                  const restObj = (Array.isArray(restaurants) ? restaurants : []).find((r) => r.id === hid);
+                  return (
+                    <div
+                      key={hid}
+                      className="p-3 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200 dark:border-zinc-700 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100 truncate">
+                          {restObj?.name || 'Restaurant'}
+                        </p>
+                        {restObj?.address && (
+                          <p className="text-[11px] text-zinc-500 truncate">{restObj.address}</p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setHiddenRestaurantIds(unhideRestaurantById(user?.id, hid))}
+                        className="px-3 py-1.5 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-black shrink-0 cursor-pointer"
+                      >
+                        Unhide
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* FOCUSED SUB-VIEW: ABOUT NUVVO */}
+        {activeSection === 'about' && (
+          <div data-testid="account-about-panel" className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-6 shadow-xs space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-14 h-14 rounded-2xl bg-black p-1.5 border border-amber-500/40 shrink-0">
+                <img
+                  src="/nuvvo-logo.png"
+                  alt="Nuvvo Logo"
+                  className="w-full h-full object-contain rounded-xl"
+                  referrerPolicy="no-referrer"
+                />
+              </div>
+              <div>
+                <h3 className="text-lg font-black text-zinc-950 dark:text-zinc-50">Nuvvo Food Delivery</h3>
+                <p className="text-xs font-bold text-orange-600 dark:text-orange-400">
+                  Ruchi Nee Istam • Delivery Mem Istam
+                </p>
+              </div>
+            </div>
+            <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">
+              Nuvvo connects Chirala households with verified local kitchens, tiffin centers, and biryani specialists. Every menu, dish price, and delivery radius is verified cleanly so you get reliable doorstep delivery with Cash on Delivery support and instant order updates.
+            </p>
+            <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-zinc-800 text-xs">
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-zinc-800/60">
+                <p className="text-zinc-400 font-bold uppercase text-[10px]">Service Area</p>
+                <p className="font-extrabold text-zinc-900 dark:text-zinc-100 mt-0.5">Chirala & Surrounding Towns</p>
+              </div>
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-zinc-800/60">
+                <p className="text-zinc-400 font-bold uppercase text-[10px]">Operating Hours</p>
+                <p className="font-extrabold text-zinc-900 dark:text-zinc-100 mt-0.5">
+                  {storeOperationsConfig?.openingHoursLabel || '07:00 AM - 11:00 PM'}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* FOCUSED SUB-VIEW: PRIVACY POLICY & TERMS */}
+        {activeSection === 'privacy' && (
+          <div data-testid="account-privacy-panel" className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-6 shadow-xs space-y-4 text-xs sm:text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">
+            <h3 className="text-base font-black text-zinc-950 dark:text-zinc-50">Privacy Policy & Terms of Service</h3>
+            <div className="space-y-3">
+              <div>
+                <h4 className="font-extrabold text-zinc-900 dark:text-zinc-100">1. Order & Contact Information</h4>
+                <p className="mt-1">
+                  Your name, mobile number, and saved delivery addresses are used strictly to prepare orders, dispatch deliveries, and send order status notifications. WhatsApp alerts are triggered only when opted in or initiated during checkout.
+                </p>
+              </div>
+              <div>
+                <h4 className="font-extrabold text-zinc-900 dark:text-zinc-100">2. Payments & Cash on Delivery</h4>
+                <p className="mt-1">
+                  Nuvvo supports Cash on Delivery (COD) along with verified order receipts. Item prices and delivery charges are validated server-side before order confirmation.
+                </p>
+              </div>
+              <div>
+                <h4 className="font-extrabold text-zinc-900 dark:text-zinc-100">3. Data Control & Account Deletion</h4>
+                <p className="mt-1">
+                  You can update your profile, hide or unhide restaurants, adjust notification preferences, or permanently delete your customer account anytime directly from Your Account.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* NUVVO POINTS LOYALTY REWARDS COMPONENT */}
+        {activeSection === 'rewards' && (
         <div id="nuvvo-points-loyalty-rewards" className="bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4">
           <div className="flex items-center justify-between border-b border-slate-100 dark:border-zinc-800 pb-3">
             <div className="flex items-center gap-2">
@@ -1929,7 +2990,10 @@ Thank you for dining with Nuvvo Gourmet!`;
           </div>
         </div>
 
+        )}
+
         {/* NUVVO WALLET SECTION */}
+        {activeSection === 'wallet' && (
         <div id="nuvvo-wallet-section" className="bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4">
           <div className="flex items-center justify-between border-b border-slate-100 dark:border-zinc-800 pb-3">
             <div className="flex items-center gap-2">
@@ -2166,7 +3230,10 @@ Thank you for dining with Nuvvo Gourmet!`;
           )}
         </div>
 
+        )}
+
         {/* REFER A FRIEND & STORE CREDITS MODULE */}
+        {activeSection === 'referral' && (
         <div id="refer-a-friend-module" className="bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4">
           <div className="flex items-center justify-between border-b border-slate-100 dark:border-zinc-800 pb-3">
             <div className="flex items-center gap-2">
@@ -2480,7 +3547,44 @@ Thank you for dining with Nuvvo Gourmet!`;
           )}
         </div>
 
-        {/* APP APPEARANCE & ACCENT THEMES QUICK SETTINGS */}
+        )}
+
+        {/* APP APPEARANCE (LIGHT / DARK / SYSTEM) & ACCENT THEMES QUICK SETTINGS */}
+        {activeSection === 'appearance' && (
+        <>
+        <div className="bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-3">
+          <p className="text-[11px] font-black uppercase tracking-wider text-zinc-400">
+            Color Mode (Light / Dark / System)
+          </p>
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                { id: 'light', label: 'Light', icon: Sun },
+                { id: 'dark', label: 'Dark', icon: Moon },
+                { id: 'system', label: 'System', icon: Monitor },
+              ] as const
+            ).map((opt) => {
+              const IconC = opt.icon;
+              const selected = appearanceMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`appearance-mode-${opt.id}`}
+                  onClick={() => handleSelectAppearance(opt.id)}
+                  className={`py-2.5 px-3 rounded-2xl border text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                    selected
+                      ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                      : 'bg-slate-50 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border-slate-200 dark:border-zinc-700'
+                  }`}
+                >
+                  <IconC className="w-3.5 h-3.5" />
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
         <div id="quick-app-theme-settings" className="bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4">
           <div className="flex items-center justify-between border-b border-slate-100 dark:border-zinc-800 pb-3">
             <div className="flex items-center gap-2">
@@ -2857,8 +3961,11 @@ Thank you for dining with Nuvvo Gourmet!`;
             </div>
           </div>
         </div>
+        </>
+        )}
 
         {/* PUSH NOTIFICATIONS & ALERTS TOGGLES CARD */}
+        {activeSection === 'notifications' && (
         <div id="push-notification-settings" className="bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4">
           <div className="flex items-center gap-2 border-b border-slate-100 dark:border-zinc-800 pb-2.5">
             <Settings className="w-4.5 h-4.5 text-orange-500" />
@@ -2998,10 +4105,34 @@ Thank you for dining with Nuvvo Gourmet!`;
             </div>
           </div>
         </div>
+        )}
 
-        <OrderHistory />
+        {activeSection === 'orders' && (
+          <div className="space-y-4">
+            <OrderHistory />
+          </div>
+        )}
 
-        {/* CUSTOMER PAYMENT INVOICES SECTION */}
+        {/* PAYMENT METHOD (COD PRESERVED) & TAX INVOICES HUB */}
+        {(activeSection === 'payment' || activeSection === 'orders') && (
+          <div className="space-y-4">
+            {activeSection === 'payment' && (
+              <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-xs space-y-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center shrink-0">
+                    <Banknote className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-100">
+                      Cash on Delivery (COD) — Active Default
+                    </h4>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      Pay securely in cash when your fresh food arrives at your doorstep.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
         <div id="customer-payment-invoices-workspace" className="bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4">
           <div className="flex justify-between items-center border-b border-slate-100 dark:border-zinc-800/80 pb-3">
             <div className="flex items-center gap-2">
@@ -3026,13 +4157,19 @@ Thank you for dining with Nuvvo Gourmet!`;
                   type="text"
                   placeholder="Search by Order ID or restaurant..."
                   value={invoiceSearchQuery}
-                  onChange={(e) => setInvoiceSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    setInvoiceSearchQuery(e.target.value);
+                    setInvoicePage(1);
+                  }}
                   className="w-full text-[10.5px] pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-zinc-800 dark:text-zinc-100 focus:outline-none focus:border-orange-500 transition-all font-medium placeholder-zinc-400"
                 />
                 <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 {invoiceSearchQuery && (
                   <button
-                    onClick={() => setInvoiceSearchQuery('')}
+                    onClick={() => {
+                      setInvoiceSearchQuery('');
+                      setInvoicePage(1);
+                    }}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-650 text-[10px] font-bold"
                   >
                     Clear
@@ -3040,112 +4177,182 @@ Thank you for dining with Nuvvo Gourmet!`;
                 )}
               </div>
 
-              {isAuthorizedAdmin && isAdmin && isAdminRole(user?.role) && (
-                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={invoiceActionBusy}
-                      onClick={() => {
-                        setShowArchivedInvoices(prev => !prev);
-                        setInvoiceSelectMode(false);
-                        setSelectedInvoiceIds([]);
-                      }}
-                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
-                        showArchivedInvoices
-                          ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
-                          : 'bg-slate-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
-                      }`}
-                    >
-                      {showArchivedInvoices ? 'Viewing Archived' : `Archived (${orders.filter(o => o.receiptArchived).length})`}
-                    </button>
+              {isAuthorizedAdmin && isAdmin && isAdminRole(user?.role) && (() => {
+                const scopedOrders = orders.filter(o =>
+                  showArchivedInvoices ? Boolean(o.receiptArchived) : !o.receiptArchived
+                );
+                const matchingAdminOrders = scopedOrders.filter(o => {
+                  const search = invoiceSearchQuery.toLowerCase();
+                  if (!search) return true;
+                  const oId = o.id.toLowerCase();
+                  const firstItem = o.items?.[0]?.foodItem?.name?.toLowerCase() || '';
+                  const cust = (o.customerName || '').toLowerCase();
+                  return oId.includes(search) || firstItem.includes(search) || cust.includes(search);
+                });
+                const runBulkInvoiceAction = (targetIds: string[], isAll: boolean) => {
+                  if (targetIds.length === 0) return;
+                  if (!hasActiveAdminJwtSession()) {
+                    setInvoiceActionFeedback({
+                      type: 'error',
+                      text: 'Unauthorized: Active Admin session required.'
+                    });
+                    return;
+                  }
+                  const count = targetIds.length;
+                  requestAdminSaveConfirmation({
+                    title: showArchivedInvoices
+                      ? (isAll ? `Restore All ${count} Receipts` : `Restore ${count} Archived Receipts`)
+                      : (isAll ? `Delete All ${count} Receipts` : `Delete ${count} Selected Receipts`),
+                    itemType: showArchivedInvoices ? 'Receipt Restore' : 'Receipt Archival',
+                    actionVariant: showArchivedInvoices ? 'save' : 'delete',
+                    confirmLabel: showArchivedInvoices
+                      ? (isAll ? `Restore All (${count})` : `Restore ${count} Receipts`)
+                      : (isAll ? `Delete All (${count})` : `Delete ${count} Receipts`),
+                    description: showArchivedInvoices
+                      ? 'Restore the selected archived receipts to the active list?'
+                      : 'Reversibly archive receipts across all matching pages while preserving all original orders, payment records, revenue totals, and financial history.',
+                    onConfirm: async () => {
+                      setInvoiceActionBusy(true);
+                      setInvoiceActionFeedback(null);
+                      const res = showArchivedInvoices
+                        ? await restoreOrderReceipts(targetIds)
+                        : await archiveOrderReceipts(targetIds);
+                      setInvoiceActionBusy(false);
+                      if (!res.success) {
+                        setInvoiceActionFeedback({
+                          type: 'error',
+                          text: res.error || 'Unable to update selected receipts.'
+                        });
+                        return;
+                      }
+                      const processedSet = new Set(targetIds);
+                      setSelectedInvoiceIds(prev => prev.filter(id => !processedSet.has(id)));
+                      setInvoiceSelectMode(false);
+                      setInvoiceActionFeedback({
+                        type: 'success',
+                        text: showArchivedInvoices
+                          ? `${count} archived receipt(s) restored.`
+                          : `${count} receipt(s) archived reversibly. Original orders & revenue preserved.`
+                      });
+                    }
+                  });
+                };
 
-                    <button
-                      type="button"
-                      disabled={invoiceActionBusy}
-                      onClick={() => {
-                        if (invoiceSelectMode) {
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={invoiceActionBusy}
+                        onClick={() => {
+                          setShowArchivedInvoices(prev => !prev);
                           setInvoiceSelectMode(false);
                           setSelectedInvoiceIds([]);
-                        } else {
-                          setInvoiceSelectMode(true);
-                        }
-                      }}
-                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition cursor-pointer inline-flex items-center gap-1 ${
-                        invoiceSelectMode
-                          ? 'bg-orange-500 text-white'
-                          : 'bg-slate-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200'
-                      }`}
-                    >
-                      <CheckSquare className="w-3 h-3" />
-                      <span>{invoiceSelectMode ? 'Cancel Select' : 'Select Multiple'}</span>
-                    </button>
-                  </div>
+                          setInvoicePage(1);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
+                          showArchivedInvoices
+                            ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                            : 'bg-slate-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                        }`}
+                      >
+                        {showArchivedInvoices ? 'Viewing Archived' : `Archived (${orders.filter(o => o.receiptArchived).length})`}
+                      </button>
 
-                  {invoiceSelectMode && selectedInvoiceIds.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={invoiceActionBusy}
-                      onClick={() => {
-                        if (!hasActiveAdminJwtSession()) {
-                          setInvoiceActionFeedback({
-                            type: 'error',
-                            text: 'Unauthorized: Active Admin session required.'
-                          });
-                          return;
-                        }
-                        const count = selectedInvoiceIds.length;
-                        requestAdminSaveConfirmation({
-                          title: showArchivedInvoices
-                            ? `Restore ${count} Archived Receipts`
-                            : `Delete ${count} Selected Receipts`,
-                          itemType: showArchivedInvoices ? 'Receipt Restore' : 'Receipt Archival',
-                          actionVariant: showArchivedInvoices ? 'save' : 'delete',
-                          confirmLabel: showArchivedInvoices
-                            ? `Restore ${count} Receipts`
-                            : `Delete ${count} Receipts`,
-                          description: showArchivedInvoices
-                            ? 'Restore the selected archived receipts to the active list?'
-                            : 'Reversibly archive selected receipts from active receipt views while preserving all original orders, payment records, revenue totals, and financial history.',
-                          onConfirm: async () => {
-                            setInvoiceActionBusy(true);
-                            setInvoiceActionFeedback(null);
-                            const res = showArchivedInvoices
-                              ? await restoreOrderReceipts(selectedInvoiceIds)
-                              : await archiveOrderReceipts(selectedInvoiceIds);
-                            setInvoiceActionBusy(false);
-                            if (!res.success) {
-                              setInvoiceActionFeedback({
-                                type: 'error',
-                                text: res.error || 'Unable to update selected receipts.'
-                              });
-                              return;
-                            }
-                            setSelectedInvoiceIds([]);
-                            setInvoiceSelectMode(false);
-                            setInvoiceActionFeedback({
-                              type: 'success',
-                              text: showArchivedInvoices
-                                ? `${count} archived receipt(s) restored.`
-                                : `${count} receipt(s) archived reversibly. Original orders & revenue preserved.`
-                            });
-                          }
-                        });
-                      }}
-                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black text-white transition cursor-pointer inline-flex items-center gap-1 ${
-                        showArchivedInvoices ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'
-                      }`}
-                    >
-                      {showArchivedInvoices ? <RotateCcw className="w-3 h-3" /> : <Trash2 className="w-3 h-3" />}
-                      <span>
-                        {showArchivedInvoices
-                          ? `Restore Selected (${selectedInvoiceIds.length})`
-                          : `Delete Selected Receipts (${selectedInvoiceIds.length})`}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              )}
+                      {matchingAdminOrders.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={invoiceActionBusy}
+                            onClick={() => {
+                              setInvoiceSelectMode(true);
+                              setSelectedInvoiceIds(matchingAdminOrders.map(o => o.id));
+                            }}
+                            className="px-2.5 py-1 rounded-lg text-[10px] font-black bg-orange-50 dark:bg-orange-950/30 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-900/50 cursor-pointer"
+                          >
+                            Select All ({matchingAdminOrders.length})
+                          </button>
+
+                          {selectedInvoiceIds.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={invoiceActionBusy}
+                              onClick={() => {
+                                setSelectedInvoiceIds([]);
+                                setInvoiceSelectMode(false);
+                              }}
+                              className="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 cursor-pointer"
+                            >
+                              Deselect ({selectedInvoiceIds.length})
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={invoiceActionBusy}
+                            onClick={() => {
+                              if (invoiceSelectMode) {
+                                setInvoiceSelectMode(false);
+                                setSelectedInvoiceIds([]);
+                              } else {
+                                setInvoiceSelectMode(true);
+                              }
+                            }}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-black transition cursor-pointer inline-flex items-center gap-1 ${
+                              invoiceSelectMode
+                                ? 'bg-orange-500 text-white'
+                                : 'bg-slate-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200'
+                            }`}
+                          >
+                            <CheckSquare className="w-3 h-3" />
+                            <span>{invoiceSelectMode ? 'Done' : 'Pick'}</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {selectedInvoiceIds.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={invoiceActionBusy}
+                          onClick={() => runBulkInvoiceAction(selectedInvoiceIds, false)}
+                          className={`px-2.5 py-1 rounded-lg text-[10px] font-black text-white transition cursor-pointer inline-flex items-center gap-1 ${
+                            showArchivedInvoices ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'
+                          }`}
+                        >
+                          {showArchivedInvoices ? <RotateCcw className="w-3 h-3" /> : <Trash2 className="w-3 h-3" />}
+                          <span>
+                            {showArchivedInvoices
+                              ? `Restore Selected (${selectedInvoiceIds.length})`
+                              : `Delete Selected (${selectedInvoiceIds.length})`}
+                          </span>
+                        </button>
+                      )}
+
+                      {matchingAdminOrders.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={invoiceActionBusy}
+                          onClick={() => runBulkInvoiceAction(matchingAdminOrders.map(o => o.id), true)}
+                          className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition cursor-pointer inline-flex items-center gap-1 border ${
+                            showArchivedInvoices
+                              ? 'bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border-emerald-200'
+                              : 'bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border-rose-200'
+                          }`}
+                        >
+                          {showArchivedInvoices ? <RotateCcw className="w-3 h-3" /> : <Trash2 className="w-3 h-3" />}
+                          <span>
+                            {showArchivedInvoices
+                              ? `Restore All (${matchingAdminOrders.length})`
+                              : `Delete All Receipts (${matchingAdminOrders.length})`}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {invoiceActionFeedback && (
                 <div
@@ -3164,7 +4371,7 @@ Thank you for dining with Nuvvo Gourmet!`;
           )}
 
           {/* Invoices list (strictly scoped to current customer unless authorized Admin) */}
-          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
             {(() => {
               const ownedOrders = orders.filter(o => {
                 if (isAuthorizedAdmin && isAdmin && isAdminRole(user?.role)) {
@@ -3200,7 +4407,14 @@ Thank you for dining with Nuvvo Gourmet!`;
                 );
               }
 
-              return filteredOrders.map((order) => {
+              const pageSize = 10;
+              const totalInvPages = Math.max(1, Math.ceil(filteredOrders.length / pageSize));
+              const safeInvPage = Math.min(invoicePage, totalInvPages);
+              const pagedOrders = filteredOrders.slice((safeInvPage - 1) * pageSize, safeInvPage * pageSize);
+
+              return (
+                <>
+                  {pagedOrders.map((order) => {
                 const itemNames = (Array.isArray(order.items) ? order.items : []).map(i => `${i?.foodItem?.name || (i as any)?.name || 'Item'} x${i?.quantity || 1}`).join(', ');
                 const formattedDate = new Date(order.date).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
                 const isPaid = order.status !== 'cancelled';
@@ -3214,7 +4428,7 @@ Thank you for dining with Nuvvo Gourmet!`;
                     key={order.id} 
                     className="p-3 bg-slate-50/60 dark:bg-zinc-900/60 border border-slate-100 dark:border-zinc-800/80 rounded-2xl flex items-center justify-between gap-3 hover:border-orange-500/30 transition-all"
                   >
-                    {isAdminManager && invoiceSelectMode && (
+                    {isAdminManager && (
                       <button
                         type="button"
                         onClick={() =>
@@ -3319,11 +4533,43 @@ Thank you for dining with Nuvvo Gourmet!`;
                     </div>
                   </div>
                 );
-              });
+              })}
+                  {totalInvPages > 1 && (
+                    <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-zinc-800 text-[10px] font-bold text-zinc-500">
+                      <span className="tabular-nums">
+                        Page {safeInvPage} of {totalInvPages} ({filteredOrders.length} receipts)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={safeInvPage <= 1}
+                          onClick={() => setInvoicePage(p => Math.max(1, p - 1))}
+                          className="px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-40 cursor-pointer"
+                        >
+                          Prev
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safeInvPage >= totalInvPages}
+                          onClick={() => setInvoicePage(p => Math.min(totalInvPages, p + 1))}
+                          className="px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-40 cursor-pointer"
+                        >
+                          Next
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
             })()}
           </div>
         </div>
+        </div>
+        )}
 
+        {/* PORTAL NAVIGATION BRIDGES, SUPER ADMIN & VENDOR HUB */}
+        {activeSection === 'partner' && (
+        <div className="space-y-4">
         {/* LOGISTICS BRIDGE HUB */}
         <div className="bg-white dark:bg-zinc-900 border rounded-3xl p-5 shadow-sm space-y-3">
           <h4 className="text-xs font-black text-zinc-950 dark:text-zinc-50 tracking-tight uppercase flex items-center gap-1">
@@ -3331,14 +4577,7 @@ Thank you for dining with Nuvvo Gourmet!`;
           </h4>
           <p className="text-[10px] text-zinc-400 leading-snug">Explore partner opportunities and other sections of the Nuvvo Ecosystem below:</p>
           
-          <div className={`${isAuthorizedAdmin ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2'} grid gap-2 text-center text-xs`}>
-            <button 
-              onClick={() => setCurrentPage('partner')}
-              className="p-3 bg-indigo-50 hover:bg-indigo-100 border border-indigo-100 text-indigo-600 rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer transition active:scale-95"
-            >
-              🏍️ Partner
-            </button>
-            
+          <div className={`${isAuthorizedAdmin ? 'grid-cols-2 sm:grid-cols-2' : 'grid-cols-1'} grid gap-2 text-center text-xs`}>
             <button 
               onClick={() => setCurrentPage('franchise')}
               className="p-3 bg-amber-50 hover:bg-amber-100 border border-amber-100 text-amber-600 rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer transition active:scale-95"
@@ -3347,27 +4586,18 @@ Thank you for dining with Nuvvo Gourmet!`;
             </button>
 
             {isAuthorizedAdmin && (
-              <>
-                <button 
-                  onClick={() => setCurrentPage('admin')}
-                  className="p-3 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-600 rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer shadow-xs transition active:scale-95 flex items-center justify-center gap-1"
-                >
-                  <span>📊</span>
-                  <span>Admin</span>
-                </button>
-                <button 
-                  onClick={() => setCurrentPage('super-admin')}
-                  className="p-3 bg-red-600 hover:bg-red-700 text-white rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer shadow-xs transition active:scale-95 flex items-center justify-center gap-1"
-                >
-                  <span>👑</span>
-                  <span>Super Admin</span>
-                </button>
-              </>
+              <button 
+                onClick={() => setCurrentPage('admin')}
+                className="p-3 bg-red-600 hover:bg-red-700 text-white rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer shadow-xs transition active:scale-95 flex items-center justify-center gap-1"
+              >
+                <span>👑</span>
+                <span>Admin</span>
+              </button>
             )}
           </div>
         </div>
 
-        {/* EXCLUSIVE ADMIN & SUPER ADMIN MANAGEMENT SUITE */}
+        {/* UNIFIED ADMIN CONTROL CENTER */}
         {isAuthorizedAdmin && (
           <div id="settings-admin-master-hub" className="bg-gradient-to-r from-red-500/10 via-rose-500/10 to-amber-500/10 border-2 border-red-500/30 dark:border-red-500/20 rounded-3xl p-5 shadow-xs space-y-3.5">
             <div className="flex items-center justify-between">
@@ -3375,9 +4605,9 @@ Thank you for dining with Nuvvo Gourmet!`;
                 <ShieldAlert className="w-5 h-5 text-red-600 dark:text-red-400" />
                 <div>
                   <h4 className="text-xs font-black text-zinc-950 dark:text-zinc-50 tracking-tight uppercase">
-                    Admin & Super Admin Control Center
+                    Unified Admin Control Center
                   </h4>
-                  <p className="text-[9px] text-zinc-400 font-mono">AUTHORIZED ROLE: {user?.role || 'Administrator'}</p>
+                  <p className="text-[9px] text-zinc-400 font-mono">AUTHORIZED ROLE: Admin</p>
                 </div>
               </div>
               <span className="text-[8.5px] bg-red-600 text-white font-mono font-black px-2 py-0.5 rounded-full uppercase">
@@ -3386,42 +4616,41 @@ Thank you for dining with Nuvvo Gourmet!`;
             </div>
 
             <p className="text-[10px] text-zinc-500 dark:text-zinc-400 leading-snug">
-              Welcome Administrator. Your session has verified administrative privileges to manage micro-region logistics, partner payouts, dishes, hotels, restaurants, and global operations.
+              Access all Nuvvo restaurants, menus, orders, business controls, reports, payments, WhatsApp alerts, and system settings in one unified dashboard.
             </p>
 
-            <div className="grid grid-cols-2 gap-2 text-center text-xs">
-              <button 
-                onClick={() => setCurrentPage('admin')}
-                className="p-3.5 bg-white dark:bg-zinc-850 hover:bg-rose-50 dark:hover:bg-zinc-800 border border-rose-200 dark:border-zinc-700 text-rose-600 dark:text-rose-400 rounded-2xl font-black uppercase tracking-wider text-[10px] cursor-pointer shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5"
-              >
-                <span className="text-base">📊</span>
-                <span>Open Admin Portal</span>
-              </button>
-
-              <button 
-                onClick={() => setCurrentPage('super-admin')}
-                className="p-3.5 bg-red-600 hover:bg-red-700 text-white rounded-2xl font-black uppercase tracking-wider text-[10px] cursor-pointer shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5"
-              >
-                <span className="text-base">👑</span>
-                <span>Open Super Admin</span>
-              </button>
-            </div>
+            <button 
+              onClick={() => setCurrentPage('admin')}
+              className="w-full p-3.5 bg-red-600 hover:bg-red-700 text-white rounded-2xl font-black uppercase tracking-wider text-xs cursor-pointer shadow-xs transition active:scale-95 flex items-center justify-center gap-2"
+            >
+              <span className="text-base">👑</span>
+              <span>Open Admin Dashboard</span>
+            </button>
           </div>
         )}
 
-        {/* EASY DISH / HOTEL / RESTAURANT MANAGEMENT FOR ADMIN ONLY */}
-        {isAuthorizedAdmin && (
+        {/* RESTAURANT & MENU MANAGEMENT (ADMIN ONLY) */}
+        {isSuperAdminCell && (
           <AdminCatalogManager />
         )}
 
-        {/* VENDOR SELF-REGISTRATION & PARTNER MANAGEMENT */}
+        {/* DELIVERY BOYS HUB & MERCHANT ONBOARDING */}
         <div id="vendor-onboarding-hub" className="bg-white dark:bg-zinc-900 border rounded-3xl p-5 shadow-sm space-y-4">
           <div className="flex justify-between items-center border-b pb-2">
             <h4 className="text-xs font-black text-zinc-950 dark:text-zinc-50 tracking-tight uppercase flex items-center gap-1.5">
-              🏪 Partner Vendor Hub
+              🚴 Delivery Boys Hub
             </h4>
             <span className="text-[9px] bg-red-550/10 text-red-600 px-2 py-0.5 rounded font-black font-mono">CHIRALA REGION</span>
           </div>
+          {isAuthorizedAdmin && (
+            <button
+              type="button"
+              onClick={() => setCurrentPage('admin')}
+              className="w-full py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-black uppercase text-[10px] tracking-wider transition cursor-pointer flex items-center justify-center gap-1.5"
+            >
+              <span>🚴 Manage Delivery Boys & Assignments in Admin Dashboard →</span>
+            </button>
+          )}
 
           {myRestaurants.length > 0 && (
             <div className="space-y-2.5">
@@ -3614,8 +4843,11 @@ Thank you for dining with Nuvvo Gourmet!`;
             </form>
           )}
         </div>
+        </div>
+        )}
 
-        {/* SECURE SAVED PAYMENTS & WALLET WORKSPACE */}
+        {/* SECURE SAVED PAYMENTS WORKSPACE (Only inside Payment section when needed) */}
+        {false && (
         <div id="saved-payments-workspace" className="bg-white dark:bg-zinc-900 border rounded-3xl p-5 shadow-sm space-y-4">
           <div className="flex justify-between items-center border-b pb-2">
             <div>
@@ -3900,8 +5132,10 @@ Thank you for dining with Nuvvo Gourmet!`;
 
           </div>
         </div>
+        )}
 
         {/* MANAGE ADDRESSES INTEGRATIVE WORKSPACE */}
+        {activeSection === 'addresses' && (
         <div id="manage-addresses-workspace" className="bg-white dark:bg-zinc-900 border rounded-3xl p-5 shadow-sm space-y-4">
           <div className="flex justify-between items-center border-b pb-2">
             <h4 className="text-xs font-black text-zinc-950 dark:text-zinc-50 tracking-tight uppercase flex items-center gap-1.5">
@@ -4319,9 +5553,15 @@ Thank you for dining with Nuvvo Gourmet!`;
             </div>
           )}
         </div>
+        )}
 
         {/* CUSTOMER SECURITY & PASSWORD MANAGEMENT */}
-        {user && isCustomerAccount && (
+        {activeSection === 'security' && user && !isCustomerAccount && (
+          <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 text-xs font-medium text-zinc-600 dark:text-zinc-300">
+            Admin and Partner accounts authenticate securely via mobile verification and Master PIN.
+          </div>
+        )}
+        {activeSection === 'security' && user && isCustomerAccount && (
           <div id="customer-security-password-card" className="bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-zinc-800 pb-3">
               <div className="flex items-center gap-2.5">
@@ -4472,7 +5712,7 @@ Thank you for dining with Nuvvo Gourmet!`;
         )}
 
         {/* HELP, FAQ & CUSTOMER SUPPORT TICKETS */}
-        {user && (
+        {activeSection === 'support' && user && (
           <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-xs space-y-4 text-left">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-zinc-800">
               <div className="flex items-center gap-2">
@@ -4631,40 +5871,6 @@ Thank you for dining with Nuvvo Gourmet!`;
                 ))}
               </div>
             )}
-          </div>
-        )}
-
-        {/* ACCOUNT PRIVACY & DANGER ZONE (SELF-SERVICE DELETION) */}
-        {user && user.role === 'Customer' && (
-          <div className="bg-rose-50/50 dark:bg-rose-950/20 border border-rose-200/60 dark:border-rose-900/40 rounded-3xl p-5 shadow-xs space-y-3 text-left">
-            <div className="flex items-center gap-2">
-              <ShieldAlert className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0" />
-              <div>
-                <h4 className="text-xs font-black text-rose-900 dark:text-rose-200 uppercase tracking-tight">
-                  Account Privacy & Danger Zone
-                </h4>
-                <p className="text-[10px] text-rose-700 dark:text-rose-400 font-medium">
-                  Self-service customer account deletion and data anonymization
-                </p>
-              </div>
-            </div>
-
-            <p className="text-[10.5px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
-              Permanently delete your Nuvvo customer account, personal credentials, and delivery addresses. For tax and accounting compliance, past financial invoices will be preserved with your customer name and identity anonymized.
-            </p>
-
-            <button
-              type="button"
-              onClick={() => {
-                setDeletePasswordInput('');
-                setDeleteErrorMessage('');
-                setShowDeleteModal(true);
-              }}
-              className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-black rounded-xl transition cursor-pointer shadow-xs active:scale-98 flex items-center gap-1.5"
-            >
-              <Trash className="w-3.5 h-3.5" />
-              <span>Delete My Customer Account</span>
-            </button>
           </div>
         )}
 

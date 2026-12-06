@@ -10,10 +10,11 @@ import {
   AppNotification, Banner, PointsTransaction, RestaurantReview, ScheduledNotification,
   RiderEarningRecord, RiderPayout, SimulatedEmail, MerchantPayout, AppTheme,
   DesignatedAdmin, AdminPermissions, PaymentMethodType, VegIndicator, AppLanguage, ReferralSettings,
-  PaymentStatusType, StorePaymentSettings, StaffSalaryPayment, StoreOperationsConfig, SupportTicket
+  PaymentStatusType, StorePaymentSettings, StaffSalaryPayment, StoreOperationsConfig, SupportTicket,
+  FoodCategoryConfig, CatalogSyncStatus
 } from '../types';
 import { FOOD_CATALOG, RESTAURANTS, MOCK_COUPONS } from '../data/catalog';
-import { generatePreloadedChiralaRestaurants, CHIRALA_TOP13_FOOD_ITEMS } from '../data/chiralaPartners';
+import { generatePreloadedChiralaRestaurants } from '../data/chiralaPartners';
 import { APP_THEMES } from '../data/themes';
 import { isAdminRole, isSuperAdminRole, normalizePhoneNumber, normalizeAdminPhoneDigits, isAuthorizedAdminPhone, hasActiveAdminJwtSession, hasActiveSuperAdminJwtSession, getStoredAuthToken } from '../config/authConfig';
 import { getClientAppOrigin, getClientRecoveryRedirectUrl } from '../utils/appUrl';
@@ -26,6 +27,7 @@ import {
   mapSupabaseRowToFoodItem,
   LIVE_FOOD_SYNC_CHANNEL,
   broadcastFoodMutation,
+  broadcastCategoriesMutation,
   broadcastPaymentSettingsMutation,
   broadcastRestaurantMutation,
   broadcastHotelMutation,
@@ -180,28 +182,59 @@ interface AppContextProps {
   storePaymentSettings: StorePaymentSettings;
   updateStorePaymentSettings: (settings: Partial<StorePaymentSettings>) => boolean;
 
-  // Food Catalog & Searches (Supabase public.food_items)
+  // Food Catalog & Searches (Supabase public.food_items — Permanent Persistence, Zero Seeding)
   foodCatalog: FoodItem[];
   foodLoading: boolean;
   foodError: string | null;
   supabaseConnected: boolean;
   refetchFoodCatalog: () => Promise<void>;
-  seedDishesToSupabase: () => Promise<{ success: boolean; count?: number; message?: string; error?: string }>;
   addFoodItem: (item: Omit<FoodItem, 'id'>) => Promise<{ success: boolean; data?: FoodItem; error?: string }>;
+  addBatchFoodItems: (
+    restaurantId: string,
+    items: Array<Omit<FoodItem, 'id' | 'restaurantId'>>,
+    newRestaurant?: Partial<Restaurant>
+  ) => Promise<{
+    success: boolean;
+    createdCount: number;
+    failedCount: number;
+    created: FoodItem[];
+    failed: Array<{ index: number; name: string; reason: string }>;
+    restaurant?: Restaurant;
+    error?: string;
+  }>;
+  transferFoodItems: (params: {
+    dishIds: string[];
+    targetRestaurantId?: string;
+    newRestaurant?: Partial<Restaurant>;
+  }) => Promise<{
+    success: boolean;
+    transferredCount?: number;
+    targetRestaurant?: Restaurant;
+    error?: string;
+  }>;
   updateFoodItem: (id: string, updatedFields: Partial<FoodItem>) => Promise<{ success: boolean; data?: FoodItem; error?: string }>;
   deleteFoodItem: (id: string) => Promise<{ success: boolean; error?: string }>;
+  categories: FoodCategoryConfig[];
+  fetchCategories: () => Promise<void>;
+  addCategoryConfig: (cat: { name: string; image?: string; displayOrder?: number; isVisible?: boolean }) => Promise<{ success: boolean; data?: FoodCategoryConfig; error?: string }>;
+  updateCategoryConfig: (id: string, fields: Partial<FoodCategoryConfig>) => Promise<{ success: boolean; data?: FoodCategoryConfig; error?: string }>;
+  deleteCategoryConfig: (id: string) => Promise<{ success: boolean; error?: string }>;
+  catalogSyncStatus: CatalogSyncStatus;
+  setCatalogSyncStatus: React.Dispatch<React.SetStateAction<CatalogSyncStatus>>;
   restaurants: Restaurant[];
-  addRestaurant: (restaurant: Restaurant) => void;
-  updateRestaurant: (id: string, updatedFields: Partial<Restaurant>) => void;
+  addRestaurant: (restaurant: Restaurant) => Promise<{ success: boolean; data?: Restaurant; error?: string }>;
+  updateRestaurant: (id: string, updatedFields: Partial<Restaurant>) => Promise<{ success: boolean; data?: Restaurant; error?: string }>;
   deleteRestaurant: (id: string) => Promise<{ success: boolean; error?: string }>;
   searchQuery: string;
   setSearchQuery: (query: string) => void;
 
-  // Favorites
+  // Favorites & Bookmarks
   favoriteFoods: string[];
   favoriteRestaurants: string[];
+  bookmarkedFoods: string[];
   toggleFavoriteFood: (foodId: string) => void;
   toggleFavoriteRestaurant: (restId: string) => void;
+  toggleBookmarkFood: (foodId: string) => void;
 
   // Cart
   cart: CartItem[];
@@ -258,6 +291,10 @@ interface AppContextProps {
     blocker?: boolean;
     error?: string;
   }>;
+  archiveReportOrders: (orderIds: string[]) => Promise<{ success: boolean; updatedIds?: string[]; error?: string }>;
+  restoreReportOrders: (orderIds: string[]) => Promise<{ success: boolean; updatedIds?: string[]; error?: string }>;
+  archiveTerritoryOrders: (orderIds: string[]) => Promise<{ success: boolean; updatedIds?: string[]; error?: string }>;
+  restoreTerritoryOrders: (orderIds: string[]) => Promise<{ success: boolean; updatedIds?: string[]; error?: string }>;
   submitOrderRating: (orderId: string, rating: number, feedback?: string) => void;
   submitDeliveryPartnerRating: (orderId: string, rating: number, feedback?: string, tags?: string[]) => void;
   updateOrderPaymentStatus: (orderId: string, paymentStatus: PaymentStatusType | string, notes?: string) => void;
@@ -287,13 +324,17 @@ interface AppContextProps {
     aadhaar?: string,
     drivingLicense?: string,
     avatar?: string,
-    isApproved?: boolean
+    isApproved?: boolean,
+    monthlySalary?: number,
+    serviceArea?: string,
+    joiningDate?: string
   ) => void;
   removeDeliveryPartner: (id: string) => void;
   toggleDeliveryPartnerAvailability: (id: string) => void;
   updateRiderStatus: (id: string, isApproved: boolean, status: DeliveryPartnerProfile['status']) => void;
   adminUpdateDeliveryPartner: (id: string, updates: Partial<DeliveryPartnerProfile>) => Promise<{ success: boolean; error?: string }>;
   assignOrderToDeliveryPartner: (orderId: string, partnerId: string) => boolean;
+  updateOrderDeliveryPartner: (orderId: string, partnerId: string) => Promise<boolean>;
   resetAdminData: (scope?: 'all_admin_data' | 'catalog' | 'delivery_partners') => Promise<{ success: boolean; message: string }>;
 
   // Rider Earnings & Payouts API
@@ -333,6 +374,7 @@ interface AppContextProps {
   seedSampleOrders: () => void;
   couponsList: Coupon[];
   addNewCoupon: (coupon: Coupon) => void;
+  updateCoupon: (originalCode: string, coupon: Coupon) => Promise<{ success: boolean; error?: string }>;
   deleteCoupon: (code: string) => void;
   toggleCouponActive: (code: string) => void;
   clearAllCoupons: () => void;
@@ -837,21 +879,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const updateStoreOperationsConfig = async (config: Partial<StoreOperationsConfig>): Promise<boolean> => {
+    const previous = storeOperationsConfig;
     const merged: StoreOperationsConfig = {
       ...storeOperationsConfig,
       ...config,
       lastUpdated: new Date().toISOString()
     };
-    setStoreOperationsConfig(merged);
-    try {
-      localStorage.setItem('nuvvo_store_operations_config', JSON.stringify(merged));
-    } catch {}
+    setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: 'Store Operations', message: 'Saving store configuration...' }));
 
     try {
       const adminTok =
         (typeof window !== 'undefined' && (window.localStorage.getItem('nuvvo_auth_token') || window.sessionStorage.getItem('nuvvo_auth_token'))) ||
         (await getActiveAuthToken());
       if (!adminTok) {
+        setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Store Operations', message: 'Admin authentication required.' }));
         return false;
       }
       const res = await fetch('/api/admin/store-operations', {
@@ -865,12 +906,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const json = await res.json().catch(() => null);
       if (!res.ok || json?.success === false) {
         console.warn('[StoreOps] Server rejected store operations update:', json?.error || res.status);
+        setStoreOperationsConfig(previous);
+        setCatalogSyncStatus(prev => ({
+          ...prev,
+          state: 'error',
+          target: 'Store Operations',
+          message: json?.error || 'Save failed; previous store configuration preserved.'
+        }));
         return false;
       }
-      if (json?.config) setStoreOperationsConfig(json.config);
+      const savedConfig = json?.config || merged;
+      setStoreOperationsConfig(savedConfig);
+      try {
+        localStorage.setItem('nuvvo_store_operations_config', JSON.stringify(savedConfig));
+      } catch {}
+      const nowIso = new Date().toISOString();
+      try { localStorage.setItem('nuvvo_last_sync_at', nowIso); } catch {}
+      setCatalogSyncStatus({
+        state: 'saved',
+        lastSavedAt: nowIso,
+        target: 'Store Operations',
+        message: 'Store operations saved & synced',
+        supabaseSynced: true
+      });
       return true;
-    } catch (err) {
+    } catch (err: any) {
       console.warn('[StoreOps] Failed persisting store operations to backend:', err);
+      setStoreOperationsConfig(previous);
+      setCatalogSyncStatus(prev => ({
+        ...prev,
+        state: 'error',
+        target: 'Store Operations',
+        message: err?.message || 'Save failed; previous configuration preserved.'
+      }));
       return false;
     }
   };
@@ -1115,12 +1183,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return getUserScopedItem<Address | null>(user?.id, 'address', null);
   });
 
-  // Favorites (strictly scoped per authenticated customer)
+  // Favorites & Bookmarks (strictly scoped per authenticated customer)
   const [favoriteFoods, setFavoriteFoods] = useState<string[]>(() => {
     return getUserScopedItem<string[]>(user?.id, 'fav_foods', []);
   });
   const [favoriteRestaurants, setFavoriteRestaurants] = useState<string[]>(() => {
     return getUserScopedItem<string[]>(user?.id, 'fav_rests', []);
+  });
+  const [bookmarkedFoods, setBookmarkedFoods] = useState<string[]>(() => {
+    return getUserScopedItem<string[]>(user?.id, 'bookmarked_foods', []);
   });
 
   // Cart (strictly scoped per authenticated customer)
@@ -1847,6 +1918,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     localStorage.setItem('nuvvo_coupons', JSON.stringify(couponsList));
   }, [couponsList]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/coupons', { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (active && data?.success && Array.isArray(data.coupons)) {
+          setCouponsList(data.coupons);
+          try {
+            localStorage.setItem('nuvvo_coupons', JSON.stringify(data.coupons));
+          } catch {}
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [logs, setLogs] = useState<AuditLog[]>(() => {
     return safeParse<AuditLog[]>('nuvvo_audit_logs', []);
   });
@@ -2432,38 +2521,77 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return false;
   };
 
-  // Food Catalog State - Integrated with Supabase public.food_items + Instant Local Mobile Cache
+  // Automatic Save & Sync Status Indicator State
+  const [catalogSyncStatus, setCatalogSyncStatus] = useState<CatalogSyncStatus>(() => ({
+    state: 'idle',
+    lastSavedAt: typeof window !== 'undefined' ? localStorage.getItem('nuvvo_last_sync_at') : null
+  }));
+
+  // Food Categories Configuration State (persisted on server/Supabase; never deletes dishes)
+  const DEFAULT_APP_CATEGORIES: FoodCategoryConfig[] = [
+    { id: 'cat_all', name: 'All', image: '', displayOrder: 0, isVisible: true },
+    { id: 'cat_biryani', name: 'Biryani', image: '', displayOrder: 1, isVisible: true },
+    { id: 'cat_starters', name: 'Starters', image: '', displayOrder: 2, isVisible: true },
+    { id: 'cat_fastfood', name: 'Fast Food', image: '', displayOrder: 3, isVisible: true },
+    { id: 'cat_thali', name: 'Thali', image: '', displayOrder: 4, isVisible: true },
+    { id: 'cat_desserts', name: 'Desserts', image: '', displayOrder: 5, isVisible: true },
+    { id: 'cat_beverages', name: 'Beverages', image: '', displayOrder: 6, isVisible: true }
+  ];
+
+  const [categoriesList, setCategoriesList] = useState<FoodCategoryConfig[]>(() => {
+    const cached = safeParse<FoodCategoryConfig[]>('nuvvo_cached_categories', []);
+    return cached.length > 0
+      ? [...cached].sort((a, b) => Number(a.displayOrder ?? 99) - Number(b.displayOrder ?? 99))
+      : DEFAULT_APP_CATEGORIES;
+  });
+
+  const fetchCategories = async () => {
+    try {
+      const res = await fetch('/api/categories', { cache: 'no-store' });
+      if (res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json?.categories) && json.categories.length > 0) {
+          const sorted = [...json.categories].sort(
+            (a: FoodCategoryConfig, b: FoodCategoryConfig) => Number(a.displayOrder ?? 99) - Number(b.displayOrder ?? 99)
+          );
+          setCategoriesList(sorted);
+          try {
+            localStorage.setItem('nuvvo_cached_categories', JSON.stringify(sorted));
+          } catch {}
+        }
+      }
+    } catch {}
+  };
+
+  // Food Catalog State - Permanently persisted in Supabase & server store (NEVER restores sample baseline menus)
   const [foodCatalogList, setFoodCatalogList] = useState<FoodItem[]>(() => {
     const storedDeleted = new Set<string>(safeParse<string[]>('nuvvo_deleted_dish_ids', []));
-    const cached = safeParse<FoodItem[]>('nuvo_cached_food_catalog', []);
-    if (cached.length > 0) return cached.filter(d => !storedDeleted.has(String(d.id)));
-    return [...CHIRALA_TOP13_FOOD_ITEMS, ...FOOD_CATALOG.slice(0, 15)].filter(d => !storedDeleted.has(String(d.id)));
+    const cached = safeParse<FoodItem[]>('nuvvo_cached_food_catalog', []);
+    return cached.filter(d => d && d.id && !storedDeleted.has(String(d.id)));
   });
   const [foodLoading, setFoodLoading] = useState<boolean>(true);
   const [foodError, setFoodError] = useState<string | null>(null);
   const [supabaseConnected, setSupabaseConnected] = useState<boolean>(false);
+  const hasFetchedCatalogRef = useRef<boolean>(false);
 
-  // Sync catalog updates to offline/startup cache for instant boot in Play Store app
+  // Sync catalog updates to local cache cleanly after authoritative fetch/edit
   useEffect(() => {
-    if (foodCatalogList.length > 0) {
+    if (hasFetchedCatalogRef.current || foodCatalogList.length > 0) {
       try {
-        localStorage.setItem('nuvo_cached_food_catalog', JSON.stringify(foodCatalogList));
-      } catch (e) {
-        // storage quota safety
-      }
+        localStorage.setItem('nuvvo_cached_food_catalog', JSON.stringify(foodCatalogList));
+      } catch {}
     }
   }, [foodCatalogList]);
 
   const catalogFetchInFlightRef = useRef<Promise<void> | null>(null);
   const lastCatalogFetchAtRef = useRef<number>(0);
 
-  // Fetch food items with in-flight deduplication and 2-minute stale-time caching
+  // Fetch food items from Supabase / authoritative backend with connection warning on failure (never injects sample menus)
   const fetchSupabaseCatalog = async (silent: boolean = false) => {
     if (catalogFetchInFlightRef.current) {
       return catalogFetchInFlightRef.current;
     }
 
-    // Throttle background silent refreshes to at least 60 seconds apart
     const now = Date.now();
     if (silent && now - lastCatalogFetchAtRef.current < 60_000) {
       return;
@@ -2473,58 +2601,90 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const task = (async () => {
       try {
-        // 1. Primary: Query via TanStack Query memoized getFoodItemsFromSupabase (2m staleTime, falls back to /api/dishes automatically)
-        let dishesFromSupabase: FoodItem[] = [];
-        let dishesFromEndpoint: FoodItem[] = [];
+        let fetchedItems: FoodItem[] | null = null;
+        let fetchSucceeded = false;
+        let lastErrMessage: string | null = null;
 
+        // 1. Query Supabase public.food_items first
         try {
-          const { data, error } = await getFoodItemsFromSupabase(false);
-          if (!error && Array.isArray(data) && data.length > 0) {
-            dishesFromSupabase = data;
+          const { data, error } = await getFoodItemsFromSupabase(!silent);
+          if (!error && Array.isArray(data)) {
+            fetchedItems = data;
+            fetchSucceeded = true;
+          } else if (error) {
+            lastErrMessage = typeof error === 'string' ? error : error?.message || 'Supabase query failed';
           }
-        } catch (err) {
-          console.warn('Direct Supabase fetch:', err);
+        } catch (err: any) {
+          lastErrMessage = err?.message || 'Supabase fetch error';
         }
 
-        // 2. Only hit /api/dishes if direct Supabase returned empty or we need server-stored dishes
-        if (dishesFromSupabase.length === 0) {
+        // 2. Always query authoritative /api/dishes endpoint when needed or to ensure full persistence sync
+        if (!fetchSucceeded || (fetchedItems && fetchedItems.length === 0)) {
           try {
-            const serverData = await fetchWithCache<FoodItem[]>('/api/dishes', undefined, {
-              staleTime: 120_000,
-              force: false
-            });
-            if (Array.isArray(serverData) && serverData.length > 0) {
-              dishesFromEndpoint = serverData;
+            const resp = await fetch('/api/dishes', { cache: 'no-store' });
+            if (resp.ok) {
+              const serverData = await resp.json();
+              if (Array.isArray(serverData)) {
+                fetchedItems = serverData.map(mapSupabaseRowToFoodItem);
+                fetchSucceeded = true;
+              }
+            } else {
+              const errJson = await resp.json().catch(() => null);
+              lastErrMessage = errJson?.error || lastErrMessage || `Server returned ${resp.status}`;
             }
-          } catch (err) {
-            console.warn('Could not fetch /api/dishes:', err);
+          } catch (err: any) {
+            lastErrMessage = lastErrMessage || err?.message || 'Could not reach server menu API';
           }
         }
 
-        // 3. Merge baseline dishes + endpoint dishes + Supabase dishes without losing menu items
-        const baseDishes = [...CHIRALA_TOP13_FOOD_ITEMS, ...FOOD_CATALOG.slice(0, 15)];
-        const dishMap = new Map<string, FoodItem>();
-
-        baseDishes.forEach(d => dishMap.set(String(d.id), d));
-        dishesFromEndpoint.forEach(d => dishMap.set(String(d.id), d));
-        dishesFromSupabase.forEach(d => dishMap.set(String(d.id), d));
-
-        const storedDeleted = new Set<string>(safeParse<string[]>('nuvvo_deleted_dish_ids', []));
-        const mergedList = Array.from(dishMap.values()).filter(d => !storedDeleted.has(String(d.id)));
         lastCatalogFetchAtRef.current = Date.now();
 
-        if (mergedList.length > 0) {
-          setFoodCatalogList(mergedList);
+        if (fetchSucceeded && fetchedItems !== null) {
+          const storedDeleted = new Set<string>(safeParse<string[]>('nuvvo_deleted_dish_ids', []));
+          const filtered = fetchedItems.filter(d => d && d.id && !storedDeleted.has(String(d.id)));
+          hasFetchedCatalogRef.current = true;
+          setFoodCatalogList(filtered);
           setSupabaseConnected(true);
           setFoodError(null);
           try {
-            localStorage.setItem('nuvo_cached_food_catalog', JSON.stringify(mergedList));
+            localStorage.setItem('nuvvo_cached_food_catalog', JSON.stringify(filtered));
           } catch {}
         } else {
-          setSupabaseConnected(true);
+          // Connection warning ONLY: keep last saved local data intact and never restore sample menus
+          setSupabaseConnected(false);
+          setFoodError(
+            lastErrMessage
+              ? `Connection warning: ${lastErrMessage}. Showing last saved data.`
+              : 'Connection warning: Unable to reach Supabase. Showing last saved menu.'
+          );
         }
+
+        // 3. Sync authoritative restaurants list from /api/restaurants (preserving custom names, deletions & IDs)
+        try {
+          const restResp = await fetch('/api/restaurants', { cache: 'no-store' });
+          if (restResp.ok) {
+            const serverRestaurants = await restResp.json();
+            if (Array.isArray(serverRestaurants)) {
+              const deletedRestIds = new Set<string>(safeParse<string[]>('nuvvo_deleted_restaurant_ids', []));
+              const cleaned = serverRestaurants.filter(
+                (r: Restaurant) => r && r.id && !deletedRestIds.has(String(r.id))
+              );
+              setRestaurantsList(cleaned);
+              try {
+                localStorage.setItem('nuvvo_restaurants', JSON.stringify(cleaned));
+              } catch {}
+            }
+          }
+        } catch (restErr) {
+          console.warn('Could not sync /api/restaurants:', restErr);
+        }
+
+        // 4. Refresh categories configuration
+        await fetchCategories();
       } catch (err: any) {
         console.warn('Supabase catalog fetch exception:', err);
+        setSupabaseConnected(false);
+        setFoodError('Connection warning: Live catalog sync failed. Last saved items preserved.');
       } finally {
         catalogFetchInFlightRef.current = null;
         if (!silent) setFoodLoading(false);
@@ -2534,6 +2694,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     catalogFetchInFlightRef.current = task;
     return task;
   };
+
+  // APK & Web Update Cache Migration (version 1.1.0): bust stale menu/API caches while preserving accounts, sessions, cart, addresses & preferences
+  useEffect(() => {
+    const CURRENT_APP_BUILD_VERSION = '1.1.0';
+    try {
+      const prevVersion = localStorage.getItem('nuvvo_app_build_version');
+      if (prevVersion !== CURRENT_APP_BUILD_VERSION) {
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('nuvvo_api_cache_')) {
+            keysToRemove.push(k);
+          }
+        }
+        keysToRemove.forEach(k => localStorage.removeItem(k));
+        localStorage.removeItem('nuvo_cached_food_catalog');
+        localStorage.setItem('nuvvo_app_build_version', CURRENT_APP_BUILD_VERSION);
+      }
+    } catch {}
+  }, []);
 
   // Initial load, Realtime Postgres Changes & Broadcast Fallback listener
   useEffect(() => {
@@ -2722,6 +2902,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
       )
+      .on(
+        'broadcast',
+        { event: 'categories_mutation' },
+        ({ payload }) => {
+          if (!payload || payload.senderSessionId === CLIENT_SESSION_ID) return;
+          if (Array.isArray(payload.categories)) {
+            setCategoriesList(payload.categories);
+            try {
+              localStorage.setItem('nuvvo_cached_categories', JSON.stringify(payload.categories));
+            } catch {}
+          }
+        }
+      )
       .subscribe();
 
     // App Resume / Network Reconnect Listeners with 2-minute focus throttling (prevents rate limits)
@@ -2746,11 +2939,86 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }, 300_000);
 
+    // Server-Sent Events listener for real-time restaurant, category & dish updates
+    let catalogSse: EventSource | null = null;
+    if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
+      try {
+        catalogSse = new EventSource('/api/catalog/stream');
+        catalogSse.addEventListener('restaurant_created', (evt: MessageEvent) => {
+          try {
+            const rest = JSON.parse(evt.data);
+            if (!rest?.id) return;
+            setRestaurantsList(prev => {
+              const filtered = prev.filter(r => String(r.id) !== String(rest.id));
+              return [rest, ...filtered];
+            });
+          } catch {}
+        });
+        catalogSse.addEventListener('restaurant_updated', (evt: MessageEvent) => {
+          try {
+            const rest = JSON.parse(evt.data);
+            if (!rest?.id) return;
+            setRestaurantsList(prev =>
+              prev.map(r => (String(r.id) === String(rest.id) ? { ...r, ...rest, id: r.id } : r))
+            );
+          } catch {}
+        });
+        catalogSse.addEventListener('restaurant_deleted', (evt: MessageEvent) => {
+          try {
+            const payload = JSON.parse(evt.data);
+            if (!payload?.id) return;
+            setRestaurantsList(prev => prev.filter(r => String(r.id) !== String(payload.id)));
+          } catch {}
+        });
+        catalogSse.addEventListener('categories_updated', (evt: MessageEvent) => {
+          try {
+            const parsed = JSON.parse(evt.data);
+            const cats = parsed?.categories || parsed?.payload?.categories;
+            if (Array.isArray(cats)) {
+              setCategoriesList(cats);
+              try {
+                localStorage.setItem('nuvvo_cached_categories', JSON.stringify(cats));
+              } catch {}
+            }
+          } catch {}
+        });
+        catalogSse.addEventListener('backup_restored', () => {
+          fetchSupabaseCatalog(false);
+        });
+        catalogSse.addEventListener('dish_created', (evt: MessageEvent) => {
+          try {
+            const dish = JSON.parse(evt.data);
+            if (!dish?.id) return;
+            setFoodCatalogList(prev => [dish, ...prev.filter(d => String(d.id) !== String(dish.id))]);
+          } catch {}
+        });
+        catalogSse.addEventListener('dish_updated', (evt: MessageEvent) => {
+          try {
+            const dish = JSON.parse(evt.data);
+            if (!dish?.id) return;
+            setFoodCatalogList(prev =>
+              prev.map(d => (String(d.id) === String(dish.id) ? { ...d, ...dish, id: d.id } : d))
+            );
+          } catch {}
+        });
+        catalogSse.addEventListener('dish_deleted', (evt: MessageEvent) => {
+          try {
+            const payload = JSON.parse(evt.data);
+            if (!payload?.id) return;
+            setFoodCatalogList(prev => prev.filter(d => String(d.id) !== String(payload.id)));
+          } catch {}
+        });
+      } catch {}
+    }
+
     return () => {
       supabase.removeChannel(channel);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('online', handleOnline);
       clearInterval(pollTimer);
+      if (catalogSse) {
+        catalogSse.close();
+      }
     };
   }, []);
 
@@ -3055,19 +3323,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [user?.id, user?.phone, isAdmin, isSuperAdmin, currentPage]);
 
-  // Add Food Item: Persist to Supabase public.food_items with strict Admin/SuperAdmin guard
+  // Add Food Item: Persist to Supabase public.food_items & server BEFORE UI confirmation
   const addFoodItem = async (item: Omit<FoodItem, 'id'>): Promise<{ success: boolean; data?: FoodItem; error?: string }> => {
-    // Strict RBAC: Only Admin or Super Admin can perform menu mutations
-    if (!isAdmin && !isSuperAdmin && !hasActiveAdminJwtSession()) {
-      const err = 'Access Denied: Only an authorized Admin or Super Admin can add new dishes.';
+    const hasSuperAdminPermission =
+      (isSuperAdmin && isSuperAdminRole(user?.role)) ||
+      hasActiveSuperAdminJwtSession();
+    if (!hasSuperAdminPermission) {
+      const err = 'Access Denied: Only an authorized Super Admin can add new dishes.';
       console.warn(err);
       return { success: false, error: err };
     }
+
+    setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: `Dish: ${item.name}`, message: 'Saving dish...' }));
 
     try {
       const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
 
       const fallbackId = `dish_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
+      const resolvedImage = (item.image || item.image_url || '').trim() || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600';
       const newDishItem: FoodItem = {
         ...item,
         id: (item as any).id || fallbackId,
@@ -3080,8 +3353,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         rating: item.rating ?? 4.8,
         reviewsCount: item.reviewsCount ?? 15,
         prepTime: item.prepTime || 20,
-        image: item.image || item.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600',
-        image_url: item.image || item.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600',
+        image: resolvedImage,
+        image_url: resolvedImage,
         ingredients: item.ingredients || ['Fresh regional ingredients'],
         spiceLevel: item.spiceLevel || 'Medium',
         reviews: item.reviews || [],
@@ -3091,17 +3364,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         created_at: new Date().toISOString()
       };
 
-      // 1. Direct Supabase database insertion
-      try {
-        const payload = mapFoodItemToSupabaseRow(newDishItem);
-        await supabase
-          .from('food_items')
-          .upsert([payload], { onConflict: 'id' });
-      } catch (dbErr: any) {
-        console.warn('Direct Supabase insert notice:', dbErr?.message);
-      }
-
-      // 2. Server API persistence (authoritative check)
+      // Server API persistence (authoritative database write verification)
       const apiRes = await fetch('/api/admin/dishes', {
         method: 'POST',
         headers: {
@@ -3114,97 +3377,337 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!apiRes.ok || apiJson?.success === false) {
         const errMsg = apiJson?.error || `Failed to save dish to server (HTTP ${apiRes.status}).`;
         setFoodError(errMsg);
+        setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: `Dish: ${item.name}`, message: errMsg }));
         return { success: false, error: errMsg };
       }
 
-      const savedDish = apiJson?.item ? { ...newDishItem, ...apiJson.item } : newDishItem;
+      const serverSaved = apiJson?.dish || apiJson?.item;
+      const savedDish: FoodItem = serverSaved
+        ? {
+            ...newDishItem,
+            ...serverSaved,
+            image: serverSaved.image || serverSaved.image_url || newDishItem.image,
+            image_url: serverSaved.image_url || serverSaved.image || newDishItem.image_url,
+          }
+        : newDishItem;
 
-      // 3. Update state and broadcast instant realtime event across all customer screens
-      setFoodCatalogList(prev => [savedDish, ...prev.filter(d => String(d.id) !== String(savedDish.id))]);
+      // Update state & persist cache only AFTER confirmed save
+      setFoodCatalogList(prev => {
+        const next = [savedDish, ...prev.filter(d => String(d.id) !== String(savedDish.id))];
+        try {
+          localStorage.setItem('nuvvo_cached_food_catalog', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
       broadcastFoodMutation('INSERT', { item: savedDish });
-      addAuditLog('Menu Updated', `Admin/SuperAdmin added dish "${savedDish.name}" (₹${savedDish.price}).`);
+      addAuditLog('Menu Updated', `Super Admin added dish "${savedDish.name}" (₹${savedDish.price}).`);
       setFoodError(null);
+      const savedAt = apiJson?.lastSavedAt || new Date().toISOString();
+      try { localStorage.setItem('nuvvo_last_sync_at', savedAt); } catch {}
+      setCatalogSyncStatus({
+        state: 'saved',
+        lastSavedAt: savedAt,
+        target: `Dish: ${savedDish.name}`,
+        message: 'Saved Successfully',
+        supabaseSynced: Boolean(apiJson?.supabaseSaved)
+      });
       return { success: true, data: savedDish };
     } catch (err: any) {
       console.error('Exception during addFoodItem:', err);
       const errMsg = err?.message || 'Failed to add dish';
       setFoodError(errMsg);
+      setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: `Dish: ${item.name}`, message: errMsg }));
       return { success: false, error: errMsg };
     }
   };
 
-  // Update Food Item: Update in Supabase public.food_items with strict Admin/SuperAdmin guard
+  // Batch Multi-Dish Add (partial failure isolated; zero duplication)
+  const addBatchFoodItems = async (
+    restaurantId: string,
+    items: Array<Omit<FoodItem, 'id' | 'restaurantId'>>,
+    newRestaurant?: Partial<Restaurant>
+  ) => {
+    const hasAdminPerm =
+      (isAdmin && isAdminRole(user?.role)) ||
+      (isSuperAdmin && isSuperAdminRole(user?.role)) ||
+      hasActiveAdminJwtSession();
+    if (!hasAdminPerm) {
+      return {
+        success: false,
+        createdCount: 0,
+        failedCount: items.length,
+        created: [],
+        failed: items.map((d, idx) => ({ index: idx, name: d.name || '', reason: 'Access Denied: Authorized Admin required.' })),
+        error: 'Access Denied: Authorized Admin required.'
+      };
+    }
+
+    setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: `Batch Menu (${items.length})`, message: 'Saving food items...' }));
+
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const resp = await fetch('/api/admin/dishes/batch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ restaurantId, items, newRestaurant })
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok && !Array.isArray(json?.created)) {
+        const errMsg = json?.error || `Failed to save food items (HTTP ${resp.status}).`;
+        setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Batch Menu', message: errMsg }));
+        return {
+          success: false,
+          createdCount: 0,
+          failedCount: items.length,
+          created: [],
+          failed: items.map((d, idx) => ({ index: idx, name: d.name || '', reason: errMsg })),
+          error: errMsg
+        };
+      }
+
+      if (json?.restaurant) {
+        const addedRest: Restaurant = json.restaurant;
+        setRestaurantsList(prev => [addedRest, ...prev.filter(r => String(r.id) !== String(addedRest.id))]);
+        broadcastRestaurantMutation('INSERT', { item: addedRest });
+      }
+
+      const createdDishes: FoodItem[] = Array.isArray(json?.created)
+        ? json.created.map((d: any) => ({
+            ...d,
+            image: d.image || d.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600',
+            image_url: d.image_url || d.image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=600'
+          }))
+        : [];
+
+      if (createdDishes.length > 0) {
+        setFoodCatalogList(prev => {
+          const createdIds = new Set(createdDishes.map(d => String(d.id)));
+          const next = [...createdDishes, ...prev.filter(p => !createdIds.has(String(p.id)))];
+          try {
+            localStorage.setItem('nuvvo_cached_food_catalog', JSON.stringify(next));
+          } catch {}
+          return next;
+        });
+        createdDishes.forEach(d => broadcastFoodMutation('INSERT', { item: d }));
+        addAuditLog('Batch Menu Added', `Admin added ${createdDishes.length} dish(es) to restaurant.`);
+      }
+
+      const savedAt = new Date().toISOString();
+      setCatalogSyncStatus({
+        state: 'saved',
+        lastSavedAt: savedAt,
+        target: `Batch Menu (${createdDishes.length} saved)`,
+        message: `${createdDishes.length} saved`,
+        supabaseSynced: true
+      });
+
+      return {
+        success: Boolean(json?.success ?? createdDishes.length > 0),
+        createdCount: Number(json?.createdCount ?? createdDishes.length),
+        failedCount: Number(json?.failedCount ?? (Array.isArray(json?.failed) ? json.failed.length : 0)),
+        created: createdDishes,
+        failed: Array.isArray(json?.failed) ? json.failed : [],
+        restaurant: json?.restaurant
+      };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Network error while saving batch items.';
+      setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Batch Menu', message: errMsg }));
+      return {
+        success: false,
+        createdCount: 0,
+        failedCount: items.length,
+        created: [],
+        failed: items.map((d, idx) => ({ index: idx, name: d.name || '', reason: errMsg })),
+        error: errMsg
+      };
+    }
+  };
+
+  // Transfer food items between restaurants (preserves dish IDs, prices, and past orders)
+  const transferFoodItems = async (params: {
+    dishIds: string[];
+    targetRestaurantId?: string;
+    newRestaurant?: Partial<Restaurant>;
+  }): Promise<{
+    success: boolean;
+    transferredCount?: number;
+    targetRestaurant?: Restaurant;
+    error?: string;
+  }> => {
+    const hasAdminPerm =
+      (isAdmin && isAdminRole(user?.role)) ||
+      (isSuperAdmin && isSuperAdminRole(user?.role)) ||
+      hasActiveAdminJwtSession();
+    if (!hasAdminPerm) {
+      return { success: false, error: 'Access Denied: Authorized Admin required to transfer food items.' };
+    }
+
+    setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: 'Transfer Items', message: 'Transferring dishes...' }));
+
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const resp = await fetch('/api/admin/dishes/transfer', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify(params)
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || !json?.success) {
+        const errMsg = json?.error || `Failed to transfer items (HTTP ${resp.status}).`;
+        setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Transfer Items', message: errMsg }));
+        return { success: false, error: errMsg };
+      }
+
+      const destRest: Restaurant | undefined = json.targetRestaurant;
+      if (destRest) {
+        setRestaurantsList(prev => {
+          const exists = prev.some(r => String(r.id) === String(destRest.id));
+          const next = exists ? prev.map(r => (String(r.id) === String(destRest.id) ? { ...r, ...destRest } : r)) : [destRest, ...prev];
+          try {
+            localStorage.setItem('nuvvo_restaurants', JSON.stringify(next));
+          } catch {}
+          return next;
+        });
+      }
+
+      const idSet = new Set<string>((json.transferredIds || params.dishIds).map((id: any) => String(id)));
+      const destId = destRest?.id || params.targetRestaurantId || '';
+      if (destId && idSet.size > 0) {
+        setFoodCatalogList(prev => {
+          const next = prev.map(item =>
+            idSet.has(String(item.id)) ? { ...item, restaurantId: destId } : item
+          );
+          try {
+            localStorage.setItem('nuvvo_cached_food_catalog', JSON.stringify(next));
+          } catch {}
+          return next;
+        });
+        Array.from(idSet).forEach(did => broadcastFoodMutation('UPDATE', { id: did, updatedFields: { restaurantId: destId } }));
+      }
+
+      addAuditLog('Food Items Transferred', `Admin transferred ${idSet.size} dish(es) to "${destRest?.name || destId}".`);
+      const savedAt = new Date().toISOString();
+      setCatalogSyncStatus({
+        state: 'saved',
+        lastSavedAt: savedAt,
+        target: 'Food Transfer',
+        message: 'Transferred Successfully',
+        supabaseSynced: true
+      });
+      return {
+        success: true,
+        transferredCount: Number(json.transferredCount || idSet.size),
+        targetRestaurant: destRest
+      };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Network error while transferring food items.';
+      setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Transfer Items', message: errMsg }));
+      return { success: false, error: errMsg };
+    }
+  };
+
+  // Update Food Item: Update in Supabase public.food_items with strict Super Admin guard
   const updateFoodItem = async (id: string, updatedFields: Partial<FoodItem>): Promise<{ success: boolean; data?: FoodItem; error?: string }> => {
-    // Strict RBAC: Only Admin or Super Admin can modify dishes
-    if (!isAdmin && !isSuperAdmin && !hasActiveAdminJwtSession()) {
-      const err = 'Access Denied: Only an authorized Admin or Super Admin can modify dishes.';
+    // Strict RBAC: Only Super Admin can modify dishes
+    const hasSuperAdminPermission =
+      (isSuperAdmin && isSuperAdminRole(user?.role)) ||
+      hasActiveSuperAdminJwtSession();
+    if (!hasSuperAdminPermission) {
+      const err = 'Access Denied: Only an authorized Super Admin can modify dishes.';
       console.warn(err);
       return { success: false, error: err };
     }
 
+    setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: 'Dish Update', message: 'Saving dish changes...' }));
     try {
       const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
 
-      // 1. Direct Supabase database update
-      try {
-        const payload: Record<string, any> = {};
-        if (updatedFields.name !== undefined) payload.name = String(updatedFields.name).trim();
-        if (updatedFields.description !== undefined) payload.description = String(updatedFields.description).trim();
-        if (updatedFields.price !== undefined) payload.price = Number(updatedFields.price);
-        if (updatedFields.category !== undefined) payload.category = String(updatedFields.category).trim();
-        if (updatedFields.subcategory !== undefined) payload.subcategory = String(updatedFields.subcategory).trim();
-        if (updatedFields.image !== undefined || updatedFields.image_url !== undefined) {
-          payload.image_url = updatedFields.image_url || updatedFields.image;
-        }
-        if (updatedFields.isAvailable !== undefined || updatedFields.is_available !== undefined) {
-          payload.is_available = updatedFields.is_available !== undefined ? Boolean(updatedFields.is_available) : Boolean(updatedFields.isAvailable);
-        }
-        if (updatedFields.vegIndicator !== undefined) {
-          payload.veg_indicator = updatedFields.vegIndicator === VegIndicator.VEG ? 'Veg' : 'NonVeg';
-        }
-
-        if (Object.keys(payload).length > 0) {
-          await supabase
-            .from('food_items')
-            .update(payload)
-            .eq('id', id);
-        }
-      } catch (dbErr: any) {
-        console.warn('Direct Supabase update notice:', dbErr?.message);
+      // Sanitize fields so omitted/blank image never wipes an existing dish image
+      const sanitizedFields: Partial<FoodItem> = { ...updatedFields };
+      const candidateImg = typeof sanitizedFields.image === 'string'
+        ? sanitizedFields.image.trim()
+        : typeof sanitizedFields.image_url === 'string'
+        ? sanitizedFields.image_url.trim()
+        : undefined;
+      if (!candidateImg) {
+        delete sanitizedFields.image;
+        delete sanitizedFields.image_url;
+      } else {
+        sanitizedFields.image = candidateImg;
+        sanitizedFields.image_url = candidateImg;
       }
 
-      // 2. Server API update (authoritative check)
+      // Server API update (authoritative DB verification BEFORE modifying local state)
       const apiRes = await fetch(`/api/admin/dishes/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
-        body: JSON.stringify(updatedFields)
+        body: JSON.stringify(sanitizedFields)
       });
       const apiJson = await apiRes.json().catch(() => null);
       if (!apiRes.ok || apiJson?.success === false) {
         const errMsg = apiJson?.error || `Failed to update dish (HTTP ${apiRes.status}).`;
         setFoodError(errMsg);
+        setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Dish Update', message: errMsg }));
         return { success: false, error: errMsg };
       }
 
-      // 3. Update local state and broadcast instant realtime update to all customer devices
-      setFoodCatalogList(prev => prev.map(item => {
-        if (String(item.id) === String(id)) {
-          return { ...item, ...updatedFields };
-        }
-        return item;
-      }));
+      const serverDish = apiJson?.dish || apiJson?.item;
+      const mergedFields: Partial<FoodItem> = {
+        ...sanitizedFields,
+        ...(serverDish || {}),
+      };
+      if (!mergedFields.image && !mergedFields.image_url) {
+        delete mergedFields.image;
+        delete mergedFields.image_url;
+      }
 
-      broadcastFoodMutation('UPDATE', { id, updatedFields });
-      addAuditLog('Menu Updated', `Admin/SuperAdmin updated dish ID ${id}.`);
+      let updatedDishRecord: FoodItem | undefined;
+      setFoodCatalogList(prev => {
+        const next = prev.map(item => {
+          if (String(item.id) === String(id)) {
+            updatedDishRecord = {
+              ...item,
+              ...mergedFields,
+              image: mergedFields.image || item.image,
+              image_url: mergedFields.image_url || mergedFields.image || item.image_url,
+            };
+            return updatedDishRecord;
+          }
+          return item;
+        });
+        try {
+          localStorage.setItem('nuvvo_cached_food_catalog', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      broadcastFoodMutation('UPDATE', { id, updatedFields: mergedFields });
+      addAuditLog('Menu Updated', `Super Admin updated dish ID ${id}.`);
       setFoodError(null);
-      return { success: true };
+      const savedAt = apiJson?.lastSavedAt || new Date().toISOString();
+      try { localStorage.setItem('nuvvo_last_sync_at', savedAt); } catch {}
+      setCatalogSyncStatus({
+        state: 'saved',
+        lastSavedAt: savedAt,
+        target: `Dish: ${updatedDishRecord?.name || id}`,
+        message: 'Saved Successfully',
+        supabaseSynced: Boolean(apiJson?.supabaseSaved)
+      });
+      return { success: true, data: updatedDishRecord };
     } catch (err: any) {
       console.error('Exception during updateFoodItem:', err);
       const errMsg = err?.message || 'Failed to update dish';
       setFoodError(errMsg);
+      setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Dish Update', message: errMsg }));
       return { success: false, error: errMsg };
     }
   };
@@ -3221,20 +3724,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, error: err };
     }
 
+    setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: 'Delete Dish', message: 'Removing dish...' }));
+
     try {
       const token = getStoredAuthToken() || (await getActiveAuthToken()) || localStorage.getItem('nuvvo_admin_session_token') || localStorage.getItem('session_token') || '';
 
-      // 1. Direct Supabase deletion
-      try {
-        await supabase
-          .from('food_items')
-          .delete()
-          .eq('id', id);
-      } catch (dbErr: any) {
-        console.warn('Direct Supabase delete notice:', dbErr?.message);
-      }
-
-      // 2. Server API deletion (authoritative check)
       const headers: Record<string, string> = {
         'Content-Type': 'application/json'
       };
@@ -3258,10 +3752,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!res.ok || json?.success === false) {
         const errMsg = json?.error || `Failed to delete dish (HTTP ${res.status}).`;
         setFoodError(errMsg);
+        setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Delete Dish', message: errMsg }));
         return { success: false, error: errMsg };
       }
 
-      // 3. Persist deleted ID in localStorage only after verified deletion
+      try {
+        await supabase
+          .from('food_items')
+          .delete()
+          .eq('id', id);
+      } catch {}
+
       try {
         const storedDeleted = safeParse<string[]>('nuvvo_deleted_dish_ids', []);
         if (!storedDeleted.includes(String(id))) {
@@ -3270,99 +3771,214 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       } catch {}
 
-      // 4. Update state and broadcast removal across all customer screens
       setFoodCatalogList(prev => {
         const filtered = prev.filter(item => String(item.id) !== String(id));
         try {
-          localStorage.setItem('nuvo_cached_food_catalog', JSON.stringify(filtered));
+          localStorage.setItem('nuvvo_cached_food_catalog', JSON.stringify(filtered));
         } catch {}
         return filtered;
       });
       broadcastFoodMutation('DELETE', { id });
       addAuditLog('Menu Updated', `Admin/SuperAdmin permanently deleted dish ID ${id}.`);
       setFoodError(null);
+      const savedAt = json?.lastSavedAt || new Date().toISOString();
+      try { localStorage.setItem('nuvvo_last_sync_at', savedAt); } catch {}
+      setCatalogSyncStatus({
+        state: 'saved',
+        lastSavedAt: savedAt,
+        target: 'Dish Deletion',
+        message: 'Deleted & Synced',
+        supabaseSynced: Boolean(json?.supabaseDeleted)
+      });
       return { success: true };
     } catch (err: any) {
       console.error('Exception during deleteFoodItem:', err);
       const errMsg = err?.message || 'Failed to delete dish';
       setFoodError(errMsg);
+      setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Delete Dish', message: errMsg }));
       return { success: false, error: errMsg };
     }
   };
 
-  // Seed default preloaded dishes to Supabase public.food_items
-  const seedDishesToSupabase = async (): Promise<{ success: boolean; count?: number; message?: string; error?: string }> => {
-    const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+  // Category CRUD (Super Admin Only — NEVER deletes or modifies food items)
+  const addCategoryConfig = async (cat: { name: string; image?: string; displayOrder?: number; isVisible?: boolean }): Promise<{ success: boolean; data?: FoodCategoryConfig; error?: string }> => {
+    const hasSuperAdminPermission =
+      (isSuperAdmin && isSuperAdminRole(user?.role)) ||
+      hasActiveSuperAdminJwtSession();
+    if (!hasSuperAdminPermission) {
+      return { success: false, error: 'Access Denied: Only Super Admin can manage food categories.' };
+    }
 
-    setFoodLoading(true);
+    setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: `Category: ${cat.name}`, message: 'Saving category...' }));
     try {
-      const res = await fetch('/api/admin/dishes/seed', {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const res = await fetch('/api/admin/categories', {
         method: 'POST',
         headers: {
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        }
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify(cat)
       });
-
       const json = await res.json().catch(() => null);
       if (!res.ok || json?.success === false) {
-        const errMsg = json?.error || `Failed to seed dishes (HTTP ${res.status}).`;
-        setFoodError(errMsg);
+        const errMsg = json?.error || `Failed to save category (HTTP ${res.status}).`;
+        setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: `Category: ${cat.name}`, message: errMsg }));
         return { success: false, error: errMsg };
       }
-      await fetchSupabaseCatalog();
-      addAuditLog('Menu Seeded', `Successfully synchronized ${json?.count || 28} dishes with catalog.`);
-      setFoodError(null);
-      return { success: true, count: json?.count || 28, message: json?.message || 'Seeded successfully' };
+      const nextCats: FoodCategoryConfig[] = Array.isArray(json?.categories) ? json.categories : [...categoriesList, json.category];
+      setCategoriesList(nextCats);
+      try { localStorage.setItem('nuvvo_cached_categories', JSON.stringify(nextCats)); } catch {}
+      broadcastCategoriesMutation(nextCats);
+      const savedAt = json?.lastSavedAt || new Date().toISOString();
+      try { localStorage.setItem('nuvvo_last_sync_at', savedAt); } catch {}
+      setCatalogSyncStatus({
+        state: 'saved',
+        lastSavedAt: savedAt,
+        target: `Category: ${cat.name}`,
+        message: 'Saved Successfully',
+        supabaseSynced: Boolean(json?.supabaseSynced)
+      });
+      return { success: true, data: json.category };
     } catch (err: any) {
-      const errMsg = err?.message || 'Network error while seeding dishes.';
-      setFoodError(errMsg);
+      const errMsg = err?.message || 'Network error while saving category.';
+      setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: `Category: ${cat.name}`, message: errMsg }));
       return { success: false, error: errMsg };
-    } finally {
-      setFoodLoading(false);
+    }
+  };
+
+  const updateCategoryConfig = async (id: string, fields: Partial<FoodCategoryConfig>): Promise<{ success: boolean; data?: FoodCategoryConfig; error?: string }> => {
+    const hasSuperAdminPermission =
+      (isSuperAdmin && isSuperAdminRole(user?.role)) ||
+      hasActiveSuperAdminJwtSession();
+    if (!hasSuperAdminPermission) {
+      return { success: false, error: 'Access Denied: Only Super Admin can modify food categories.' };
+    }
+
+    setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: 'Category Update', message: 'Saving category...' }));
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const res = await fetch(`/api/admin/categories/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify(fields)
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || json?.success === false) {
+        const errMsg = json?.error || `Failed to update category (HTTP ${res.status}).`;
+        setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Category Update', message: errMsg }));
+        return { success: false, error: errMsg };
+      }
+      const nextCats: FoodCategoryConfig[] = Array.isArray(json?.categories)
+        ? json.categories
+        : categoriesList.map(c => (c.id === id ? { ...c, ...fields } : c));
+      setCategoriesList(nextCats);
+      try { localStorage.setItem('nuvvo_cached_categories', JSON.stringify(nextCats)); } catch {}
+      broadcastCategoriesMutation(nextCats);
+      const savedAt = json?.lastSavedAt || new Date().toISOString();
+      try { localStorage.setItem('nuvvo_last_sync_at', savedAt); } catch {}
+      setCatalogSyncStatus({
+        state: 'saved',
+        lastSavedAt: savedAt,
+        target: `Category: ${json?.category?.name || id}`,
+        message: 'Saved Successfully',
+        supabaseSynced: Boolean(json?.supabaseSynced)
+      });
+      return { success: true, data: json?.category };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Network error while updating category.';
+      setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Category Update', message: errMsg }));
+      return { success: false, error: errMsg };
+    }
+  };
+
+  const deleteCategoryConfig = async (id: string): Promise<{ success: boolean; error?: string }> => {
+    const hasSuperAdminPermission =
+      (isSuperAdmin && isSuperAdminRole(user?.role)) ||
+      hasActiveSuperAdminJwtSession();
+    if (!hasSuperAdminPermission) {
+      return { success: false, error: 'Access Denied: Only Super Admin can remove food categories.' };
+    }
+
+    setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: 'Category Removal', message: 'Updating categories...' }));
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const res = await fetch(`/api/admin/categories/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        }
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || json?.success === false) {
+        const errMsg = json?.error || `Failed to delete category (HTTP ${res.status}).`;
+        setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Category Removal', message: errMsg }));
+        return { success: false, error: errMsg };
+      }
+      const nextCats: FoodCategoryConfig[] = Array.isArray(json?.categories)
+        ? json.categories
+        : categoriesList.filter(c => c.id !== id);
+      setCategoriesList(nextCats);
+      try { localStorage.setItem('nuvvo_cached_categories', JSON.stringify(nextCats)); } catch {}
+      broadcastCategoriesMutation(nextCats);
+      const savedAt = json?.lastSavedAt || new Date().toISOString();
+      try { localStorage.setItem('nuvvo_last_sync_at', savedAt); } catch {}
+      setCatalogSyncStatus({
+        state: 'saved',
+        lastSavedAt: savedAt,
+        target: 'Category Removal',
+        message: 'Saved (dishes preserved)',
+        supabaseSynced: Boolean(json?.supabaseSynced)
+      });
+      return { success: true };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Network error while deleting category.';
+      setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Category Removal', message: errMsg }));
+      return { success: false, error: errMsg };
     }
   };
 
   // Search query
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Restaurants State (guaranteeing the 13 priority Chirala spots at top)
+  // Restaurants State (uses previously saved persistent list when available; never overrides deletions or renames)
   const [restaurantsList, setRestaurantsList] = useState<Restaurant[]>(() => {
-    let pool: Restaurant[] = [];
-    const chiralaList = generatePreloadedChiralaRestaurants();
+    const deletedRestIds = new Set<string>(safeParse<string[]>('nuvvo_deleted_restaurant_ids', []));
     const stored = localStorage.getItem('nuvvo_restaurants');
-    if (stored) {
+    if (stored && stored !== 'null' && stored !== 'undefined') {
       try {
-        pool = JSON.parse(stored);
-      } catch {
-        pool = [];
-      }
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .filter(r => r && r.id && !deletedRestIds.has(String(r.id)))
+            .map(r => ({
+              ...r,
+              phone: r.phone || '+91 98480 22338',
+              openingTime: r.openingTime || '09:00',
+              closingTime: r.closingTime || '23:00',
+              weeklySchedule: r.weeklySchedule || ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+              holidaySchedule: r.holidaySchedule || [],
+              forceStatus: r.forceStatus || 'auto'
+            }));
+        }
+      } catch {}
     }
-
-    // Always ensure the 13 priority Chirala spots are present, fresh, and pinned at the top
-    const priorityChirala = chiralaList.slice(0, 13);
-    const priorityIds = new Set(priorityChirala.map(p => p.id));
-    const priorityNames = new Set(priorityChirala.map(p => p.name.toLowerCase()));
-    
-    // Filter out older duplicates
-    const remainingPool = pool.filter(r => !priorityIds.has(r.id) && !priorityNames.has(r.name.toLowerCase()));
-    
-    if (remainingPool.length === 0) {
-      const otherChirala = chiralaList.slice(13);
-      pool = [...priorityChirala, ...RESTAURANTS, ...otherChirala];
-    } else {
-      pool = [...priorityChirala, ...remainingPool];
-    }
-
-    // Set scheduling parameters if missing
-    return pool.map(r => ({
-      ...r,
-      phone: r.phone || '+91 98480 22338',
-      openingTime: r.openingTime || '09:00',
-      closingTime: r.closingTime || '23:00',
-      weeklySchedule: r.weeklySchedule || ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
-      holidaySchedule: r.holidaySchedule || [],
-      forceStatus: r.forceStatus || 'auto'
-    }));
+    const chiralaList = generatePreloadedChiralaRestaurants();
+    const initial = [...chiralaList.slice(0, 13), ...RESTAURANTS, ...chiralaList.slice(13)];
+    return initial
+      .filter(r => r && r.id && !deletedRestIds.has(String(r.id)))
+      .map(r => ({
+        ...r,
+        phone: r.phone || '+91 98480 22338',
+        openingTime: r.openingTime || '09:00',
+        closingTime: r.closingTime || '23:00',
+        weeklySchedule: r.weeklySchedule || ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+        holidaySchedule: r.holidaySchedule || [],
+        forceStatus: r.forceStatus || 'auto'
+      }));
   });
 
   useEffect(() => {
@@ -3554,6 +4170,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       weeklySchedule,
       holidaySchedule: holidaySchedule || []
     };
+    const token = getStoredAuthToken();
+    if (token) {
+      fetch(`/api/admin/restaurants/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(updatedFields)
+      }).catch(() => {});
+    }
     setRestaurantsList(prev => prev.map(r => {
       if (r.id === id) {
         return {
@@ -3573,6 +4197,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ) => {
     if (!checkSuperAdminPermission('Update Restaurant Forced Online/Offline Status')) return;
     const targetRest = restaurantsList.find(r => r.id === id);
+    const token = getStoredAuthToken();
+    if (token) {
+      fetch(`/api/admin/restaurants/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ forceStatus })
+      }).catch(() => {});
+    }
     setRestaurantsList(prev => prev.map(r => r.id === id ? { ...r, forceStatus } : r));
     broadcastRestaurantMutation('UPDATE', { id, updatedFields: { forceStatus } });
     
@@ -3594,6 +4226,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!checkSuperAdminPermission('Toggle Restaurant Visibility Status')) return;
     const targetRest = restaurantsList.find(r => r.id === id);
     const nextStatus = targetRest?.isActive === false ? true : false;
+    const token = getStoredAuthToken();
+    if (token) {
+      fetch(`/api/admin/restaurants/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ isActive: nextStatus })
+      }).catch(() => {});
+    }
     setRestaurantsList(prev => prev.map(r => r.id === id ? { ...r, isActive: nextStatus } : r));
     broadcastRestaurantMutation('UPDATE', { id, updatedFields: { isActive: nextStatus } });
     addAuditLog('Vendor Toggled', `Vendor ID ${id} visibility toggled.`);
@@ -3601,6 +4241,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const approveRestaurant = (id: string) => {
     if (!checkSuperAdminPermission('Approve Restaurant Registration')) return;
+    const token = getStoredAuthToken();
+    if (token) {
+      fetch(`/api/admin/restaurants/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ isApproved: true, isActive: true })
+      }).catch(() => {});
+    }
     setRestaurantsList(prev => prev.map(r => r.id === id ? { ...r, isApproved: true, isActive: true } : r));
     broadcastRestaurantMutation('UPDATE', { id, updatedFields: { isApproved: true, isActive: true } });
     addAuditLog('Vendor Approved', `Super Admin approved registration of Vendor ID ${id}.`);
@@ -3648,71 +4296,163 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true, id: newId };
   };
 
-  // Direct Restaurant CRUD with strict Admin/SuperAdmin guard and realtime broadcast
-  const addRestaurant = (restaurant: Restaurant) => {
-    if (!isAdmin && !isSuperAdmin && !hasActiveAdminJwtSession()) {
-      console.warn('Access Denied: Only an authorized Admin or Super Admin can add restaurants.');
-      return;
+  // Direct Restaurant CRUD with strict Super Admin guard, permanent ID preservation, sync tracking & realtime broadcast
+  const addRestaurant = async (restaurant: Restaurant): Promise<{ success: boolean; data?: Restaurant; error?: string }> => {
+    const hasSuperAdminPermission =
+      (isSuperAdmin && isSuperAdminRole(user?.role)) ||
+      hasActiveSuperAdminJwtSession();
+    if (!hasSuperAdminPermission) {
+      const err = 'Access Denied: Only an authorized Super Admin can add restaurants.';
+      console.warn(err);
+      return { success: false, error: err };
     }
-    const token = getStoredAuthToken();
 
-    // Persist to backend server
-    fetch('/api/admin/restaurants', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      },
-      body: JSON.stringify(restaurant)
-    }).catch(() => {});
+    setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: `Restaurant: ${restaurant.name}`, message: 'Saving restaurant...' }));
 
-    setRestaurantsList(prev => {
-      const filtered = prev.filter(r => r.id !== restaurant.id);
-      const next = [restaurant, ...filtered];
-      try {
-        localStorage.setItem('nuvvo_restaurants', JSON.stringify(next));
-      } catch {}
-      return next;
-    });
-    broadcastRestaurantMutation('INSERT', { item: restaurant });
-    triggerPushNotification(
-      `rest_new_${restaurant.id}_${Date.now()}`,
-      'accepted',
-      '🏢 New Restaurant Available!',
-      `"${restaurant.name}" is now live in Chirala!`,
-      false,
-      'customers',
-      restaurant.image
-    );
-    addAuditLog('Restaurant Added', `Super Admin added restaurant "${restaurant.name}".`);
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const res = await fetch('/api/admin/restaurants', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify(restaurant)
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || json?.success === false) {
+        const errMsg = json?.error || `Failed to save restaurant (HTTP ${res.status}).`;
+        setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: `Restaurant: ${restaurant.name}`, message: errMsg }));
+        return {
+          success: false,
+          error: errMsg
+        };
+      }
+
+      const savedRest: Restaurant = json?.restaurant ? { ...restaurant, ...json.restaurant } : restaurant;
+      setRestaurantsList(prev => {
+        const filtered = prev.filter(r => String(r.id) !== String(savedRest.id));
+        const next = [savedRest, ...filtered];
+        try {
+          localStorage.setItem('nuvvo_restaurants', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+      broadcastRestaurantMutation('INSERT', { item: savedRest });
+      triggerPushNotification(
+        `rest_new_${savedRest.id}_${Date.now()}`,
+        'accepted',
+        '🏢 New Restaurant Available!',
+        `"${savedRest.name}" is now live in Chirala!`,
+        false,
+        'customers',
+        savedRest.image
+      );
+      addAuditLog('Restaurant Added', `Super Admin added restaurant "${savedRest.name}" (ID: ${savedRest.id}).`);
+      const savedAt = json?.lastSavedAt || new Date().toISOString();
+      try { localStorage.setItem('nuvvo_last_sync_at', savedAt); } catch {}
+      setCatalogSyncStatus({
+        state: 'saved',
+        lastSavedAt: savedAt,
+        target: `Restaurant: ${savedRest.name}`,
+        message: 'Saved Successfully',
+        supabaseSynced: Boolean(json?.supabaseSynced)
+      });
+      return { success: true, data: savedRest };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Network error while saving restaurant.';
+      setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: `Restaurant: ${restaurant.name}`, message: errMsg }));
+      return {
+        success: false,
+        error: errMsg
+      };
+    }
   };
 
-  const updateRestaurant = (id: string, updatedFields: Partial<Restaurant>) => {
-    if (!isAdmin && !isSuperAdmin && !hasActiveAdminJwtSession()) {
-      console.warn('Access Denied: Only an authorized Admin or Super Admin can modify restaurants.');
-      return;
+  const updateRestaurant = async (id: string, updatedFields: Partial<Restaurant>): Promise<{ success: boolean; data?: Restaurant; error?: string }> => {
+    const hasSuperAdminPermission =
+      (isSuperAdmin && isSuperAdminRole(user?.role)) ||
+      hasActiveSuperAdminJwtSession();
+    if (!hasSuperAdminPermission) {
+      const err = 'Access Denied: Only an authorized Super Admin can modify restaurants.';
+      console.warn(err);
+      return { success: false, error: err };
     }
-    const token = getStoredAuthToken();
 
-    // Persist to backend server
-    fetch(`/api/admin/restaurants/${id}`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      },
-      body: JSON.stringify(updatedFields)
-    }).catch(() => {});
+    setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: 'Restaurant Update', message: 'Saving restaurant...' }));
 
-    setRestaurantsList(prev => {
-      const next = prev.map(r => r.id === id ? { ...r, ...updatedFields } : r);
-      try {
-        localStorage.setItem('nuvvo_restaurants', JSON.stringify(next));
-      } catch {}
-      return next;
-    });
-    broadcastRestaurantMutation('UPDATE', { id, updatedFields });
-    addAuditLog('Restaurant Updated', `Super Admin updated restaurant ID ${id}.`);
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const safePayload: Partial<Restaurant> = { ...updatedFields };
+      delete safePayload.id; // Permanent restaurant_id never changes on edit/rename
+      if (typeof safePayload.image === 'string' && !safePayload.image.trim()) {
+        delete safePayload.image;
+      }
+
+      const res = await fetch(`/api/admin/restaurants/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify(safePayload)
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || json?.success === false) {
+        const errMsg = json?.error || `Failed to update restaurant (HTTP ${res.status}).`;
+        setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Restaurant Update', message: errMsg }));
+        return {
+          success: false,
+          error: errMsg
+        };
+      }
+
+      const serverRest = json?.restaurant;
+      const mergedFields: Partial<Restaurant> = {
+        ...safePayload,
+        ...(serverRest || {}),
+        id
+      };
+
+      let updatedRecord: Restaurant | undefined;
+      setRestaurantsList(prev => {
+        const next = prev.map(r => {
+          if (String(r.id) === String(id)) {
+            updatedRecord = {
+              ...r,
+              ...mergedFields,
+              id: r.id,
+              image: mergedFields.image || r.image
+            };
+            return updatedRecord;
+          }
+          return r;
+        });
+        try {
+          localStorage.setItem('nuvvo_restaurants', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+      broadcastRestaurantMutation('UPDATE', { id, updatedFields: mergedFields });
+      addAuditLog('Restaurant Updated', `Super Admin updated restaurant "${mergedFields.name || id}" (ID: ${id}).`);
+      const savedAt = json?.lastSavedAt || new Date().toISOString();
+      try { localStorage.setItem('nuvvo_last_sync_at', savedAt); } catch {}
+      setCatalogSyncStatus({
+        state: 'saved',
+        lastSavedAt: savedAt,
+        target: `Restaurant: ${updatedRecord?.name || id}`,
+        message: 'Saved Successfully',
+        supabaseSynced: Boolean(json?.supabaseSynced)
+      });
+      return { success: true, data: updatedRecord };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Network error while updating restaurant.';
+      setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Restaurant Update', message: errMsg }));
+      return {
+        success: false,
+        error: errMsg
+      };
+    }
   };
 
   const deleteRestaurant = async (id: string): Promise<{ success: boolean; error?: string }> => {
@@ -3726,6 +4466,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, error: err };
     }
 
+    setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: 'Delete Restaurant', message: 'Removing restaurant...' }));
+
     try {
       const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
 
@@ -3736,11 +4478,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const json = await res.json().catch(() => null);
       if (!res.ok || json?.success === false) {
+        const errMsg = json?.error || `Failed to delete restaurant (HTTP ${res.status}).`;
+        setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Delete Restaurant', message: errMsg }));
         return {
           success: false,
-          error: json?.error || `Failed to delete restaurant (HTTP ${res.status}).`
+          error: errMsg
         };
       }
+
+      try {
+        const storedDeleted = safeParse<string[]>('nuvvo_deleted_restaurant_ids', []);
+        if (!storedDeleted.includes(String(id))) {
+          storedDeleted.push(String(id));
+          localStorage.setItem('nuvvo_deleted_restaurant_ids', JSON.stringify(storedDeleted));
+        }
+      } catch {}
 
       setRestaurantsList(prev => {
         const next = prev.filter(r => r.id !== id);
@@ -3751,11 +4503,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       broadcastRestaurantMutation('DELETE', { id });
       addAuditLog('Restaurant Deleted', `Super Admin permanently removed restaurant ID ${id}.`);
+      const savedAt = json?.lastSavedAt || new Date().toISOString();
+      try { localStorage.setItem('nuvvo_last_sync_at', savedAt); } catch {}
+      setCatalogSyncStatus({
+        state: 'saved',
+        lastSavedAt: savedAt,
+        target: 'Restaurant Deletion',
+        message: 'Removed & Synced',
+        supabaseSynced: Boolean(json?.supabaseSynced)
+      });
       return { success: true };
     } catch (err: any) {
+      const errMsg = err?.message || 'Failed to delete restaurant.';
+      setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Delete Restaurant', message: errMsg }));
       return {
         success: false,
-        error: err?.message || 'Failed to delete restaurant.'
+        error: errMsg
       };
     }
   };
@@ -3799,6 +4562,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setUserScopedItem(user.id, 'fav_rests', favoriteRestaurants);
     }
   }, [favoriteRestaurants, user?.id]);
+
+  useEffect(() => {
+    if (user?.id) {
+      setUserScopedItem(user.id, 'bookmarked_foods', bookmarkedFoods);
+    }
+  }, [bookmarkedFoods, user?.id]);
 
   useEffect(() => {
     if (user?.id) {
@@ -5768,6 +6537,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
+  const toggleBookmarkFood = (foodId: string) => {
+    setBookmarkedFoods(prev =>
+      prev.includes(foodId) ? prev.filter(id => id !== foodId) : [...prev, foodId]
+    );
+  };
+
   // Cart operations
   const addToCart = (food: FoodItem, selectedCustomizations = {}) => {
     if (food.isAvailable === false || food.is_available === false) {
@@ -5836,6 +6611,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (coupon.isActive === false) {
       return { success: false, message: 'This promotional code is currently paused by the store.' };
     }
+    if (coupon.startDate) {
+      const start = new Date(`${coupon.startDate}T00:00:00`);
+      if (!isNaN(start.getTime()) && start.getTime() > Date.now()) {
+        return { success: false, message: `Promo code ${coupon.code} starts on ${coupon.startDate}.` };
+      }
+    }
     if (coupon.expiryDate) {
       const exp = new Date(`${coupon.expiryDate}T23:59:59`);
       if (!isNaN(exp.getTime()) && exp.getTime() < Date.now()) {
@@ -5844,6 +6625,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     if (typeof coupon.maxUses === 'number' && coupon.maxUses > 0 && (coupon.usedCount || 0) >= coupon.maxUses) {
       return { success: false, message: `Promo code ${coupon.code} has reached its maximum redemption limit.` };
+    }
+    if (Array.isArray(coupon.applicableRestaurantIds) && coupon.applicableRestaurantIds.length > 0 && cart.length > 0) {
+      const cartRestIds = Array.from(new Set(cart.map(c => c.foodItem?.restaurantId).filter(Boolean) as string[]));
+      if (cartRestIds.length > 0 && !cartRestIds.some(rid => coupon.applicableRestaurantIds!.includes(rid))) {
+        return { success: false, message: `Promo code ${coupon.code} is not valid for the selected restaurant.` };
+      }
     }
     const cartSubtotal = cart.reduce((sum, item) => sum + (item.foodItem.discountPrice || item.foodItem.price) * item.quantity, 0);
     if (cartSubtotal < coupon.minOrder) {
@@ -5906,7 +6693,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let discount = 0;
     if (appliedCoupon) {
       if (appliedCoupon.discountType === 'percentage') {
-        discount = Math.min(100, Math.round(subtotal * (appliedCoupon.value / 100)));
+        const rawPct = Math.round(subtotal * (appliedCoupon.value / 100));
+        const cap = Number(appliedCoupon.maxDiscount);
+        discount = cap > 0 ? Math.min(cap, rawPct) : Math.min(subtotal, rawPct);
       } else {
         discount = Math.min(subtotal, appliedCoupon.value);
       }
@@ -7097,6 +7886,62 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const handleOrderScopeArchival = async (
+    scope: 'report' | 'territory',
+    archive: boolean,
+    orderIds: string[]
+  ): Promise<{ success: boolean; updatedIds?: string[]; error?: string }> => {
+    const cleanIds = Array.from(new Set((orderIds || []).map(id => String(id || '').trim()).filter(Boolean)));
+    if (cleanIds.length === 0) {
+      return { success: false, error: 'Please select at least one order record.' };
+    }
+    if (!user || !isAdmin || !isAdminRole(user.role) || !hasActiveAdminJwtSession()) {
+      return { success: false, error: 'Unauthorized: Authorized Admin session required.' };
+    }
+    try {
+      const token = (await getActiveAuthToken()) || getStoredAuthToken();
+      const endpoint = `/api/admin/orders/${scope}-${archive ? 'archive' : 'restore'}`;
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ orderIds: cleanIds })
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || !json?.success) {
+        return { success: false, error: json?.error || `Failed to update ${scope} view (HTTP ${resp.status}).` };
+      }
+      const idSet = new Set<string>(json.updatedIds || cleanIds);
+      const flagField = scope === 'report' ? 'reportArchived' : 'territoryArchived';
+      const atField = scope === 'report' ? 'reportArchivedAt' : 'territoryArchivedAt';
+      setOrders(prev =>
+        prev.map(o =>
+          idSet.has(o.id)
+            ? {
+                ...o,
+                [flagField]: archive,
+                [atField]: archive ? new Date().toISOString() : undefined
+              }
+            : o
+        )
+      );
+      addAuditLog(
+        `${scope === 'report' ? 'Sales Report' : 'Territory Console'} ${archive ? 'Archived' : 'Restored'}`,
+        `Admin ${archive ? 'archived' : 'restored'} ${idSet.size} order(s) from ${scope} view.`
+      );
+      return { success: true, updatedIds: Array.from(idSet) };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error while updating records.' };
+    }
+  };
+
+  const archiveReportOrders = (orderIds: string[]) => handleOrderScopeArchival('report', true, orderIds);
+  const restoreReportOrders = (orderIds: string[]) => handleOrderScopeArchival('report', false, orderIds);
+  const archiveTerritoryOrders = (orderIds: string[]) => handleOrderScopeArchival('territory', true, orderIds);
+  const restoreTerritoryOrders = (orderIds: string[]) => handleOrderScopeArchival('territory', false, orderIds);
+
   // Tracking Simulation loop
   useEffect(() => {
     if (!activeTrackingOrder) {
@@ -7744,7 +8589,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     drivingLicense: string = '',
     avatar: string = '',
     isApproved: boolean = true,
-    monthlySalary: number = 15000
+    monthlySalary: number = 15000,
+    serviceArea: string = '',
+    joiningDate: string = ''
   ) => {
     if (!isAdmin && !isSuperAdmin) {
       alert('Access Denied: Only authorized Admin or Super Admin can manage delivery partners.');
@@ -7752,13 +8599,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const defaultAvatar = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80';
     const statusVal = isApproved ? 'Available' : 'Registration Pending';
+    const resolvedArea = serviceArea || address || 'Chirala Central';
+    const resolvedJoinDate = joiningDate || new Date().toISOString().split('T')[0];
     
     const newPartner: DeliveryPartnerProfile = {
       id: `partner_${Date.now()}`,
       name,
       phone,
       whatsAppPhone: whatsAppPhone || phone,
-      address: address || 'Chirala Bazaar, AP',
+      address: address || resolvedArea,
+      serviceArea: resolvedArea,
+      joiningDate: resolvedJoinDate,
       vehicleType,
       bikeNumber: bikeNumber || `AP ${10 + Math.floor(Math.random() * 30)} XX ${1000 + Math.floor(Math.random() * 9000)}`,
       aadhaar: aadhaar || `${1000 + Math.floor(Math.random() * 9000)}-${1000 + Math.floor(Math.random() * 9000)}-${1000 + Math.floor(Math.random() * 9000)}`,
@@ -8022,6 +8873,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
+  const updateOrderDeliveryPartner = async (orderId: string, partnerId: string): Promise<boolean> => {
+    const ok = assignOrderToDeliveryPartner(orderId, partnerId);
+    if (!ok) return false;
+    const partner = deliveryPartners.find(p => p.id === partnerId);
+    if (partner) {
+      try {
+        const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+        await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
+          body: JSON.stringify({
+            deliveryPartnerId: partner.id,
+            deliveryPartnerName: partner.name,
+            deliveryPartnerPhone: partner.phone,
+            deliveryPartnerStatus: 'Assigned'
+          })
+        }).catch(() => {});
+      } catch {}
+    }
+    return true;
+  };
+
   const resetAdminData = async (scope: 'all_admin_data' | 'catalog' | 'delivery_partners' = 'all_admin_data'): Promise<{ success: boolean; message: string }> => {
     if (!isAdmin && !isSuperAdmin) {
       return { success: false, message: 'Access Denied: Administrative role authorization required.' };
@@ -8262,14 +9138,64 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.open(whatsappUrl, '_blank');
   };
 
-  // Coupon & Promo Manager (Admin-only)
+  // Coupon & Promo Manager (Admin-only, backend-persisted)
   const addNewCoupon = (coupon: Coupon) => {
     if (!isStrictAdminSession()) {
       console.warn('Access Denied: Only authorized Admin can add promo coupons.');
       return;
     }
-    setCouponsList(prev => [...prev.filter(c => c.code.toUpperCase() !== coupon.code.toUpperCase()), { isActive: true, usedCount: 0, ...coupon }]);
-    addAuditLog('Coupon Added', `Systemic discount register updated with active coupon code: ${coupon.code}`);
+    const normalizedCoupon: Coupon = {
+      isActive: true,
+      usedCount: 0,
+      ...coupon,
+      code: coupon.code.trim().toUpperCase()
+    };
+    setCouponsList(prev => [
+      ...prev.filter(c => c.code.toUpperCase() !== normalizedCoupon.code),
+      normalizedCoupon
+    ]);
+    const token = getStoredAuthToken();
+    if (token) {
+      fetch('/api/admin/coupons', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(normalizedCoupon)
+      })
+        .then(r => (r.ok ? r.json() : null))
+        .then(d => {
+          if (d?.success && Array.isArray(d.coupons)) setCouponsList(d.coupons);
+        })
+        .catch(() => {});
+    }
+    addAuditLog('Coupon Added', `Promo coupon register updated with active coupon code: ${normalizedCoupon.code}`);
+  };
+
+  const updateCoupon = async (originalCode: string, updated: Coupon): Promise<{ success: boolean; error?: string }> => {
+    if (!isStrictAdminSession()) {
+      return { success: false, error: 'Access Denied: Only authorized Admin can update promo coupons.' };
+    }
+    const cleanOrig = originalCode.trim().toUpperCase();
+    const cleanNext: Coupon = { ...updated, code: updated.code.trim().toUpperCase() };
+    setCouponsList(prev => {
+      const others = prev.filter(c => c.code.toUpperCase() !== cleanOrig && c.code.toUpperCase() !== cleanNext.code);
+      return [cleanNext, ...others];
+    });
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const resp = await fetch(`/api/admin/coupons/${encodeURIComponent(cleanOrig)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify(cleanNext)
+      });
+      const json = await resp.json().catch(() => null);
+      if (resp.ok && json?.success && Array.isArray(json.coupons)) {
+        setCouponsList(json.coupons);
+      }
+      addAuditLog('Coupon Updated', `Updated coupon voucher: ${cleanNext.code}`);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Failed to update coupon' };
+    }
   };
 
   const deleteCoupon = (code: string) => {
@@ -8277,8 +9203,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.warn('Access Denied: Only authorized Admin can delete promo coupons.');
       return;
     }
-    setCouponsList(prev => prev.filter(c => c.code.toUpperCase() !== code.toUpperCase()));
-    addAuditLog('Coupon Deleted', `Removed systemic coupon voucher: ${code}`);
+    const cleanCode = code.trim().toUpperCase();
+    setCouponsList(prev => prev.filter(c => c.code.toUpperCase() !== cleanCode));
+    const token = getStoredAuthToken();
+    if (token) {
+      fetch(`/api/admin/coupons/${encodeURIComponent(cleanCode)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` }
+      })
+        .then(r => (r.ok ? r.json() : null))
+        .then(d => {
+          if (d?.success && Array.isArray(d.coupons)) setCouponsList(d.coupons);
+        })
+        .catch(() => {});
+    }
+    addAuditLog('Coupon Deleted', `Removed coupon voucher: ${cleanCode}`);
   };
 
   const toggleCouponActive = (code: string) => {
@@ -8286,10 +9225,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.warn('Access Denied: Only authorized Admin can modify promo coupons.');
       return;
     }
+    const cleanCode = code.trim().toUpperCase();
+    const existing = couponsList.find(c => c.code.toUpperCase() === cleanCode);
+    const nextActive = existing ? existing.isActive === false : true;
     setCouponsList(prev =>
-      prev.map(c => (c.code.toUpperCase() === code.toUpperCase() ? { ...c, isActive: c.isActive === false } : c))
+      prev.map(c => (c.code.toUpperCase() === cleanCode ? { ...c, isActive: nextActive } : c))
     );
-    addAuditLog('Coupon Status Toggled', `Toggled active status for coupon voucher: ${code}`);
+    const token = getStoredAuthToken();
+    if (token && existing) {
+      fetch(`/api/admin/coupons/${encodeURIComponent(cleanCode)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ...existing, isActive: nextActive })
+      }).catch(() => {});
+    }
+    addAuditLog('Coupon Status Toggled', `Toggled active status for coupon voucher: ${cleanCode}`);
   };
 
   const clearAllCoupons = () => {
@@ -8297,8 +9247,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.warn('Access Denied: Only authorized Admin can clear promo coupons.');
       return;
     }
+    const codes = couponsList.map(c => c.code);
     setCouponsList([]);
     localStorage.setItem('nuvvo_coupons', JSON.stringify([]));
+    const token = getStoredAuthToken();
+    if (token) {
+      codes.forEach(code => {
+        fetch(`/api/admin/coupons/${encodeURIComponent(code)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` }
+        }).catch(() => {});
+      });
+    }
     addAuditLog('Promos Cleared', 'Admin cleared all active coupon vouchers from circulation.');
   };
 
@@ -8578,24 +9538,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       referralSettings, updateReferralSettings, resetAllReferralPoints, resetUserReferralPoints, adjustUserReferralPoints,
       storePaymentSettings, updateStorePaymentSettings,
       currentAddress, setCurrentAddress,
-      foodCatalog: foodCatalogList, foodLoading, foodError, supabaseConnected, refetchFoodCatalog: fetchSupabaseCatalog, seedDishesToSupabase, addFoodItem, updateFoodItem, deleteFoodItem, restaurants: restaurantsList, addRestaurant, updateRestaurant, deleteRestaurant, searchQuery, setSearchQuery,
-      favoriteFoods, favoriteRestaurants, toggleFavoriteFood, toggleFavoriteRestaurant,
+      foodCatalog: foodCatalogList, foodLoading, foodError, supabaseConnected, refetchFoodCatalog: fetchSupabaseCatalog, addFoodItem, addBatchFoodItems, transferFoodItems, updateFoodItem, deleteFoodItem, categories: categoriesList, fetchCategories, addCategoryConfig, updateCategoryConfig, deleteCategoryConfig, catalogSyncStatus, setCatalogSyncStatus, restaurants: restaurantsList, addRestaurant, updateRestaurant, deleteRestaurant, searchQuery, setSearchQuery,
+      favoriteFoods, favoriteRestaurants, bookmarkedFoods, toggleFavoriteFood, toggleFavoriteRestaurant, toggleBookmarkFood,
       cart, addToCart, removeFromCart, updateCartQuantity, clearCart,
       appliedCoupon, applyCouponCode, removeCouponCode,
       deliveryPartnerTip, setDeliveryPartnerTip,
       orderInstructions, setOrderInstructions,
-      orders, createNewOrder, reorderItems, reorderWithLiveValidation, changeOrderStatus, cancelOrder, removeOrder, clearOrderHistory, refreshOrders, archiveOrderReceipts, restoreOrderReceipts, submitOrderRating, submitDeliveryPartnerRating, updateOrderPaymentStatus,
+      orders, createNewOrder, reorderItems, reorderWithLiveValidation, changeOrderStatus, cancelOrder, removeOrder, clearOrderHistory, refreshOrders, archiveOrderReceipts, restoreOrderReceipts, archiveReportOrders, restoreReportOrders, archiveTerritoryOrders, restoreTerritoryOrders, submitOrderRating, submitDeliveryPartnerRating, updateOrderPaymentStatus,
       activeTrackingOrder, setActiveTrackingOrder, deliveryRouteProgress,
       deliveryPartner, registerAsPartner, partnerOtpVerify, updatePartnerAvailability,
       partnerAcceptOrder, partnerRejectOrder, partnerCompleteDelivery,
       deliveryPartners, addDeliveryPartner, removeDeliveryPartner, toggleDeliveryPartnerAvailability, updateRiderStatus, adminUpdateDeliveryPartner,
-      assignOrderToDeliveryPartner, resetAdminData,
+      assignOrderToDeliveryPartner, updateOrderDeliveryPartner, resetAdminData,
       incentiveSettings, updateIncentiveSettings, approvePayout, requestPayout, addRiderEarningRecord,
       franchiseApplications, submitFranchiseForm, updateFranchiseStatus,
       isAdmin, isSuperAdmin, isSuperAdminAuthenticated, verifySuperAdminOtp, setSuperAdminAuthenticated,
       authenticateSuperAdmin, wipeAllData, clearSystemCache,
       clearStats, seedSampleOrders,
-      couponsList, addNewCoupon, deleteCoupon, toggleCouponActive, clearAllCoupons, resetDefaultCoupons,
+      couponsList, addNewCoupon, updateCoupon, deleteCoupon, toggleCouponActive, clearAllCoupons, resetDefaultCoupons,
       logs, addAuditLog, clearLogs,
       designatedAdmins, toggleAdminPermission, addDesignatedAdmin, deleteDesignatedAdmin,
       toggleRestaurantActiveStatus, approveRestaurant, registerNewRestaurantRequest,
@@ -8672,7 +9632,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }), [
     darkMode, currentPage, selectedFoodItem, pageHistory, currentTheme, cartSuccessAnimation, isOffline,
     user, language, adminLanguage, otpCode, isPasswordRecoveryMode, authRecoveryError, referralSettings, storePaymentSettings,
-    currentAddress, foodCatalogList, foodLoading, foodError, supabaseConnected, restaurantsList, searchQuery,
+    currentAddress, foodCatalogList, foodLoading, foodError, supabaseConnected, categoriesList, catalogSyncStatus, restaurantsList, searchQuery,
     favoriteFoods, favoriteRestaurants, cart, appliedCoupon, deliveryPartnerTip, orderInstructions,
     orders, activeTrackingOrder, deliveryRouteProgress, deliveryPartner, deliveryPartners, incentiveSettings,
     franchiseApplications, isAdmin, isSuperAdmin, isSuperAdminAuthenticated, couponsList, logs,

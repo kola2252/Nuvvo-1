@@ -110,8 +110,8 @@ export default async function handler(req: any, res: any) {
       isAuthorizedAdmin: true,
       phone: maskedPhone,
       maskedPhone,
-      redirectTarget: 'admin',
-      redirectTab: 'settings',
+      redirectTarget: isMaster ? 'super-admin' : 'admin',
+      redirectTab: isMaster ? 'restaurants' : 'settings',
       message: "Administrator credentials and Master Code verified successfully."
     });
   } catch (err: any) {

@@ -13,17 +13,19 @@ import {
   BarChart, Bar, LineChart, Line, Cell
 } from 'recharts';
 import { isSuperAdminRole, normalizeAdminPhoneInput, normalizeAdminPhoneDigits, getStoredAuthToken } from '../config/authConfig';
-import AdminCatalogManager from './AdminCatalogManager';
+import AdminPanel from './AdminPanel';
+import SuperAdminRestaurantMenuManager from './SuperAdminRestaurantMenuManager';
 import AdminEmailTool from './AdminEmailTool';
 import AdminWhatsAppSettings from './AdminWhatsAppSettings';
 import AdminOrderDetailsModal from './AdminOrderDetailsModal';
+import SuperAdminBackupSyncSection from './SuperAdminBackupSyncSection';
 import { 
   ShieldCheck, ShieldAlert, KeyRound, Radio, Trash, RefreshCw, Layers, 
   AlertTriangle, Filter, Search, CheckCircle, XCircle, UserPlus, 
   PhoneCall, Users, Compass, HelpCircle, FileText, Check, Plus, Upload,
   Edit, X, Bike, MapPin, Star, Award, MessageSquare, Phone, TrendingUp, Sparkles, Clock, Lock, AlertCircle,
   Image, Calendar, ArrowUp, ArrowDown, Eye, EyeOff, ArrowUpRight, Download, Percent, Activity, ChevronRight, ChevronDown, Printer, Share2, DollarSign, ShoppingBag, BarChart2, PieChart,
-  IndianRupee, CalendarDays, Wallet, Clipboard, Landmark, LayoutDashboard, Mail, Settings, BellRing
+  IndianRupee, CalendarDays, Wallet, Clipboard, Landmark, LayoutDashboard, Mail, Settings, BellRing, Store, CreditCard, Building
 } from 'lucide-react';
 
 export default function SuperAdminPanel() {
@@ -32,6 +34,7 @@ export default function SuperAdminPanel() {
     logs, clearLogs, wipeAllData, clearSystemCache, restaurants, toggleRestaurantActiveStatus, 
     approveRestaurant, registerNewRestaurantRequest, addFoodItem,
     deliveryPartners, addDeliveryPartner, removeDeliveryPartner, toggleDeliveryPartnerAvailability,
+    adminUpdateDeliveryPartner, updateOrderDeliveryPartner,
     recordStaffSalaryPayment,
     changeOrderStatus, orders, deliveryRouteProgress, activeTrackingOrder, updateOrderPaymentStatus,
     updateRiderStatus, notifications,
@@ -60,12 +63,14 @@ export default function SuperAdminPanel() {
     designatedAdmins, toggleAdminPermission, addDesignatedAdmin, deleteDesignatedAdmin,
     setCurrentPage,
     unreadAdminOrderCount,
+    requestedAdminTab,
     setRequestedAdminTab,
+    focusedAdminOrderId,
     referralSettings, updateReferralSettings, resetAllReferralPoints, resetUserReferralPoints, adjustUserReferralPoints,
     requestAdminSaveConfirmation
   } = useApp();
 
-  // Strict Super Admin Access: role verified securely on server
+  // Strict Admin Access: role verified securely on server
   if (!isSuperAdminRole(user?.role)) {
     return (
       <div id="super-admin-access-denied" className="min-h-screen bg-slate-50 dark:bg-zinc-950 flex flex-col items-center justify-center p-6 text-center pb-24 duration-300">
@@ -73,10 +78,10 @@ export default function SuperAdminPanel() {
           <ShieldAlert className="w-10 h-10" />
         </div>
         <h3 className="text-xl font-black text-rose-600 dark:text-rose-400 uppercase tracking-wider">
-          Super Admin Access Restricted
+          Admin Access Restricted
         </h3>
         <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-sm mt-2.5 leading-relaxed">
-          Access is strictly reserved for authorized Super Administrators. Unauthorized users cannot access this console.
+          Access is strictly reserved for authorized Administrators. Unauthorized users cannot access this console.
         </p>
         <button
           onClick={() => setCurrentPage('account')}
@@ -100,15 +105,73 @@ export default function SuperAdminPanel() {
   );
   
   // Dashboard Tabs
-  const [activeSection, setActiveSection] = useState<'command' | 'vendors' | 'onboard' | 'riders' | 'logs' | 'whatsapp' | 'banners' | 'analytics' | 'operations' | 'campaigns' | 'permissions'>(() => {
+  type SuperAdminSection =
+    | 'restaurants'
+    | 'orders_reports'
+    | 'admin_settings'
+    | 'payments_coupons'
+    | 'franchise'
+    | 'command'
+    | 'vendors'
+    | 'onboard'
+    | 'riders'
+    | 'logs'
+    | 'whatsapp'
+    | 'banners'
+    | 'analytics'
+    | 'operations'
+    | 'campaigns'
+    | 'permissions';
+
+  const [paymentPromoSubTab, setPaymentPromoSubTab] = useState<'payments' | 'coupons'>('payments');
+  const [activeSection, setActiveSection] = useState<SuperAdminSection>(() => {
     try {
       const target = localStorage.getItem('nuvvo_admin_target_tab');
-      if (target === 'command' || target === 'vendors' || target === 'onboard' || target === 'riders' || target === 'logs' || target === 'whatsapp' || target === 'banners' || target === 'analytics' || target === 'operations' || target === 'campaigns' || target === 'permissions') {
-        return target as any;
+      if (target === 'settings' || target === 'admin_settings') return 'admin_settings';
+      if (target === 'analytics' || target === 'orders_reports') return 'orders_reports';
+      if (target === 'payments' || target === 'coupons' || target === 'payments_coupons') return 'payments_coupons';
+      if (target === 'catalog' || target === 'restaurants') return 'restaurants';
+      if (
+        target === 'command' ||
+        target === 'vendors' ||
+        target === 'onboard' ||
+        target === 'riders' ||
+        target === 'franchise' ||
+        target === 'logs' ||
+        target === 'whatsapp' ||
+        target === 'banners' ||
+        target === 'operations' ||
+        target === 'campaigns' ||
+        target === 'permissions'
+      ) {
+        return target as SuperAdminSection;
       }
     } catch {}
-    return 'command';
+    return 'restaurants';
   });
+
+  React.useEffect(() => {
+    if (!requestedAdminTab) return;
+    if (requestedAdminTab === 'analytics') setActiveSection('orders_reports');
+    else if (requestedAdminTab === 'settings') setActiveSection('admin_settings');
+    else if (requestedAdminTab === 'payments') {
+      setPaymentPromoSubTab('payments');
+      setActiveSection('payments_coupons');
+    } else if (requestedAdminTab === 'coupons') {
+      setPaymentPromoSubTab('coupons');
+      setActiveSection('payments_coupons');
+    } else if (requestedAdminTab === 'whatsapp') setActiveSection('whatsapp');
+    else if (requestedAdminTab === 'franchise') setActiveSection('franchise');
+    else if (requestedAdminTab === 'catalog') setActiveSection('restaurants');
+    setRequestedAdminTab(null);
+  }, [requestedAdminTab, setRequestedAdminTab]);
+
+  React.useEffect(() => {
+    if (focusedAdminOrderId) {
+      setActiveSection('orders_reports');
+    }
+  }, [focusedAdminOrderId]);
+
   const [whatsappFailedCount, setWhatsappFailedCount] = useState<number>(0);
   const [whatsappFailedFocusTick, setWhatsappFailedFocusTick] = useState<number>(0);
 
@@ -159,6 +222,21 @@ export default function SuperAdminPanel() {
   const [newRiderAvatar, setNewRiderAvatar] = useState('');
   const [newRiderBalance, setNewRiderBalance] = useState('250');
   const [newRiderSalary, setNewRiderSalary] = useState('15000');
+  const [newRiderServiceArea, setNewRiderServiceArea] = useState('Chirala Central');
+  const [newRiderJoiningDate, setNewRiderJoiningDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [editingRiderId, setEditingRiderId] = useState<string | null>(null);
+  const [editRiderForm, setEditRiderForm] = useState({
+    name: '',
+    phone: '',
+    whatsAppPhone: '',
+    serviceArea: '',
+    vehicleType: 'Bike' as 'Bike' | 'Scooter' | 'Cycle' | 'Auto' | 'Other',
+    bikeNumber: '',
+    joiningDate: '',
+    monthlySalary: '15000',
+    status: 'Available' as any
+  });
+  const [riderHubNotice, setRiderHubNotice] = useState<string>('');
   
   const [riderSearch, setRiderSearch] = useState('');
   const [riderFilterStatus, setRiderFilterStatus] = useState<string>('All');
@@ -192,7 +270,7 @@ export default function SuperAdminPanel() {
   const [selectedLiveRider, setSelectedLiveRider] = useState<string | null>(null);
   const [gpsFeedLogs, setGpsFeedLogs] = useState<string[]>(() => [
     `[${new Date().toLocaleTimeString()}] GPS tracking telemetry ready. Current active fleet: 0 delivery boys registered.`,
-    `[${new Date().toLocaleTimeString()}] Awaiting Administrator / Super Admin to onboard delivery boys.`
+    `[${new Date().toLocaleTimeString()}] Awaiting Administrator to onboard delivery boys.`
   ]);
 
   // States for the newly requested Interactive Data Visualization Panel
@@ -397,7 +475,7 @@ export default function SuperAdminPanel() {
         </div>
         <h3 className="text-lg font-black text-rose-600 dark:text-rose-400 uppercase tracking-widest">ACCESS DENIED</h3>
         <p className="text-xs text-zinc-500 max-w-sm mt-2 leading-relaxed">
-          The Super Admin module is exclusively restricted to authorized Super Administrators. Unauthorised terminal access has been logged.
+          The Admin module is exclusively restricted to authorized Administrators. Unauthorised terminal access has been logged.
         </p>
       </div>
     );
@@ -1138,7 +1216,7 @@ export default function SuperAdminPanel() {
             <img src="/nuvvo-logo.png" alt="Nuvvo Logo" className="w-full h-full rounded-full object-contain" referrerPolicy="no-referrer" />
           </div>
           <div>
-            <span className="text-[10px] font-mono bg-white/20 px-2 py-0.5 rounded font-black tracking-wider block w-max uppercase">SUPER ADMIN CONSOLE</span>
+            <span className="text-[10px] font-mono bg-white/20 px-2 py-0.5 rounded font-black tracking-wider block w-max uppercase">ADMIN CONSOLE</span>
             <h2 className="text-sm font-black tracking-tight mt-0.5">EXECUTIVE COMMAND PANEL</h2>
           </div>
         </div>
@@ -1148,8 +1226,7 @@ export default function SuperAdminPanel() {
               type="button"
               data-testid="superadmin-unread-orders-badge"
               onClick={() => {
-                setRequestedAdminTab('analytics');
-                setCurrentPage('admin');
+                setActiveSection('orders_reports');
               }}
               className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 tabular-nums shadow-xs"
             >
@@ -1173,61 +1250,40 @@ export default function SuperAdminPanel() {
               <span className="underline text-rose-300 font-extrabold">Intervene</span>
             </button>
           )}
-          <span className="text-[10px] bg-zinc-950 text-red-400 font-extrabold px-2.5 py-1.5 rounded uppercase font-mono">ROOT DEFY</span>
+          <span className="text-[10px] bg-zinc-950 text-red-400 font-extrabold px-2.5 py-1.5 rounded uppercase font-mono">UNIFIED ADMIN DASHBOARD</span>
         </div>
       </div>
 
       <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-4">
         
-        {/* MULTI-ROLE PORTAL BRIDGES (TOP PLACE IN SUPER ADMIN CHAMBER) */}
+        {/* ECOSYSTEM APP VIEWS */}
         <div id="super-admin-portal-bridges" className="bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-3xl p-4 shadow-sm space-y-3">
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-black text-zinc-950 dark:text-zinc-50 tracking-tight uppercase flex items-center gap-1.5">
-              <Settings className="w-4 h-4 text-red-500" /> Multi-Role Portal Bridges
+              <Settings className="w-4 h-4 text-red-500" /> Ecosystem App Views
             </h4>
             <span className="text-[9px] bg-red-500/10 text-red-600 dark:text-red-400 font-black px-2 py-0.5 rounded-full font-mono uppercase">
-              Super Admin Chamber
+              Unified Admin Control
             </span>
           </div>
-          <p className="text-[10px] text-zinc-400 leading-snug">
-            Instantly transition your UI view into different sections of the Nuvvo Ecosystem below:
-          </p>
           
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
+          <div className="grid grid-cols-2 gap-2.5 text-center text-xs">
             <button 
               type="button"
               onClick={() => setCurrentPage('home')}
-              className="p-3 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:hover:bg-emerald-900/40 border border-emerald-200/70 dark:border-emerald-800/40 text-emerald-700 dark:text-emerald-300 rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer transition active:scale-95 flex flex-col items-center gap-1 shadow-2xs"
+              className="p-3 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:hover:bg-emerald-900/40 border border-emerald-200/70 dark:border-emerald-800/40 text-emerald-700 dark:text-emerald-300 rounded-2xl font-black uppercase tracking-wider text-[10px] cursor-pointer transition active:scale-95 flex flex-col items-center gap-1 shadow-2xs"
             >
               <span className="text-base">🛍️</span>
-              <span>Customer</span>
-            </button>
-
-            <button 
-              type="button"
-              onClick={() => setCurrentPage('partner')}
-              className="p-3 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:hover:bg-indigo-900/40 border border-indigo-200/70 dark:border-indigo-800/40 text-indigo-700 dark:text-indigo-300 rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer transition active:scale-95 flex flex-col items-center gap-1 shadow-2xs"
-            >
-              <span className="text-base">🏍️</span>
-              <span>Partner</span>
+              <span>Customer App</span>
             </button>
             
             <button 
               type="button"
               onClick={() => setCurrentPage('franchise')}
-              className="p-3 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/30 dark:hover:bg-amber-900/40 border border-amber-200/70 dark:border-amber-800/40 text-amber-700 dark:text-amber-300 rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer transition active:scale-95 flex flex-col items-center gap-1 shadow-2xs"
+              className="p-3 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/30 dark:hover:bg-amber-900/40 border border-amber-200/70 dark:border-amber-800/40 text-amber-700 dark:text-amber-300 rounded-2xl font-black uppercase tracking-wider text-[10px] cursor-pointer transition active:scale-95 flex flex-col items-center gap-1 shadow-2xs"
             >
               <span className="text-base">🌴</span>
               <span>Franchise</span>
-            </button>
-
-            <button 
-              type="button"
-              onClick={() => setCurrentPage('admin')}
-              className="p-3 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-900/40 border border-rose-200/70 dark:border-rose-800/40 text-rose-700 dark:text-rose-300 rounded-2xl font-black uppercase tracking-wider text-[9px] cursor-pointer transition active:scale-95 flex flex-col items-center gap-1 shadow-2xs"
-            >
-              <span className="text-base">📊</span>
-              <span>Micro Admin</span>
             </button>
           </div>
         </div>
@@ -1237,8 +1293,8 @@ export default function SuperAdminPanel() {
           <div id="super-admin-auth-card" className="bg-white dark:bg-zinc-900 border rounded-3xl p-6 shadow-sm space-y-4 max-w-md mx-auto">
             <div className="text-center">
               <KeyRound className="w-10 h-10 text-red-500 mx-auto mb-2" />
-              <h3 className="font-black text-sm text-zinc-900 dark:text-zinc-50 uppercase tracking-wider">MFA Secret Required</h3>
-              <p className="text-[10px] text-zinc-400 mt-1">Authenticating terminal credential for Super Admin Account</p>
+              <h3 className="font-black text-sm text-zinc-900 dark:text-zinc-50 uppercase tracking-wider">Admin Verification Required</h3>
+              <p className="text-[10px] text-zinc-400 mt-1">Authenticating terminal credential for Authorized Admin Account</p>
             </div>
 
             {errorMsg && (
@@ -1290,12 +1346,9 @@ export default function SuperAdminPanel() {
             </form>
           </div>
         ) : (
-          /* Authenticated Admin Views */
+          /* Authenticated Super Admin Unified Views */
           <div id="super-admin-content" className="space-y-4">
             
-            {/* EASY DISH / HOTEL / RESTAURANT MANAGEMENT DESK */}
-            <AdminCatalogManager />
-
             {/* WhatsApp Sticky Announcement */}
             <div id="support-whatsapp-banner" className="bg-emerald-500/10 border border-emerald-500/20 p-3.5 rounded-2xl flex items-center justify-between text-zinc-855 dark:text-zinc-300 gap-2">
               <div className="space-y-0.5">
@@ -1311,21 +1364,73 @@ export default function SuperAdminPanel() {
               </button>
             </div>
 
-            {/* Dashboard Sub Navigation Tabs */}
-            <div className="grid grid-cols-2 sm:grid-cols-6 md:grid-cols-11 bg-zinc-100 dark:bg-zinc-900 p-1 rounded-2xl border text-center text-xs gap-1">
+            {/* Unified Super Admin + Admin Sub Navigation Tabs */}
+            <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-8 bg-zinc-100 dark:bg-zinc-900 p-1.5 rounded-2xl border text-center text-xs gap-1">
               <button
+                type="button"
+                onClick={() => setActiveSection('restaurants')}
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                  activeSection === 'restaurants'
+                    ? 'bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-400 shadow-sm font-black'
+                    : 'text-zinc-500'
+                }`}
+              >
+                <Store className="w-3.5 h-3.5 text-orange-500" /> <span className="text-[10px] sm:text-xs">Restaurants ({restaurants.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSection('orders_reports')}
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                  activeSection === 'orders_reports'
+                    ? 'bg-white dark:bg-zinc-800 text-emerald-600 dark:text-emerald-400 shadow-sm font-black'
+                    : 'text-zinc-500'
+                }`}
+              >
+                <ShoppingBag className="w-3.5 h-3.5 text-emerald-500" />
+                <span className="text-[10px] sm:text-xs">Orders &amp; Reports</span>
+                {unreadAdminOrderCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9.5px] font-black leading-none tabular-nums">
+                    {unreadAdminOrderCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSection('admin_settings')}
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                  activeSection === 'admin_settings'
+                    ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-sm font-black'
+                    : 'text-zinc-500'
+                }`}
+              >
+                <Settings className="w-3.5 h-3.5 text-indigo-500" /> <span className="text-[10px] sm:text-xs">Admin Settings</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSection('payments_coupons')}
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                  activeSection === 'payments_coupons'
+                    ? 'bg-white dark:bg-zinc-800 text-purple-600 dark:text-purple-400 shadow-sm font-black'
+                    : 'text-zinc-500'
+                }`}
+              >
+                <CreditCard className="w-3.5 h-3.5 text-purple-500" /> <span className="text-[10px] sm:text-xs">Payments &amp; Promos</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveSection('command')}
-                className={`py-2 px-1 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
                   activeSection === 'command' 
                     ? 'bg-white dark:bg-zinc-800 text-red-650 dark:text-red-400 shadow-sm font-semibold'
                     : 'text-zinc-500'
                 }`}
               >
-                <LayoutDashboard className="w-3.5 h-3.5 text-red-500 animate-pulse" /> <span className="text-[10px] sm:text-xs">Command Center</span>
+                <LayoutDashboard className="w-3.5 h-3.5 text-red-500" /> <span className="text-[10px] sm:text-xs">Command</span>
               </button>
               <button
+                type="button"
                 onClick={() => setActiveSection('analytics')}
-                className={`py-2 px-1 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
                   activeSection === 'analytics' 
                     ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-sm font-semibold'
                     : 'text-zinc-500'
@@ -1334,18 +1439,20 @@ export default function SuperAdminPanel() {
                 <PieChart className="w-3.5 h-3.5 text-rose-500" /> <span className="text-[10px] sm:text-xs">Analytics</span>
               </button>
               <button
+                type="button"
                 onClick={() => setActiveSection('vendors')}
-                className={`py-2 px-1 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
                   activeSection === 'vendors' 
                     ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-sm'
                     : 'text-zinc-500'
                 }`}
               >
-                <Users className="w-3.5 h-3.5" /> <span className="text-[10px] sm:text-xs">Partners ({restaurants.length})</span>
+                <Users className="w-3.5 h-3.5" /> <span className="text-[10px] sm:text-xs">Partners</span>
               </button>
               <button
+                type="button"
                 onClick={() => setActiveSection('onboard')}
-                className={`py-2 px-1 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
                   activeSection === 'onboard' 
                     ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-sm'
                     : 'text-zinc-500'
@@ -1354,18 +1461,31 @@ export default function SuperAdminPanel() {
                 <UserPlus className="w-3.5 h-3.5" /> <span className="text-[10px] sm:text-xs">Onboard</span>
               </button>
               <button
+                type="button"
                 onClick={() => setActiveSection('riders')}
-                className={`py-2 px-1 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
                   activeSection === 'riders' 
                     ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-sm'
                     : 'text-zinc-500'
                 }`}
               >
-                <Bike className="w-3.5 h-3.5" /> <span className="text-[10px] sm:text-xs">Riders ({deliveryPartners?.length || 0})</span>
+                <Bike className="w-3.5 h-3.5" /> <span className="text-[10px] sm:text-xs">Delivery Boys ({deliveryPartners?.length || 0})</span>
               </button>
               <button
+                type="button"
+                onClick={() => setActiveSection('franchise')}
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                  activeSection === 'franchise'
+                    ? 'bg-white dark:bg-zinc-800 text-amber-600 dark:text-amber-400 shadow-sm'
+                    : 'text-zinc-500'
+                }`}
+              >
+                <Building className="w-3.5 h-3.5 text-amber-500" /> <span className="text-[10px] sm:text-xs">Franchise</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveSection('banners')}
-                className={`py-2 px-1 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
                   activeSection === 'banners' 
                     ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-sm'
                     : 'text-zinc-500'
@@ -1374,8 +1494,9 @@ export default function SuperAdminPanel() {
                 <Image className="w-3.5 h-3.5" /> <span className="text-[10px] sm:text-xs font-semibold">Banners</span>
               </button>
               <button
+                type="button"
                 onClick={() => setActiveSection('operations')}
-                className={`py-2 px-1 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
                   activeSection === 'operations' 
                     ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-sm font-semibold text-orange-500'
                     : 'text-zinc-500'
@@ -1384,8 +1505,9 @@ export default function SuperAdminPanel() {
                 <Activity className="w-3.5 h-3.5 text-orange-500" /> <span className="text-[10px] sm:text-xs font-semibold">Operations</span>
               </button>
               <button
+                type="button"
                 onClick={() => setActiveSection('campaigns')}
-                className={`py-2 px-1 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
                   activeSection === 'campaigns' 
                     ? 'bg-white dark:bg-zinc-800 text-orange-500 dark:text-orange-400 shadow-sm'
                     : 'text-zinc-500'
@@ -1394,8 +1516,9 @@ export default function SuperAdminPanel() {
                 <Radio className="w-3.5 h-3.5" /> <span className="text-[10px] sm:text-xs font-semibold">Campaigns</span>
               </button>
               <button
+                type="button"
                 onClick={() => setActiveSection('whatsapp')}
-                className={`py-2 px-1 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
                   activeSection === 'whatsapp' 
                     ? 'bg-white dark:bg-zinc-800 text-emerald-600 dark:text-emerald-400 shadow-sm font-semibold'
                     : 'text-zinc-500'
@@ -1410,8 +1533,9 @@ export default function SuperAdminPanel() {
                 )}
               </button>
               <button
+                type="button"
                 onClick={() => setActiveSection('logs')}
-                className={`py-2 px-1 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
                   activeSection === 'logs' 
                     ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-50 shadow-sm'
                     : 'text-zinc-500'
@@ -1420,8 +1544,9 @@ export default function SuperAdminPanel() {
                 <FileText className="w-3.5 h-3.5" /> <span className="text-[10px] sm:text-xs font-semibold">Logs</span>
               </button>
               <button
+                type="button"
                 onClick={() => setActiveSection('permissions')}
-                className={`py-2 px-1 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
+                className={`py-2 px-1.5 rounded-xl font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 cursor-pointer ${
                   activeSection === 'permissions' 
                     ? 'bg-white dark:bg-zinc-800 text-red-650 dark:text-red-400 shadow-sm'
                     : 'text-zinc-500'
@@ -1430,6 +1555,54 @@ export default function SuperAdminPanel() {
                 <ShieldCheck className="w-3.5 h-3.5 text-red-500" /> <span className="text-[10px] sm:text-xs font-semibold">Permissions</span>
               </button>
             </div>
+
+            {/* UNIFIED RESTAURANTS & PER-RESTAURANT FOOD MENU MANAGEMENT */}
+            {activeSection === 'restaurants' && <SuperAdminRestaurantMenuManager />}
+
+            {/* UNIFIED ADMIN ORDERS, RECEIPTS & REPORTS */}
+            {activeSection === 'orders_reports' && <AdminPanel forcedTab="analytics" embedded />}
+
+            {/* UNIFIED ADMIN BUSINESS CONTROLS, LANGUAGE, SOUND & SYSTEM SETTINGS */}
+            {activeSection === 'admin_settings' && (
+              <div className="space-y-4">
+                <AdminPanel forcedTab="settings" embedded />
+                <SuperAdminBackupSyncSection />
+              </div>
+            )}
+
+            {/* UNIFIED PAYMENTS & COUPONS / PROMOS */}
+            {activeSection === 'payments_coupons' && (
+              <div className="space-y-3">
+                <div className="inline-flex bg-white dark:bg-zinc-900 p-1 rounded-2xl border border-slate-200 dark:border-zinc-800 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setPaymentPromoSubTab('payments')}
+                    className={`px-4 py-2 rounded-xl text-xs font-black cursor-pointer transition ${
+                      paymentPromoSubTab === 'payments'
+                        ? 'bg-purple-600 text-white shadow-xs'
+                        : 'text-zinc-500'
+                    }`}
+                  >
+                    UPI &amp; Payments
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentPromoSubTab('coupons')}
+                    className={`px-4 py-2 rounded-xl text-xs font-black cursor-pointer transition ${
+                      paymentPromoSubTab === 'coupons'
+                        ? 'bg-orange-600 text-white shadow-xs'
+                        : 'text-zinc-500'
+                    }`}
+                  >
+                    Coupons &amp; Promos
+                  </button>
+                </div>
+                <AdminPanel forcedTab={paymentPromoSubTab} embedded />
+              </div>
+            )}
+
+            {/* UNIFIED FRANCHISE APPLICATIONS & COMMISSIONS */}
+            {activeSection === 'franchise' && <AdminPanel forcedTab="franchise" embedded />}
 
             {/* BUSINESS COMMAND CENTER */}
             {activeSection === 'command' && (
@@ -1718,7 +1891,7 @@ export default function SuperAdminPanel() {
                             type="button"
                             onClick={() => {
                               if (window.confirm(`Confirm verified payment of ₹${order.finalAmount} received for Order #${order.id.slice(-6).toUpperCase()} on ${order.upiDetails?.bankName || 'PhonePe / Bank Account'}?`)) {
-                                updateOrderPaymentStatus(order.id, 'confirmed', 'Super Admin verified UPI transaction externally');
+                                updateOrderPaymentStatus(order.id, 'confirmed', 'Admin verified UPI transaction externally');
                               }
                             }}
                             className="w-full py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[8.5px] uppercase tracking-wider rounded-xl transition cursor-pointer flex items-center justify-center gap-1 shadow-xs active:scale-95"
@@ -1747,7 +1920,7 @@ export default function SuperAdminPanel() {
                                 <button
                                   onClick={() => {
                                     changeOrderStatus(order.id, 'preparing');
-                                    addAuditLog && (addAuditLog as any)('Order accepted by Super Admin', 'order', order.id);
+                                    addAuditLog && (addAuditLog as any)('Order accepted by Admin', 'order', order.id);
                                   }}
                                   className="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[8px] px-2 py-1 rounded-lg uppercase cursor-pointer transition active:scale-95"
                                   title="Accept newly submitted order and start food preparation"
@@ -1757,7 +1930,7 @@ export default function SuperAdminPanel() {
                                 <button
                                   onClick={() => {
                                     changeOrderStatus(order.id, 'cancelled');
-                                    addAuditLog && (addAuditLog as any)('Order cancelled by Super Admin', 'order', order.id);
+                                    addAuditLog && (addAuditLog as any)('Order cancelled by Admin', 'order', order.id);
                                   }}
                                   className="bg-red-500/10 hover:bg-red-500 hover:text-white text-red-500 font-extrabold text-[8px] px-2 py-1 rounded-lg uppercase cursor-pointer transition"
                                   title="Cancel and reject order"
@@ -2528,7 +2701,7 @@ export default function SuperAdminPanel() {
                   <div className="flex items-center gap-1.5 bg-white/20 px-2 py-0.5 rounded-full text-[9px] font-black tracking-widest uppercase w-max">
                     <Sparkles className="w-3 h-3 text-amber-300 animate-pulse" /> NUVVO Reports & Business Intelligence Console
                   </div>
-                  <h3 className="font-black text-sm uppercase tracking-tight">Super Admin Reports & Analytics Center</h3>
+                  <h3 className="font-black text-sm uppercase tracking-tight">Admin Reports & Analytics Center</h3>
                   <p className="text-[10px] text-white/85 leading-relaxed max-w-md">
                     Centralized platform auditing tool for financial ledgers, operational benchmarks, customer conversions, and dynamic 30-day performance trends in the Chirala territory.
                   </p>
@@ -3358,7 +3531,7 @@ export default function SuperAdminPanel() {
                 <div className="bg-white dark:bg-zinc-900 border rounded-3xl p-4 shadow-sm space-y-3">
                   <div className="flex flex-col gap-2">
                     <h3 className="font-black text-zinc-900 dark:text-zinc-150 tracking-tight flex items-center gap-1.5 uppercase text-[11px]">
-                      <Filter className="w-4 h-4 text-red-500" /> Filter Partner Vendors
+                      <Filter className="w-4 h-4 text-red-500" /> Filter Registered Restaurants
                     </h3>
                     
                     {/* Search Bar */}
@@ -3366,7 +3539,7 @@ export default function SuperAdminPanel() {
                       <Search className="absolute left-3 top-2.5 w-4 h-4 text-zinc-400" />
                       <input 
                         type="text"
-                        placeholder="Search 90+ partners by name, cuisines, phone..."
+                        placeholder="Search restaurants by name, cuisines, phone..."
                         value={vendorSearch}
                         onChange={e => setVendorSearch(e.target.value)}
                         className="w-full bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 pl-9 pr-3 py-2 rounded-xl border text-xs focus:outline-none focus:ring-1 focus:ring-red-500"
@@ -4019,236 +4192,588 @@ export default function SuperAdminPanel() {
 
                 {ridersSubTab === 'registry' && (
                   <div className="space-y-4">
-                    {/* ADD NEW RIDER CARD */}
-                    <div className="bg-white dark:bg-zinc-900 border rounded-3xl p-5 shadow-sm space-y-3">
-                  <div className="border-b pb-2 mb-2">
-                    <h3 className="font-extrabold text-[12px] text-zinc-900 dark:text-zinc-50 uppercase flex items-center gap-1.5 text-orange-550">
-                      <Plus className="w-4 h-4 text-orange-550" /> Onboard Internal Delivery Staff
-                    </h3>
-                    <p className="text-[10px] text-zinc-400">Register internal salary-based delivery personnel with vehicle and monthly compensation.</p>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-zinc-500 font-bold mb-1 text-[10px]">Staff Full Name *</label>
-                      <input 
-                        type="text"
-                        placeholder="e.g. Suresh Kumar"
-                        value={newRiderName}
-                        onChange={e => setNewRiderName(e.target.value)}
-                        className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border focus:outline-none focus:border-orange-500 text-xs text-zinc-900 dark:text-zinc-50"
-                      />
+                    {/* DELIVERY BOYS HUB BANNER */}
+                    <div className="bg-gradient-to-r from-orange-600 to-amber-500 text-white rounded-3xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[9px] font-black uppercase tracking-widest bg-white/20 px-2 py-0.5 rounded-full">Admin Fleet Control</span>
+                        <h3 className="text-sm font-black uppercase tracking-tight mt-1 flex items-center gap-1.5">
+                          <Bike className="w-4 h-4" /> Delivery Boys Hub
+                        </h3>
+                        <p className="text-[10px] text-white/90">
+                          Manage delivery boys, service areas, vehicle numbers, approvals, salaries, and active order assignments.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 text-[10px] font-black">
+                        <span className="bg-black/25 px-3 py-1.5 rounded-xl">Total: {deliveryPartners?.length || 0}</span>
+                        <span className="bg-emerald-600/90 px-3 py-1.5 rounded-xl">Online: {deliveryPartners?.filter(r => r.isAvailable).length || 0}</span>
+                      </div>
                     </div>
 
-                    <div>
-                      <label className="block text-zinc-500 font-bold mb-1 text-[10px]">Mobile Contact Phone *</label>
-                      <input 
-                        type="tel"
-                        placeholder="e.g. 9876543210"
-                        maxLength={10}
-                        value={newRiderPhone}
-                        onChange={e => setNewRiderPhone(e.target.value)}
-                        className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border font-mono focus:outline-none focus:border-orange-500 text-xs text-zinc-900 dark:text-zinc-50"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-zinc-500 font-bold mb-1 text-[10px]">Bike / Vehicle Number *</label>
-                      <input 
-                        type="text"
-                        placeholder="e.g. AP 39 TB 4821"
-                        value={newRiderBike}
-                        onChange={e => setNewRiderBike(e.target.value)}
-                        className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border font-mono uppercase focus:outline-none focus:border-orange-500 text-xs text-zinc-900 dark:text-zinc-50"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-zinc-500 font-bold mb-1 text-[10px]">Monthly Salary (₹) *</label>
-                      <input 
-                        type="number"
-                        placeholder="15000"
-                        value={newRiderSalary}
-                        onChange={e => setNewRiderSalary(e.target.value)}
-                        className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border font-mono text-center font-bold text-xs focus:outline-none focus:border-orange-500 text-zinc-900 dark:text-zinc-50"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-zinc-500 font-bold mb-1 text-[10px]">Opening Wallet Credit (₹)</label>
-                      <input 
-                        type="number"
-                        placeholder="250"
-                        value={newRiderBalance}
-                        onChange={e => setNewRiderBalance(e.target.value)}
-                        className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border text-center font-bold text-xs focus:outline-none focus:border-orange-500 text-zinc-900 dark:text-zinc-50"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="pt-1">
-                    <button 
-                      type="button"
-                      onClick={() => {
-                        if (!newRiderName.trim() || !newRiderPhone.trim() || !newRiderBike.trim()) {
-                          alert('Please supply Staff Name, Contact Phone, and Bike/Vehicle registration details.');
-                          return;
-                        }
-                        if (newRiderPhone.length !== 10 || isNaN(Number(newRiderPhone))) {
-                          alert('Please supply a valid 10-digit mobile number.');
-                          return;
-                        }
-                        const salaryVal = parseFloat(newRiderSalary) || 15000;
-                        (addDeliveryPartner as any)(
-                          newRiderName.trim(), 
-                          newRiderPhone.trim(), 
-                          parseFloat(newRiderBalance) || 0, 
-                          newRiderBike.trim(),
-                          '', '', 'Bike', '', '', '', true,
-                          salaryVal
-                        );
-                        alert(`Successfully registered internal delivery staff: "${newRiderName}" with Monthly Salary ₹${salaryVal.toLocaleString('en-IN')}!`);
-                        setNewRiderName('');
-                        setNewRiderPhone('');
-                        setNewRiderBike('');
-                        setNewRiderBalance('250');
-                        setNewRiderSalary('15000');
-                      }}
-                      className="bg-orange-500 hover:bg-orange-600 text-white font-extrabold p-2.5 py-3 rounded-xl uppercase tracking-wider text-[10px] shadow-sm transition active:scale-95 cursor-pointer w-full text-center"
-                    >
-                      Onboard Internal Delivery Staff
-                    </button>
-                  </div>
-                </div>
-
-                {/* RIDERS LIST CARD */}
-                <div className="bg-white dark:bg-zinc-900 border rounded-3xl p-4 shadow-sm space-y-3">
-                  <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-2 border-b pb-2">
-                    <div>
-                      <h4 className="font-black text-zinc-900 dark:text-zinc-50 tracking-tight uppercase flex items-center gap-1 text-[12px]">
-                        <Bike className="w-4 h-4 text-orange-500" /> Active Riders Registry ({deliveryPartners?.filter(r => r.isAvailable).length || 0} Online / {deliveryPartners?.length || 0})
-                      </h4>
-                      <p className="text-[9.5px] text-emerald-600 dark:text-emerald-400 font-extrabold uppercase mt-0.5">
-                        🟢 {deliveryPartners?.filter(r => r.isAvailable).length || 0} delivery boys currently active on Chirala map
-                      </p>
-                    </div>
-
-                    {/* Rider search */}
-                    <div className="relative w-full md:w-56">
-                      <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-zinc-400" />
-                      <input 
-                        type="text"
-                        placeholder="Search riders by name / phone..."
-                        value={riderSearch}
-                        onChange={e => setRiderSearch(e.target.value)}
-                        className="w-full bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 pl-8 pr-2 py-1.5 rounded-lg border text-[10px] focus:outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
-                    {(deliveryPartners || [])
-                      .filter(rider => {
-                        const q = riderSearch.toLowerCase();
-                        return rider.name.toLowerCase().includes(q) || rider.phone.includes(q);
-                      })
-                      .map(rider => (
-                        <div 
-                          key={rider.id}
-                          className={`p-3 rounded-2xl border transition-all ${
-                            selectedRiderForTracking === rider.id 
-                              ? 'bg-orange-50/40 dark:bg-orange-950/20 border-orange-300' 
-                              : 'bg-slate-50 dark:bg-zinc-850 border-slate-100 dark:border-zinc-800'
-                          }`}
-                        >
-                          <div className="flex justify-between items-start gap-2">
-                            <div className="flex items-start gap-2.5">
-                              <div className="w-9 h-9 bg-orange-100 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 rounded-full flex items-center justify-center font-black text-sm shrink-0 uppercase border border-orange-200">
-                                {rider.name.charAt(0)}
-                              </div>
-
-                              <div className="space-y-0.5">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <h4 className="font-extrabold text-zinc-900 dark:text-zinc-100 text-[11px]">{rider.name}</h4>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      toggleDeliveryPartnerAvailability(rider.id);
-                                    }}
-                                    className={`text-[9px] px-2 py-0.5 rounded-lg border font-extrabold flex items-center gap-1 transition cursor-pointer ${
-                                      rider.isAvailable 
-                                        ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20 hover:bg-emerald-500/20' 
-                                        : 'bg-zinc-100 text-zinc-500 border-zinc-200 hover:bg-zinc-200 dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-400'
-                                    }`}
-                                    title="Click to toggle availability / ఆన్లైన్ స్థితి మార్చండి"
-                                  >
-                                    {rider.isAvailable ? '🟢 Online' : '🔴 Offline'}
-                                  </button>
-                                </div>
-                                <p className="text-[10px] font-mono text-zinc-400">Mobile: +91 {rider.phone}</p>
-                                
-                                {rider.bikeNumber && (
-                                  <p className="text-[9.5px] font-bold text-slate-700 dark:text-zinc-350 font-mono bg-white dark:bg-zinc-900 border px-2 py-0.5 rounded-lg inline-block mt-1 mr-1.5">
-                                    🏍️ Bike: <span className="text-orange-550 font-extrabold">{rider.bikeNumber}</span>
-                                  </p>
-                                )}
-                                
-                                <p className="text-[9.5px] font-bold text-emerald-700 dark:text-emerald-400 font-mono bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/40 px-2 py-0.5 rounded-lg inline-block mt-1">
-                                  💼 Monthly Salary: <span className="font-extrabold">₹{(rider.monthlySalary || 15000).toLocaleString('en-IN')}</span>
-                                </p>
-                                
-                                <div className="flex items-center gap-3 mt-1.5 text-[10px]">
-                                  <span className="text-zinc-500 dark:text-zinc-400">Wallet balance: <strong className="font-mono text-zinc-900 dark:text-zinc-100">₹{rider.walletBalance}</strong></span>
-                                  <span className="text-zinc-350 dark:text-zinc-600">•</span>
-                                  <span className="text-zinc-500 dark:text-zinc-400">Earnings entries: <strong className="text-zinc-900 dark:text-zinc-100 font-mono">{rider.earnings?.length || 0} drops</strong></span>
-                                </div>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedRiderForTracking(rider.id);
-                                  setSimulatedProgress(0);
-                                  setTrackingTimerActive(true);
-                                  alert(`Routing map live terminal simulation set for: "${rider.name}". Tracking movement instantly.`);
-                                }}
-                                className="bg-orange-500 hover:bg-orange-600 text-white font-black text-[9px] px-2.5 py-1.5 rounded-lg uppercase tracking-wider transition-all"
-                              >
-                                Track Live 📍
-                              </button>
-
-                              <button 
-                                type="button"
-                                onClick={() => {
-                                  if (window.confirm(`Are you sure you want to completely deregister and remove Rider "${rider.name}" from active local rosters?`)) {
-                                    removeDeliveryPartner(rider.id);
-                                    if (selectedRiderForTracking === rider.id) {
-                                      setSelectedRiderForTracking(null);
-                                    }
-                                  }
-                                }}
-                                className="p-1.5 bg-zinc-200 hover:bg-rose-500 hover:text-white dark:bg-zinc-800 text-zinc-455 rounded-lg cursor-pointer transition text-[9px]"
-                                title="Delete rider profile"
-                              >
-                                <Trash className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-
-                    {(deliveryPartners || []).length === 0 && (
-                      <div className="text-center py-10 bg-slate-50 dark:bg-zinc-950 border rounded-2xl">
-                        <Bike className="w-8 h-8 text-zinc-400 mx-auto mb-1 opacity-70 animate-bounce" />
-                        <p className="text-zinc-450 font-bold">No active delivery partners currently registered.</p>
+                    {riderHubNotice && (
+                      <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center justify-between">
+                        <span>{riderHubNotice}</span>
+                        <button type="button" onClick={() => setRiderHubNotice('')} className="p-1 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer">
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     )}
-                  </div>
-                </div>
+
+                    {/* ADD NEW DELIVERY BOY CARD */}
+                    <div className="bg-white dark:bg-zinc-900 border rounded-3xl p-5 shadow-sm space-y-3">
+                      <div className="border-b pb-2 mb-2">
+                        <h3 className="font-extrabold text-[12px] text-zinc-900 dark:text-zinc-50 uppercase flex items-center gap-1.5 text-orange-550">
+                          <Plus className="w-4 h-4 text-orange-550" /> Add Delivery Boy
+                        </h3>
+                        <p className="text-[10px] text-zinc-400">Register internal delivery personnel with contact details, service area, vehicle details, joining date, and monthly salary.</p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-zinc-500 font-bold mb-1 text-[10px]">Full Name *</label>
+                          <input 
+                            type="text"
+                            placeholder="e.g. Suresh Kumar"
+                            value={newRiderName}
+                            onChange={e => setNewRiderName(e.target.value)}
+                            className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border focus:outline-none focus:border-orange-500 text-xs text-zinc-900 dark:text-zinc-50"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-zinc-500 font-bold mb-1 text-[10px]">Mobile Number *</label>
+                          <input 
+                            type="tel"
+                            placeholder="10-digit mobile"
+                            maxLength={10}
+                            value={newRiderPhone}
+                            onChange={e => setNewRiderPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                            className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border font-mono focus:outline-none focus:border-orange-500 text-xs text-zinc-900 dark:text-zinc-50"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-zinc-500 font-bold mb-1 text-[10px]">WhatsApp Phone (Optional)</label>
+                          <input 
+                            type="tel"
+                            placeholder="Same as mobile if blank"
+                            maxLength={10}
+                            value={newRiderWhatsApp}
+                            onChange={e => setNewRiderWhatsApp(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                            className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border font-mono focus:outline-none focus:border-orange-500 text-xs text-zinc-900 dark:text-zinc-50"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-zinc-500 font-bold mb-1 text-[10px]">Service Area *</label>
+                          <input 
+                            type="text"
+                            placeholder="e.g. Chirala Clock Tower / Perala"
+                            value={newRiderServiceArea}
+                            onChange={e => setNewRiderServiceArea(e.target.value)}
+                            className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border focus:outline-none focus:border-orange-500 text-xs text-zinc-900 dark:text-zinc-50"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-zinc-500 font-bold mb-1 text-[10px]">Vehicle Type</label>
+                          <select
+                            value={newRiderVehicleType}
+                            onChange={e => setNewRiderVehicleType(e.target.value as any)}
+                            className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border text-xs font-bold text-zinc-900 dark:text-zinc-50"
+                          >
+                            <option value="Bike">Bike</option>
+                            <option value="Scooter">Scooter</option>
+                            <option value="Cycle">Cycle</option>
+                            <option value="Auto">Auto</option>
+                            <option value="Other">Other</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-zinc-500 font-bold mb-1 text-[10px]">Bike / Vehicle Number *</label>
+                          <input 
+                            type="text"
+                            placeholder="e.g. AP 39 TB 4821"
+                            value={newRiderBike}
+                            onChange={e => setNewRiderBike(e.target.value)}
+                            className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border font-mono uppercase focus:outline-none focus:border-orange-500 text-xs text-zinc-900 dark:text-zinc-50"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-zinc-500 font-bold mb-1 text-[10px]">Joining Date</label>
+                          <input 
+                            type="date"
+                            value={newRiderJoiningDate}
+                            onChange={e => setNewRiderJoiningDate(e.target.value)}
+                            className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border font-mono text-xs text-zinc-900 dark:text-zinc-50"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-zinc-500 font-bold mb-1 text-[10px]">Monthly Salary (₹) *</label>
+                          <input 
+                            type="number"
+                            placeholder="15000"
+                            value={newRiderSalary}
+                            onChange={e => setNewRiderSalary(e.target.value)}
+                            className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border font-mono text-center font-bold text-xs focus:outline-none focus:border-orange-500 text-zinc-900 dark:text-zinc-50"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-zinc-500 font-bold mb-1 text-[10px]">Opening Wallet Credit (₹)</label>
+                          <input 
+                            type="number"
+                            placeholder="250"
+                            value={newRiderBalance}
+                            onChange={e => setNewRiderBalance(e.target.value)}
+                            className="w-full bg-slate-50 dark:bg-zinc-800 p-2.5 rounded-xl border text-center font-bold text-xs focus:outline-none focus:border-orange-500 text-zinc-900 dark:text-zinc-50"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="pt-1">
+                        <button 
+                          type="button"
+                          onClick={() => {
+                            if (!newRiderName.trim() || !newRiderPhone.trim() || !newRiderBike.trim()) {
+                              alert('Please supply Staff Name, Mobile Number, and Vehicle Number details.');
+                              return;
+                            }
+                            if (newRiderPhone.length !== 10 || isNaN(Number(newRiderPhone))) {
+                              alert('Please supply a valid 10-digit mobile number.');
+                              return;
+                            }
+                            const salaryVal = parseFloat(newRiderSalary) || 15000;
+                            const resolvedArea = newRiderServiceArea.trim() || 'Chirala Central';
+                            addDeliveryPartner(
+                              newRiderName.trim(), 
+                              newRiderPhone.trim(), 
+                              parseFloat(newRiderBalance) || 0, 
+                              newRiderBike.trim().toUpperCase(),
+                              newRiderWhatsApp.trim() || newRiderPhone.trim(),
+                              resolvedArea,
+                              newRiderVehicleType,
+                              '', '', '', true,
+                              salaryVal,
+                              resolvedArea,
+                              newRiderJoiningDate
+                            );
+                            setRiderHubNotice(`Added delivery boy "${newRiderName.trim()}" (${resolvedArea}) with monthly salary ₹${salaryVal.toLocaleString('en-IN')}.`);
+                            setNewRiderName('');
+                            setNewRiderPhone('');
+                            setNewRiderWhatsApp('');
+                            setNewRiderBike('');
+                            setNewRiderBalance('250');
+                            setNewRiderSalary('15000');
+                          }}
+                          className="bg-orange-500 hover:bg-orange-600 text-white font-extrabold p-2.5 py-3 rounded-xl uppercase tracking-wider text-[10px] shadow-sm transition active:scale-95 cursor-pointer w-full text-center"
+                        >
+                          Add Delivery Boy to Hub
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* EDIT DELIVERY BOY INLINE PANEL */}
+                    {editingRiderId && (
+                      <div className="bg-white dark:bg-zinc-900 border-2 border-orange-500/40 rounded-3xl p-5 shadow-sm space-y-3">
+                        <div className="flex items-center justify-between border-b pb-2">
+                          <h4 className="font-black text-xs text-zinc-900 dark:text-zinc-50 uppercase flex items-center gap-1.5">
+                            <Edit className="w-4 h-4 text-orange-500" /> Edit Delivery Boy Profile
+                          </h4>
+                          <button type="button" onClick={() => setEditingRiderId(null)} className="p-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-zinc-500 cursor-pointer">
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block text-[10px] font-bold text-zinc-500 mb-1">Name *</label>
+                            <input type="text" value={editRiderForm.name} onChange={e => setEditRiderForm(f => ({ ...f, name: e.target.value }))} className="w-full bg-slate-50 dark:bg-zinc-800 p-2 rounded-xl border text-xs" />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-zinc-500 mb-1">Mobile *</label>
+                            <input type="tel" maxLength={10} value={editRiderForm.phone} onChange={e => setEditRiderForm(f => ({ ...f, phone: e.target.value.replace(/\D/g, '').slice(0, 10) }))} className="w-full bg-slate-50 dark:bg-zinc-800 p-2 rounded-xl border text-xs font-mono" />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-zinc-500 mb-1">WhatsApp Phone</label>
+                            <input type="tel" maxLength={10} value={editRiderForm.whatsAppPhone} onChange={e => setEditRiderForm(f => ({ ...f, whatsAppPhone: e.target.value.replace(/\D/g, '').slice(0, 10) }))} className="w-full bg-slate-50 dark:bg-zinc-800 p-2 rounded-xl border text-xs font-mono" />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-zinc-500 mb-1">Service Area</label>
+                            <input type="text" value={editRiderForm.serviceArea} onChange={e => setEditRiderForm(f => ({ ...f, serviceArea: e.target.value }))} className="w-full bg-slate-50 dark:bg-zinc-800 p-2 rounded-xl border text-xs" />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-zinc-500 mb-1">Vehicle Type</label>
+                            <select value={editRiderForm.vehicleType} onChange={e => setEditRiderForm(f => ({ ...f, vehicleType: e.target.value as any }))} className="w-full bg-slate-50 dark:bg-zinc-800 p-2 rounded-xl border text-xs font-bold">
+                              <option value="Bike">Bike</option>
+                              <option value="Scooter">Scooter</option>
+                              <option value="Cycle">Cycle</option>
+                              <option value="Auto">Auto</option>
+                              <option value="Other">Other</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-zinc-500 mb-1">Bike / Vehicle No</label>
+                            <input type="text" value={editRiderForm.bikeNumber} onChange={e => setEditRiderForm(f => ({ ...f, bikeNumber: e.target.value }))} className="w-full bg-slate-50 dark:bg-zinc-800 p-2 rounded-xl border text-xs font-mono uppercase" />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-zinc-500 mb-1">Joining Date</label>
+                            <input type="date" value={editRiderForm.joiningDate} onChange={e => setEditRiderForm(f => ({ ...f, joiningDate: e.target.value }))} className="w-full bg-slate-50 dark:bg-zinc-800 p-2 rounded-xl border text-xs font-mono" />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-zinc-500 mb-1">Monthly Salary (₹)</label>
+                            <input type="number" value={editRiderForm.monthlySalary} onChange={e => setEditRiderForm(f => ({ ...f, monthlySalary: e.target.value }))} className="w-full bg-slate-50 dark:bg-zinc-800 p-2 rounded-xl border text-xs font-mono font-bold" />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-zinc-500 mb-1">Status</label>
+                            <select value={editRiderForm.status} onChange={e => setEditRiderForm(f => ({ ...f, status: e.target.value as any }))} className="w-full bg-slate-50 dark:bg-zinc-800 p-2 rounded-xl border text-xs font-bold">
+                              <option value="Available">Available</option>
+                              <option value="Offline">Offline</option>
+                              <option value="Busy">Busy</option>
+                              <option value="Pending">Pending</option>
+                              <option value="Rejected">Rejected</option>
+                              <option value="Suspended">Suspended</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="flex justify-end gap-2 pt-1">
+                          <button type="button" onClick={() => setEditingRiderId(null)} className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-zinc-800 text-xs font-bold cursor-pointer">
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!editRiderForm.name.trim() || editRiderForm.phone.length !== 10) {
+                                alert('Enter a valid name and 10-digit mobile number.');
+                                return;
+                              }
+                              const res = await adminUpdateDeliveryPartner(editingRiderId, {
+                                name: editRiderForm.name.trim(),
+                                phone: editRiderForm.phone.trim(),
+                                whatsAppPhone: editRiderForm.whatsAppPhone.trim() || editRiderForm.phone.trim(),
+                                serviceArea: editRiderForm.serviceArea.trim() || 'Chirala Central',
+                                address: editRiderForm.serviceArea.trim() || 'Chirala Central',
+                                vehicleType: editRiderForm.vehicleType,
+                                bikeNumber: editRiderForm.bikeNumber.trim().toUpperCase(),
+                                joiningDate: editRiderForm.joiningDate,
+                                monthlySalary: Math.max(0, Number(editRiderForm.monthlySalary) || 15000),
+                                status: editRiderForm.status,
+                                isApproved: editRiderForm.status !== 'Rejected' && editRiderForm.status !== 'Suspended' && editRiderForm.status !== 'Pending',
+                                isAvailable: editRiderForm.status === 'Available',
+                              });
+                              if (res.success) {
+                                setRiderHubNotice(`Updated "${editRiderForm.name.trim()}".`);
+                                setEditingRiderId(null);
+                              } else {
+                                alert(res.error || 'Failed to update delivery boy.');
+                              }
+                            }}
+                            className="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-black cursor-pointer"
+                          >
+                            Save Changes
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* DELIVERY BOYS REGISTRY LIST CARD */}
+                    <div className="bg-white dark:bg-zinc-900 border rounded-3xl p-4 shadow-sm space-y-3">
+                      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-2 border-b pb-2">
+                        <div>
+                          <h4 className="font-black text-zinc-900 dark:text-zinc-50 tracking-tight uppercase flex items-center gap-1 text-[12px]">
+                            <Bike className="w-4 h-4 text-orange-500" /> Delivery Boys Hub Directory ({deliveryPartners?.filter(r => r.isAvailable).length || 0} Available / {deliveryPartners?.length || 0} Total)
+                          </h4>
+                          <p className="text-[9.5px] text-emerald-600 dark:text-emerald-400 font-extrabold uppercase mt-0.5">
+                            🟢 {deliveryPartners?.filter(r => r.isAvailable).length || 0} delivery boys available for active assignments
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 w-full md:w-auto">
+                          <select
+                            value={riderFilterStatus}
+                            onChange={e => setRiderFilterStatus(e.target.value)}
+                            className="bg-slate-50 dark:bg-zinc-800 border rounded-lg px-2 py-1.5 text-[10px] font-bold"
+                          >
+                            <option value="All">All Statuses</option>
+                            <option value="Available">Available</option>
+                            <option value="Offline">Offline</option>
+                            <option value="Pending">Pending Approval</option>
+                            <option value="Rejected">Rejected / Suspended</option>
+                          </select>
+                          <div className="relative flex-1 md:w-52">
+                            <Search className="absolute left-2.5 top-2 w-3.5 h-3.5 text-zinc-400" />
+                            <input 
+                              type="text"
+                              placeholder="Search name, phone, area..."
+                              value={riderSearch}
+                              onChange={e => setRiderSearch(e.target.value)}
+                              className="w-full bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 pl-8 pr-2 py-1.5 rounded-lg border text-[10px] focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-3 max-h-[30rem] overflow-y-auto pr-1">
+                        {(deliveryPartners || [])
+                          .filter(rider => {
+                            const q = riderSearch.toLowerCase();
+                            const matchText =
+                              !q ||
+                              rider.name.toLowerCase().includes(q) ||
+                              rider.phone.includes(q) ||
+                              (rider.serviceArea || rider.address || '').toLowerCase().includes(q);
+                            if (!matchText) return false;
+                            if (riderFilterStatus === 'All') return true;
+                            if (riderFilterStatus === 'Available') return rider.isAvailable && rider.isApproved;
+                            if (riderFilterStatus === 'Offline') return !rider.isAvailable && rider.isApproved && rider.status !== 'Suspended' && rider.status !== 'Rejected';
+                            if (riderFilterStatus === 'Pending') return !rider.isApproved || rider.status === 'Pending' || rider.status === 'Registration Pending';
+                            if (riderFilterStatus === 'Rejected') return rider.status === 'Rejected' || rider.status === 'Suspended';
+                            return true;
+                          })
+                          .map(rider => {
+                            const isPending = !rider.isApproved || rider.status === 'Pending' || rider.status === 'Registration Pending';
+                            const isRejectedOrSuspended = rider.status === 'Rejected' || rider.status === 'Suspended';
+                            const assignedCount = orders.filter(
+                              o => String(o.deliveryPartnerId || '') === String(rider.id) && !['delivered', 'cancelled', 'rejected'].includes(o.status)
+                            ).length;
+                            return (
+                              <div 
+                                key={rider.id}
+                                className={`p-3.5 rounded-2xl border transition-all ${
+                                  selectedRiderForTracking === rider.id 
+                                    ? 'bg-orange-50/40 dark:bg-orange-950/20 border-orange-300' 
+                                    : 'bg-slate-50 dark:bg-zinc-850 border-slate-100 dark:border-zinc-800'
+                                }`}
+                              >
+                                <div className="flex flex-col sm:flex-row justify-between items-start gap-2.5">
+                                  <div className="flex items-start gap-2.5 min-w-0">
+                                    <div className="w-9 h-9 bg-orange-100 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 rounded-full flex items-center justify-center font-black text-sm shrink-0 uppercase border border-orange-200">
+                                      {rider.name.charAt(0)}
+                                    </div>
+
+                                    <div className="space-y-1 min-w-0">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <h4 className="font-extrabold text-zinc-900 dark:text-zinc-100 text-xs">{rider.name}</h4>
+                                        <span className={`text-[9px] px-2 py-0.5 rounded-lg font-black uppercase ${
+                                          isRejectedOrSuspended
+                                            ? 'bg-rose-500/15 text-rose-600'
+                                            : isPending
+                                            ? 'bg-amber-500/15 text-amber-600'
+                                            : rider.isAvailable
+                                            ? 'bg-emerald-500/15 text-emerald-600'
+                                            : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-500'
+                                        }`}>
+                                          {isRejectedOrSuspended
+                                            ? rider.status
+                                            : isPending
+                                            ? 'Pending Approval'
+                                            : rider.isAvailable
+                                            ? 'Approved • Available'
+                                            : 'Approved • Offline'}
+                                        </span>
+                                        {assignedCount > 0 && (
+                                          <span className="text-[9px] px-2 py-0.5 rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 font-black">
+                                            {assignedCount} Active Order{assignedCount > 1 ? 's' : ''}
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      <div className="flex items-center gap-2 flex-wrap text-[10px] text-zinc-500">
+                                        <span className="font-mono">+91 {rider.phone}</span>
+                                        <span>• 📍 {rider.serviceArea || rider.address || 'Chirala Central'}</span>
+                                        {rider.joiningDate && <span>• Joined: {rider.joiningDate}</span>}
+                                      </div>
+
+                                      <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                                        {rider.bikeNumber && (
+                                          <span className="text-[9.5px] font-bold text-slate-700 dark:text-zinc-300 font-mono bg-white dark:bg-zinc-900 border px-2 py-0.5 rounded-lg">
+                                            🏍️ {rider.vehicleType || 'Bike'}: <strong className="text-orange-600">{rider.bikeNumber}</strong>
+                                          </span>
+                                        )}
+                                        <span className="text-[9.5px] font-bold text-emerald-700 dark:text-emerald-400 font-mono bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/40 px-2 py-0.5 rounded-lg">
+                                          💼 Salary: ₹{(rider.monthlySalary || 15000).toLocaleString('en-IN')}/mo
+                                        </span>
+                                        <span className="text-[9.5px] text-zinc-500 font-mono bg-white dark:bg-zinc-900 border px-2 py-0.5 rounded-lg">
+                                          Wallet: ₹{rider.walletBalance} • Drops: {rider.completedOrdersCount || rider.earnings?.length || 0}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-1 flex-wrap shrink-0">
+                                    {!rider.isApproved || isRejectedOrSuspended ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => updateRiderStatus(rider.id, true, 'Available')}
+                                        className="bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[9px] px-2.5 py-1.5 rounded-lg uppercase cursor-pointer"
+                                      >
+                                        Approve
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleDeliveryPartnerAvailability(rider.id)}
+                                        className={`text-[9px] px-2.5 py-1.5 rounded-lg font-black uppercase cursor-pointer ${
+                                          rider.isAvailable
+                                            ? 'bg-amber-500/15 text-amber-700 hover:bg-amber-500/25'
+                                            : 'bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/25'
+                                        }`}
+                                      >
+                                        {rider.isAvailable ? 'Deactivate' : 'Activate'}
+                                      </button>
+                                    )}
+
+                                    {!isRejectedOrSuspended && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (window.confirm(`Reject / suspend delivery boy "${rider.name}"?`)) {
+                                            updateRiderStatus(rider.id, false, 'Rejected');
+                                          }
+                                        }}
+                                        className="bg-rose-500/10 hover:bg-rose-500 hover:text-white text-rose-600 font-black text-[9px] px-2 py-1.5 rounded-lg uppercase cursor-pointer"
+                                      >
+                                        Reject
+                                      </button>
+                                    )}
+
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingRiderId(rider.id);
+                                        setEditRiderForm({
+                                          name: rider.name || '',
+                                          phone: rider.phone || '',
+                                          whatsAppPhone: rider.whatsAppPhone || rider.phone || '',
+                                          serviceArea: rider.serviceArea || rider.address || 'Chirala Central',
+                                          vehicleType: rider.vehicleType || 'Bike',
+                                          bikeNumber: rider.bikeNumber || '',
+                                          joiningDate: rider.joiningDate || '',
+                                          monthlySalary: String(rider.monthlySalary || 15000),
+                                          status: rider.status || (rider.isAvailable ? 'Available' : 'Offline')
+                                        });
+                                      }}
+                                      className="p-1.5 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:border-orange-500 rounded-lg cursor-pointer"
+                                      title="Edit delivery boy"
+                                    >
+                                      <Edit className="w-3.5 h-3.5" />
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedRiderForTracking(rider.id);
+                                        setSimulatedProgress(0);
+                                        setTrackingTimerActive(true);
+                                      }}
+                                      className="bg-orange-500 hover:bg-orange-600 text-white font-black text-[9px] px-2.5 py-1.5 rounded-lg uppercase tracking-wider transition-all cursor-pointer"
+                                    >
+                                      Track 📍
+                                    </button>
+
+                                    <button 
+                                      type="button"
+                                      onClick={() => {
+                                        if (window.confirm(`Remove delivery boy "${rider.name}" from roster?`)) {
+                                          removeDeliveryPartner(rider.id);
+                                          if (selectedRiderForTracking === rider.id) setSelectedRiderForTracking(null);
+                                        }
+                                      }}
+                                      className="p-1.5 bg-zinc-200 hover:bg-rose-500 hover:text-white dark:bg-zinc-800 text-zinc-500 rounded-lg cursor-pointer transition text-[9px]"
+                                      title="Delete profile"
+                                    >
+                                      <Trash className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+
+                        {(deliveryPartners || []).length === 0 && (
+                          <div className="text-center py-10 bg-slate-50 dark:bg-zinc-950 border rounded-2xl">
+                            <Bike className="w-8 h-8 text-zinc-400 mx-auto mb-1 opacity-70 animate-bounce" />
+                            <p className="text-zinc-450 font-bold">No delivery boys registered yet.</p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* ACTIVE ORDER ASSIGNMENT & REASSIGNMENT PANEL */}
+                    <div className="bg-white dark:bg-zinc-900 border rounded-3xl p-4 shadow-sm space-y-3">
+                      <div className="border-b pb-2 flex items-center justify-between gap-2">
+                        <div>
+                          <h4 className="font-black text-zinc-900 dark:text-zinc-50 tracking-tight uppercase flex items-center gap-1.5 text-[12px]">
+                            <ShoppingBag className="w-4 h-4 text-indigo-500" /> Order Assignment & Reassignment
+                          </h4>
+                          <p className="text-[10px] text-zinc-400">Assign or reassign delivery boys to active customer orders.</p>
+                        </div>
+                      </div>
+
+                      {(() => {
+                        const activeOrders = orders.filter(
+                          o => !['delivered', 'cancelled', 'rejected'].includes(o.status)
+                        );
+                        if (activeOrders.length === 0) {
+                          return (
+                            <p className="text-xs text-zinc-500 py-4 text-center">
+                              No active customer orders awaiting assignment right now.
+                            </p>
+                          );
+                        }
+                        return (
+                          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                            {activeOrders.map(order => (
+                              <div key={order.id} className="p-3 rounded-2xl bg-slate-50 dark:bg-zinc-850 border border-slate-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="font-mono font-black text-xs text-zinc-900 dark:text-zinc-100">
+                                      #{order.id.slice(-6).toUpperCase()}
+                                    </span>
+                                    <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-orange-500/15 text-orange-600">
+                                      {order.status.replace(/_/g, ' ')}
+                                    </span>
+                                    <span className="text-xs font-black text-emerald-600">₹{order.finalAmount}</span>
+                                  </div>
+                                  <p className="text-[10px] text-zinc-500 truncate">
+                                    {order.customerName} • {order.address?.locality || order.address?.villageTown || 'Chirala'}
+                                    {order.deliveryPartnerName ? ` • Assigned: ${order.deliveryPartnerName}` : ' • Unassigned'}
+                                  </p>
+                                </div>
+
+                                <select
+                                  value={order.deliveryPartnerId || ''}
+                                  onChange={async (e) => {
+                                    const pid = e.target.value;
+                                    if (!pid) return;
+                                    const ok = await updateOrderDeliveryPartner(order.id, pid);
+                                    if (ok) {
+                                      const dp = deliveryPartners.find(p => p.id === pid);
+                                      setRiderHubNotice(`Order #${order.id.slice(-6).toUpperCase()} assigned to ${dp?.name || 'Delivery Boy'}.`);
+                                    }
+                                  }}
+                                  className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 text-xs font-bold text-zinc-900 dark:text-zinc-100 shrink-0"
+                                >
+                                  <option value="">-- Assign Delivery Boy --</option>
+                                  {(deliveryPartners || [])
+                                    .filter(p => p.isApproved && p.status !== 'Suspended' && p.status !== 'Rejected')
+                                    .map(p => (
+                                      <option key={p.id} value={p.id}>
+                                        {p.name} ({p.serviceArea || p.address || 'Chirala'}) {p.isAvailable ? '🟢' : '🔴'}
+                                      </option>
+                                    ))}
+                                </select>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                    </div>
 
                 {/* LIVE TRACKING VISUALIZER MAP WIDGET */}
                 <div className="bg-white dark:bg-zinc-900 border rounded-3xl p-4 shadow-sm space-y-4">
@@ -4692,7 +5217,7 @@ export default function SuperAdminPanel() {
                             onClick={() => {
                               setIsDriftEnabled(!isDriftEnabled);
                               setGpsFeedLogs(prev => [
-                                `[${new Date().toLocaleTimeString()}] Super Admin toggled live drifting simulation: ${!isDriftEnabled ? 'ENABLED' : 'DISABLED'}`,
+                                `[${new Date().toLocaleTimeString()}] Admin toggled live drifting simulation: ${!isDriftEnabled ? 'ENABLED' : 'DISABLED'}`,
                                 ...prev
                               ]);
                             }}
@@ -4975,7 +5500,7 @@ export default function SuperAdminPanel() {
                                       });
 
                                       setGpsFeedLogs(prev => [
-                                        `[${new Date().toLocaleTimeString()}] 🚀 Super Admin manually jumped ${rider.name} coordinates to ${name} [${lat}, ${lng}]`,
+                                        `[${new Date().toLocaleTimeString()}] 🚀 Admin manually jumped ${rider.name} coordinates to ${name} [${lat}, ${lng}]`,
                                         ...prev
                                       ]);
                                       
@@ -5005,7 +5530,7 @@ export default function SuperAdminPanel() {
                           </h4>
                           <button
                             type="button"
-                            onClick={() => setGpsFeedLogs([`[${new Date().toLocaleTimeString()}] Telemetry feed cleared by Super Admin.`])}
+                            onClick={() => setGpsFeedLogs([`[${new Date().toLocaleTimeString()}] Telemetry feed cleared by Admin.`])}
                             className="text-[9px] text-zinc-400 hover:text-rose-500 font-bold"
                           >
                             Clear Feed
@@ -5369,9 +5894,8 @@ export default function SuperAdminPanel() {
                           const rawDate = new Date(d);
                           const dayLabel = rawDate.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' });
                           
-                          // Dynamic fallback pre-seeded mockup to display visually perfect live trends
-                          const revenue = map[d].totalRevenue || Math.floor(Math.random() * 5000) + 8000;
-                          const earnings = map[d].platformEarnings || Math.round(revenue * 0.23);
+                          const revenue = map[d].totalRevenue || 0;
+                          const earnings = map[d].platformEarnings || 0;
 
                           return {
                             date: d,
@@ -6845,7 +7369,7 @@ export default function SuperAdminPanel() {
                     🛡️ Admin Access Control & Granular Clearances
                   </h3>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    As Super Admin, you hold master clearance. You can visually designate other specific Admin accounts and toggle their active read/write permissions for specific operational modules in real-time.
+                    As Primary Admin, you hold master clearance. You can designate other specific Operator accounts and toggle their active read/write permissions for specific operational modules in real-time.
                   </p>
                 </div>
 
@@ -7292,7 +7816,7 @@ export default function SuperAdminPanel() {
                 <span>Date Range: <strong>{new Date(reportQueryStart).toLocaleDateString()}</strong> to <strong>{new Date(reportQueryEnd).toLocaleDateString()}</strong></span>
               </div>
               <div className="mt-2 text-zinc-400 text-right font-mono">
-                <span>Session: <strong>SUPER ADMIN LEVEL</strong></span>
+                <span>Session: <strong>ADMIN LEVEL</strong></span>
               </div>
             </div>
 

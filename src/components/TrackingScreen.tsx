@@ -1126,7 +1126,7 @@ export default function TrackingScreen() {
 
   if (!activeTrackingOrder) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 flex flex-col items-center justify-center p-6 text-center pb-24 transition-colors duration-300">
+      <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 flex flex-col items-center justify-center p-6 text-center pb-[calc(var(--nuvvo-bottom-nav-height,68px)+32px)] transition-colors duration-300">
         <div className="w-24 h-24 rounded-full bg-black p-1 border border-amber-500/40 shadow-2xl flex items-center justify-center mb-4">
           <img src="/nuvvo-logo.png" alt="Nuvvo Logo" className="w-full h-full rounded-full object-contain" referrerPolicy="no-referrer" />
         </div>
@@ -1145,7 +1145,7 @@ export default function TrackingScreen() {
   // Beautifully handle when this order gets cancelled (either in the history or directly here)
   if (activeTrackingOrder.status === 'cancelled') {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 flex flex-col items-center justify-center p-6 text-center pb-24 transition-colors duration-300">
+      <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 flex flex-col items-center justify-center p-6 text-center pb-[calc(var(--nuvvo-bottom-nav-height,68px)+32px)] transition-colors duration-300">
         <div className="w-20 h-20 bg-rose-100 dark:bg-rose-950/20 rounded-full flex items-center justify-center text-rose-500 mb-4 border border-rose-200">
           <AlertTriangle className="w-10 h-10 animate-bounce text-rose-500" />
         </div>
@@ -1256,7 +1256,7 @@ export default function TrackingScreen() {
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-32 transition-colors duration-300 relative">
+    <div className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-[calc(var(--nuvvo-bottom-nav-height,68px)+64px)] transition-colors duration-300 relative">
       
       {/* Custom Share Toast Notification overlays */}
       <AnimatePresence>

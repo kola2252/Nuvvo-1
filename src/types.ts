@@ -5,6 +5,7 @@
 
 export const VegIndicator = {
   VEG: 'veg',
+  EGG: 'egg',
   NON_VEG: 'non-veg',
 } as const;
 export type VegIndicator = (typeof VegIndicator)[keyof typeof VegIndicator];
@@ -262,6 +263,12 @@ export interface Order {
   receiptArchived?: boolean;
   receiptArchivedAt?: string;
   receiptArchivedBy?: string;
+  reportArchived?: boolean;
+  reportArchivedAt?: string;
+  reportArchivedBy?: string;
+  territoryArchived?: boolean;
+  territoryArchivedAt?: string;
+  territoryArchivedBy?: string;
 }
 
 export interface PointsTransaction {
@@ -354,6 +361,9 @@ export interface DeliveryPartnerProfile {
   monthlySalary?: number;
   salaryPayments?: StaffSalaryPayment[];
   currentBalance?: number;
+  serviceArea?: string;
+  joiningDate?: string;
+  updatedAt?: string;
 }
 
 export interface FranchiseApplication {
@@ -394,14 +404,18 @@ export interface AuditLog {
 
 export interface Coupon {
   code: string;
+  name?: string;
   discountType: 'percentage' | 'flat';
   value: number;
+  maxDiscount?: number;
   minOrder: number;
   description: string;
+  startDate?: string;
   expiryDate?: string;
   isActive?: boolean;
   maxUses?: number;
   usedCount?: number;
+  applicableRestaurantIds?: string[];
 }
 
 export interface AppNotification {
@@ -588,6 +602,24 @@ export interface SupportTicket {
   createdAt: string;
   updatedAt: string;
 }
+
+export interface FoodCategoryConfig {
+  id: string;
+  name: string;
+  image: string;
+  displayOrder: number;
+  isVisible: boolean;
+  updatedAt?: string;
+}
+
+export interface CatalogSyncStatus {
+  state: 'idle' | 'saving' | 'saved' | 'error';
+  lastSavedAt: string | null;
+  target?: string;
+  message?: string;
+  supabaseSynced?: boolean;
+}
+
 
 
 
