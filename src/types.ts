@@ -97,10 +97,12 @@ export interface Restaurant {
   phone?: string; // onboarded phone (for verification/WhatsApp)
   
   // Working Hours & Schedule state
-  openingTime?: string; // e.g. "09:00"
+  openingTime?: string; // e.g. "07:00"
   closingTime?: string; // e.g. "23:00"
   weeklySchedule?: string[]; // e.g. ["Monday", "Tuesday", ...]
   holidaySchedule?: string[]; // holiday dates or description e.g. ["2026-12-25"]
+  dayWiseHours?: Record<string, { isOpen?: boolean; openingTime?: string; closingTime?: string }>;
+  temporaryClosureReason?: string;
   forceStatus?: 'auto' | 'force_open' | 'force_close' | 'temp_closed' | 'emergency_closed';
 }
 
@@ -269,6 +271,12 @@ export interface Order {
   territoryArchived?: boolean;
   territoryArchivedAt?: string;
   territoryArchivedBy?: string;
+  completedArchived?: boolean;
+  completedArchivedAt?: string;
+  completedArchivedBy?: string;
+  cancelledArchived?: boolean;
+  cancelledArchivedAt?: string;
+  cancelledArchivedBy?: string;
 }
 
 export interface PointsTransaction {
@@ -415,7 +423,9 @@ export interface Coupon {
   isActive?: boolean;
   maxUses?: number;
   usedCount?: number;
+  offerScope?: 'all' | 'restaurant' | 'food';
   applicableRestaurantIds?: string[];
+  applicableFoodIds?: string[];
 }
 
 export interface AppNotification {
@@ -577,6 +587,12 @@ export interface StoreOperationsConfig {
   acceptNewOrders?: boolean;
   pauseReason?: string;
   openingHoursLabel?: string;
+  openingTime?: string;
+  closingTime?: string;
+  timezone?: string;
+  weeklySchedule?: string[];
+  holidaySchedule?: string[];
+  dayWiseHours?: Record<string, { isOpen?: boolean; openingTime?: string; closingTime?: string }>;
   deliveryRadiusKm?: number;
   baseDeliveryDistanceKm?: number;
   perKmDeliveryFee?: number;

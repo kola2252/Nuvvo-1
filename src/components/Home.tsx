@@ -34,10 +34,11 @@ import {
   RotateCcw,
   AlertTriangle,
   RefreshCw,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import LazyImage from './LazyImage';
 import PromotionalCarousel from './PromotionalCarousel';
-import PWAInstallBanner from './PWAInstallBanner';
 import AddressSelectorModal from './AddressSelectorModal';
 import RestaurantMenuView from './RestaurantMenuView';
 import { getDefaultCategoryImage } from '../data/defaultCategoryImages';
@@ -54,7 +55,15 @@ import {
   setPreferredScheduleMode,
   SCHEDULE_MODE_EVENT,
   getClosingSoonMinutes,
+  setAppearanceMode,
 } from '../utils/customerPreferences';
+import { useHorizontalSwipe } from '../utils/useHorizontalSwipe';
+import {
+  filterValidCouponsForContext,
+  formatOfferBadgeText,
+  isCouponCurrentlyValid,
+} from '../utils/offers';
+import { getNuvvoOperationalStatus } from '../utils/operatingHours';
 
 type SortOption = 'recommended' | 'rating' | 'deliveryTime' | 'distance' | 'costLow';
 type PriceRangeFilter = 'all' | 'under250' | '250to500' | 'above500';
@@ -87,7 +96,9 @@ const HOME_COPY: Record<'en' | 'te' | 'hi', Record<string, string>> = {
     matchingDishes: 'Dishes Matching Search',
     restaurantsCount: 'restaurants',
     viewMenu: 'View Menu',
-    itemsCount: 'items',
+    itemsCount: 'available items',
+    availableOffersTitle: 'Available Offers',
+    offerTapApply: 'Tap to apply',
     mins: 'mins',
     km: 'km',
     newBadge: 'New',
@@ -144,6 +155,8 @@ const HOME_COPY: Record<'en' | 'te' | 'hi', Record<string, string>> = {
     restaurantsCount: 'రెస్టారెంట్లు',
     viewMenu: 'మెనూ చూడండి',
     itemsCount: 'వంటకాలు',
+    availableOffersTitle: 'అందుబాటులో ఉన్న ఆఫర్లు',
+    offerTapApply: 'వర్తింపజేయండి',
     mins: 'నిమి',
     km: 'కి.మీ',
     newBadge: 'కొత్తది',
@@ -200,6 +213,8 @@ const HOME_COPY: Record<'en' | 'te' | 'hi', Record<string, string>> = {
     restaurantsCount: 'रेस्तरां',
     viewMenu: 'मेनू देखें',
     itemsCount: 'व्यंजन',
+    availableOffersTitle: 'उपलब्ध ऑफ़र',
+    offerTapApply: 'लागू करें',
     mins: 'मिनट',
     km: 'किमी',
     newBadge: 'नया',
@@ -273,12 +288,14 @@ interface RestaurantCardProps {
   restaurant: Restaurant;
   featuredDishes: FeaturedDishSlide[];
   dishCount: number;
+  adminOfferLabels?: string[];
   isFavorite: boolean;
   onToggleFavorite: (id: string) => void;
   onHideRestaurant: (id: string, name: string) => void;
   onOpenMenu: (id: string) => void;
-  statusInfo: { status: string; label: string; color: string };
+  statusInfo: { status: string; label: string; color: string; nextOpeningText?: string | null };
   closingSoonMins: number | null;
+  nuvvoIsOpen?: boolean;
   copy: Record<string, string>;
   compact?: boolean;
 }
@@ -287,17 +304,20 @@ function RestaurantCard({
   restaurant,
   featuredDishes,
   dishCount,
+  adminOfferLabels = [],
   isFavorite,
   onToggleFavorite,
   onHideRestaurant,
   onOpenMenu,
   statusInfo,
   closingSoonMins,
+  nuvvoIsOpen = true,
   copy,
   compact = false,
 }: RestaurantCardProps) {
   const [slideIdx, setSlideIdx] = useState(0);
-  const touchStartX = useRef<number | null>(null);
+  const pointerStartX = useRef<number | null>(null);
+  const didDragCardRef = useRef<boolean>(false);
 
   const carouselSlides = useMemo(() => {
     const seen = new Set<string>();
@@ -330,6 +350,8 @@ function RestaurantCard({
   const currentImg = currentSlide?.url || '';
   const hasMultipleImages = carouselSlides.length > 1;
   const isOpen = statusInfo.status === 'open';
+  const isOpeningSoon = statusInfo.status === 'opening_soon';
+  const canAcceptOrders = isOpen && nuvvoIsOpen;
 
   const cuisinesList =
     Array.isArray(restaurant.cuisines) && restaurant.cuisines.length > 0
@@ -340,43 +362,95 @@ function RestaurantCard({
       ? [restaurant.businessType]
       : [];
 
-  const genuineOffers = Array.isArray(restaurant.offers)
-    ? restaurant.offers.filter((o) => typeof o === 'string' && o.trim().length > 0)
-    : [];
+  const genuineOffers = [
+    ...(Array.isArray(restaurant.offers)
+      ? restaurant.offers.filter((o) => typeof o === 'string' && o.trim().length > 0)
+      : []),
+    ...adminOfferLabels,
+  ].filter((val, idx, arr) => val && arr.indexOf(val) === idx);
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    touchStartX.current = e.touches[0].clientX;
+    pointerStartX.current = e.touches[0].clientX;
+    didDragCardRef.current = false;
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartX.current === null || !hasMultipleImages) return;
-    const diff = touchStartX.current - e.changedTouches[0].clientX;
+    if (pointerStartX.current === null || !hasMultipleImages) return;
+    const diff = pointerStartX.current - e.changedTouches[0].clientX;
     if (Math.abs(diff) > 36) {
       e.stopPropagation();
+      didDragCardRef.current = true;
       if (diff > 0) {
         setSlideIdx((prev) => (prev + 1) % carouselSlides.length);
       } else {
         setSlideIdx((prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length);
       }
     }
-    touchStartX.current = null;
+    pointerStartX.current = null;
+  };
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    if (!hasMultipleImages || e.button !== 0) return;
+    pointerStartX.current = e.clientX;
+    didDragCardRef.current = false;
+  };
+
+  const handleMouseUp = (e: React.MouseEvent) => {
+    if (pointerStartX.current === null || !hasMultipleImages) return;
+    const diff = pointerStartX.current - e.clientX;
+    if (Math.abs(diff) > 36) {
+      e.stopPropagation();
+      didDragCardRef.current = true;
+      if (diff > 0) {
+        setSlideIdx((prev) => (prev + 1) % carouselSlides.length);
+      } else {
+        setSlideIdx((prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length);
+      }
+    }
+    pointerStartX.current = null;
+  };
+
+  const handleCardKeyDown = (e: React.KeyboardEvent) => {
+    if (!hasMultipleImages) return;
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopPropagation();
+      setSlideIdx((prev) => (prev + 1) % carouselSlides.length);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      e.stopPropagation();
+      setSlideIdx((prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length);
+    }
   };
 
   return (
     <article
       data-testid={compact ? `recommended-restaurant-${restaurant.id}` : `restaurant-card-${restaurant.id}`}
-      onClick={() => onOpenMenu(restaurant.id)}
+      tabIndex={0}
+      onKeyDown={handleCardKeyDown}
+      onClick={() => {
+        if (didDragCardRef.current) {
+          didDragCardRef.current = false;
+          return;
+        }
+        onOpenMenu(restaurant.id);
+      }}
       className={`bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-3xl overflow-hidden shadow-xs hover:shadow-lg transition-all duration-200 cursor-pointer group flex flex-col ${
         !isOpen ? 'opacity-90' : ''
       } ${compact ? 'w-[280px] sm:w-[310px] shrink-0' : ''}`}
     >
-      {/* Large Swipeable Image Carousel */}
+      {/* Large Swipeable Image Carousel (Manual Touch, Mouse Drag & Keyboard) */}
       <div
         className={`relative w-full bg-slate-100 dark:bg-zinc-800 overflow-hidden select-none ${
           compact ? 'h-40' : 'h-48 sm:h-52'
-        }`}
+        } ${hasMultipleImages ? 'cursor-grab active:cursor-grabbing' : ''}`}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
+        onMouseDown={handleMouseDown}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={() => {
+          pointerStartX.current = null;
+        }}
       >
         <LazyImage
           src={currentImg}
@@ -395,9 +469,9 @@ function RestaurantCard({
           <div className="flex items-center gap-1.5 min-w-0">
             <span
               className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wide backdrop-blur-md shadow-sm truncate ${
-                closingSoonMins !== null
+                closingSoonMins !== null || isOpeningSoon
                   ? 'bg-amber-600/95 text-white'
-                  : isOpen
+                  : canAcceptOrders
                   ? 'bg-emerald-600/90 text-white'
                   : 'bg-zinc-900/90 text-rose-300 border border-rose-500/40'
               }`}
@@ -520,6 +594,12 @@ function RestaurantCard({
               <span className="truncate">{restaurant.address}</span>
             </p>
           )}
+          {!isOpen && statusInfo.nextOpeningText && (
+            <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300 line-clamp-1 mt-1 flex items-center gap-1">
+              <Clock className="w-3 h-3 shrink-0" />
+              <span className="truncate">{statusInfo.nextOpeningText}</span>
+            </p>
+          )}
         </div>
 
         <div className="pt-2.5 border-t border-slate-100 dark:border-zinc-800/80 flex items-center justify-between gap-2 text-xs font-bold text-zinc-700 dark:text-zinc-300">
@@ -572,9 +652,21 @@ export default function Home() {
     language,
     getRestaurantOpenStatus,
     storeOperationsConfig,
+    couponsList,
+    applyCouponCode,
+    appliedCoupon,
+    darkMode,
+    toggleDarkMode,
   } = useApp();
 
   const copy = HOME_COPY[language] || HOME_COPY.en;
+
+  const categorySwipe = useHorizontalSwipe(220);
+  const filterSwipe = useHorizontalSwipe(180);
+  const offersSwipe = useHorizontalSwipe(240);
+  const matchedDishesSwipe = useHorizontalSwipe(240);
+  const recommendedSwipe = useHorizontalSwipe(280);
+  const [offerToast, setOfferToast] = useState<string | null>(null);
 
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [vegMode, setVegModeState] = useState<boolean>(() => getVegMode(user?.id));
@@ -599,7 +691,13 @@ export default function Home() {
   const [menuInitialSearch, setMenuInitialSearch] = useState<string>('');
   const [isListeningVoice, setIsListeningVoice] = useState<boolean>(false);
   const [hideToast, setHideToast] = useState<{ id: string; name: string } | null>(null);
+  const [, setClockTick] = useState<number>(0);
   const recognitionRef = useRef<any>(null);
+
+  useEffect(() => {
+    const id = setInterval(() => setClockTick((t) => t + 1), 60_000);
+    return () => clearInterval(id);
+  }, []);
 
   // Sync Veg Mode, Hidden Restaurants, and Schedule Mode across Home, Menu & Profile
   useEffect(() => {
@@ -848,6 +946,11 @@ export default function Home() {
     return map;
   }, [safeFoodCatalog]);
 
+  const validActiveOffers = useMemo(
+    () => (Array.isArray(couponsList) ? couponsList.filter((c) => isCouponCurrentlyValid(c)) : []),
+    [couponsList]
+  );
+
   // Cart summary for Sticky View Cart bar on Home
   const { totalCartCount, cartSubtotal } = useMemo(() => {
     const safeCart = Array.isArray(cart) ? cart : [];
@@ -918,8 +1021,9 @@ export default function Home() {
       }
 
       if (offersOnly) {
-        const hasOffers = Array.isArray(rest.offers) && rest.offers.some((o) => typeof o === 'string' && o.trim().length > 0);
-        if (!hasOffers) return false;
+        const hasRestOffers = Array.isArray(rest.offers) && rest.offers.some((o) => typeof o === 'string' && o.trim().length > 0);
+        const hasAdminOffers = filterValidCouponsForContext(validActiveOffers, { restaurantId: rest.id }).length > 0;
+        if (!hasRestOffers && !hasAdminOffers) return false;
       }
 
       if (priceRange !== 'all') {
@@ -990,6 +1094,7 @@ export default function Home() {
     nearFastOnly,
     minRating,
     offersOnly,
+    validActiveOffers,
     priceRange,
     sortBy,
     searchQuery,
@@ -1000,12 +1105,14 @@ export default function Home() {
   const recommendedRestaurants = useMemo(() => {
     if (searchQuery.trim() || filteredRestaurants.length < 2) return [];
     const prioritized = [...filteredRestaurants].sort((a, b) => {
-      const scoreA = (a.isPromoted ? 10 : 0) + (a.rating || 0) + (Array.isArray(a.offers) && a.offers.length > 0 ? 1.5 : 0);
-      const scoreB = (b.isPromoted ? 10 : 0) + (b.rating || 0) + (Array.isArray(b.offers) && b.offers.length > 0 ? 1.5 : 0);
+      const aOffersCount = (Array.isArray(a.offers) ? a.offers.length : 0) + filterValidCouponsForContext(validActiveOffers, { restaurantId: a.id }).length;
+      const bOffersCount = (Array.isArray(b.offers) ? b.offers.length : 0) + filterValidCouponsForContext(validActiveOffers, { restaurantId: b.id }).length;
+      const scoreA = (a.isPromoted ? 10 : 0) + (a.rating || 0) + (aOffersCount > 0 ? 1.5 : 0);
+      const scoreB = (b.isPromoted ? 10 : 0) + (b.rating || 0) + (bOffersCount > 0 ? 1.5 : 0);
       return scoreB - scoreA;
     });
     return prioritized.slice(0, 6);
-  }, [filteredRestaurants, searchQuery]);
+  }, [filteredRestaurants, searchQuery, validActiveOffers]);
 
   // Matching dishes when user enters a search query (clicking opens the dish's own restaurant menu!)
   const searchMatchedDishes = useMemo(() => {
@@ -1052,9 +1159,11 @@ export default function Home() {
     );
   }
 
+  const nuvvoOpsStatus = getNuvvoOperationalStatus(storeOperationsConfig);
   const isStorePaused =
-    storeOperationsConfig &&
-    (storeOperationsConfig.acceptNewOrders === false || storeOperationsConfig.pauseNewOrders === true);
+    nuvvoOpsStatus.status === 'temp_closed' ||
+    (storeOperationsConfig &&
+      (storeOperationsConfig.acceptNewOrders === false || storeOperationsConfig.pauseNewOrders === true));
 
   const activeFilterCount =
     (sortBy !== 'recommended' ? 1 : 0) +
@@ -1106,6 +1215,12 @@ export default function Home() {
         </div>
       )}
 
+      {offerToast && (
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 bg-zinc-900 text-white px-4 py-2 rounded-2xl shadow-xl text-xs font-bold border border-orange-500/40 max-w-[90vw] truncate">
+          {offerToast}
+        </div>
+      )}
+
       {/* Top Bar: Delivery Location Selector, Brand Mark, Full View, Customer Profile Icon */}
       <header className="flex items-center justify-between gap-2.5 mb-3">
         <button
@@ -1121,13 +1236,28 @@ export default function Home() {
               <span>{currentAddress?.type || copy.deliveryTo}</span>
               <ChevronDown className="w-3.5 h-3.5 group-hover:translate-y-0.5 transition-transform" />
             </div>
-            <p className="text-xs sm:text-sm font-extrabold text-zinc-900 dark:text-zinc-100 truncate max-w-[170px] sm:max-w-[320px] md:max-w-md">
+            <p className="text-xs sm:text-sm font-extrabold text-zinc-900 dark:text-zinc-100 truncate max-w-[140px] sm:max-w-[320px] md:max-w-md">
               {currentAddress?.street || currentAddress?.area || 'Chirala Town, Andhra Pradesh'}
             </p>
           </div>
         </button>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            data-testid="desktop-theme-toggle-btn"
+            onClick={() => {
+              const nextDark = !darkMode;
+              toggleDarkMode();
+              setAppearanceMode(nextDark ? 'dark' : 'light');
+            }}
+            title={darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            aria-label={darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            className="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-zinc-700 dark:text-amber-400 hover:text-orange-600 dark:hover:text-amber-300 hover:border-orange-300 dark:hover:border-amber-500/40 shadow-2xs transition-all cursor-pointer"
+          >
+            {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+
           <button
             type="button"
             onClick={toggleFullscreen}
@@ -1145,17 +1275,22 @@ export default function Home() {
             </span>
           </button>
 
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-black bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-sm">
-            <img
-              src="/nuvvo-logo.png"
-              alt="Nuvvo"
-              className="w-4 h-4 rounded-full object-cover bg-white"
-              onError={(e) => {
-                (e.currentTarget as HTMLImageElement).style.display = 'none';
-              }}
-            />
-            <span className="hidden xs:inline sm:inline">Nuvvo</span>
-          </span>
+          <div
+            data-testid="home-header-brand"
+            className="inline-flex items-center gap-2 px-2.5 py-1 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xs shrink-0"
+          >
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-black p-0.5 border border-amber-500/40 shrink-0 flex items-center justify-center overflow-hidden">
+              <img
+                src="/nuvvo-logo.png"
+                alt="Nuvvo Logo"
+                className="w-full h-full rounded-full object-contain"
+                referrerPolicy="no-referrer"
+              />
+            </div>
+            <span className="font-black text-sm sm:text-base tracking-tight text-zinc-950 dark:text-zinc-50 leading-none">
+              Nuvvo
+            </span>
+          </div>
 
           {/* Customer Profile Icon */}
           <button
@@ -1182,12 +1317,25 @@ export default function Home() {
         </div>
       </header>
 
-      {/* Store Paused Informational Notice if Admin toggled Pause/Emergency Stop */}
-      {isStorePaused && (
-        <div className="mb-3 px-4 py-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-xs font-bold text-amber-800 dark:text-amber-300">
-          {copy.pausedNotice}
+      {/* Nuvvo Platform Operating Hours / Pause Notice (Browsing remains available) */}
+      {isStorePaused ? (
+        <div
+          data-testid="home-nuvvo-hours-notice"
+          className="mb-3 px-4 py-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-xs font-bold text-amber-800 dark:text-amber-300"
+        >
+          {storeOperationsConfig?.pauseReason || copy.pausedNotice}
         </div>
-      )}
+      ) : !nuvvoOpsStatus.isOpen ? (
+        <div
+          data-testid="home-nuvvo-hours-notice"
+          className="mb-3 px-4 py-2.5 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 text-xs font-bold text-rose-800 dark:text-rose-200 flex items-center justify-between gap-2"
+        >
+          <span className="flex items-center gap-2">
+            <Clock className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+            <span>{nuvvoOpsStatus.label} • {nuvvoOpsStatus.message}</span>
+          </span>
+        </div>
+      ) : null}
 
       {/* Live Supabase / Server Connection Warning (Never restores sample data) */}
       {(foodError || !supabaseConnected) && (
@@ -1251,9 +1399,6 @@ export default function Home() {
           )}
         </div>
       </div>
-
-      {/* PWA Install Banner */}
-      <PWAInstallBanner />
 
       {/* Promotional Spotlight Carousel */}
       {!searchQuery && (
@@ -1335,7 +1480,9 @@ export default function Home() {
         {/* Premium Horizontal Food Categories with Studio Food Photos & Orange Selection Underline */}
         <div
           data-testid="home-category-strip"
-          className="flex items-end gap-3.5 overflow-x-auto no-scrollbar pt-1 pb-0.5 px-0.5 scroll-smooth border-b border-slate-100 dark:border-zinc-800/80"
+          ref={categorySwipe.ref}
+          {...categorySwipe.handlers}
+          className="flex items-end gap-3.5 overflow-x-auto no-scrollbar pt-1 pb-0.5 px-0.5 scroll-smooth border-b border-slate-100 dark:border-zinc-800/80 cursor-grab active:cursor-grabbing"
         >
           {categoryRecords.map((catRec) => {
             const cat = catRec.name;
@@ -1390,7 +1537,11 @@ export default function Home() {
         </div>
 
         {/* Discovery Filter Bar: Filters, Near & Fast, Price Range, Scheduled */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+        <div
+          ref={filterSwipe.ref}
+          {...filterSwipe.handlers}
+          className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5 cursor-grab active:cursor-grabbing"
+        >
           <button
             type="button"
             data-testid="home-filters-btn"
@@ -1478,7 +1629,11 @@ export default function Home() {
             <Flame className="w-4 h-4 text-orange-500" />
             {copy.matchingDishes} ({searchMatchedDishes.length})
           </h2>
-          <div className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-2">
+          <div
+            ref={matchedDishesSwipe.ref}
+            {...matchedDishesSwipe.handlers}
+            className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-2 cursor-grab active:cursor-grabbing"
+          >
             {searchMatchedDishes.map((dish) => {
               const dishRest = visibleRestaurants.find((r) => r.id === dish.restaurantId);
               if (!dishRest) return null;
@@ -1519,6 +1674,67 @@ export default function Home() {
         </section>
       )}
 
+      {/* Admin-Controlled Available Offers Section (Hidden completely when 0 valid active offers exist) */}
+      {!searchQuery.trim() && validActiveOffers.length > 0 && (
+        <section className="mb-6" data-testid="home-available-offers-section">
+          <div className="flex items-center justify-between mb-2.5">
+            <h2 className="text-base sm:text-lg font-black text-zinc-950 dark:text-zinc-50 tracking-tight flex items-center gap-2">
+              <Tag className="w-4 h-4 text-orange-500" />
+              <span>{copy.availableOffersTitle}</span>
+            </h2>
+          </div>
+          <div
+            ref={offersSwipe.ref}
+            {...offersSwipe.handlers}
+            className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-1 cursor-grab active:cursor-grabbing"
+          >
+            {validActiveOffers.map((offer) => {
+              const isApplied = appliedCoupon?.code === offer.code;
+              const targetRest =
+                Array.isArray(offer.applicableRestaurantIds) && offer.applicableRestaurantIds.length === 1
+                  ? visibleRestaurants.find((r) => r.id === offer.applicableRestaurantIds![0])
+                  : undefined;
+              return (
+                <button
+                  key={offer.code}
+                  type="button"
+                  data-testid={`home-offer-card-${offer.code}`}
+                  onClick={() => {
+                    const res = applyCouponCode(offer.code);
+                    setOfferToast(res.message);
+                    setTimeout(() => setOfferToast(null), 3500);
+                    if (targetRest) {
+                      openRestaurant(targetRest.id);
+                    }
+                  }}
+                  className={`shrink-0 min-w-[235px] max-w-[280px] text-left rounded-2xl p-3.5 border transition-all cursor-pointer select-none ${
+                    isApplied
+                      ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-400 dark:border-emerald-700'
+                      : 'bg-white dark:bg-zinc-900 border-orange-200/80 dark:border-zinc-800 hover:border-orange-400 shadow-2xs'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-black text-xs px-2 py-0.5 rounded-lg bg-orange-600 text-white">
+                      {offer.code}
+                    </span>
+                    <span className="text-[10px] font-black uppercase tracking-wider text-orange-600 dark:text-orange-400">
+                      {isApplied ? 'Applied' : copy.offerTapApply}
+                    </span>
+                  </div>
+                  <p className="text-xs font-black text-zinc-900 dark:text-zinc-100 mt-2 truncate">
+                    {formatOfferBadgeText(offer)}
+                  </p>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-1 mt-0.5">
+                    {targetRest ? `${targetRest.name} • ` : ''}
+                    {offer.description || 'Verified Admin deal'}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Recommended Restaurants Grid with Large Images */}
       {recommendedRestaurants.length > 0 && (
         <section className="mb-7" data-testid="home-recommended-section">
@@ -1529,9 +1745,19 @@ export default function Home() {
             </h2>
           </div>
 
-          <div className="flex items-stretch gap-4 overflow-x-auto no-scrollbar pb-2">
+          <div
+            ref={recommendedSwipe.ref}
+            {...recommendedSwipe.handlers}
+            className="flex items-stretch gap-4 overflow-x-auto no-scrollbar pb-2 cursor-grab active:cursor-grabbing"
+          >
             {recommendedRestaurants.map((rest) => {
               const restDishes = dishesByRestaurant.get(rest.id) || [];
+              const availableRestDishes = restDishes.filter(
+                (d) => d.isAvailable !== false && d.is_available !== false
+              );
+              const adminOfferLabels = filterValidCouponsForContext(validActiveOffers, {
+                restaurantId: rest.id,
+              }).map((c) => `${c.code}: ${formatOfferBadgeText(c)}`);
               const featuredDishes: FeaturedDishSlide[] = restDishes
                 .filter((d) => Boolean((d.image || d.image_url || '').trim()))
                 .map((d) => ({
@@ -1552,13 +1778,15 @@ export default function Home() {
                   key={`rec-${rest.id}`}
                   restaurant={rest}
                   featuredDishes={featuredDishes}
-                  dishCount={restDishes.length}
+                  dishCount={availableRestDishes.length}
+                  adminOfferLabels={adminOfferLabels}
                   isFavorite={isFav}
                   onToggleFavorite={toggleFavoriteRestaurant}
                   onHideRestaurant={handleHideRestaurant}
                   onOpenMenu={(id) => openRestaurant(id)}
                   statusInfo={statusInfo}
                   closingSoonMins={closingSoonMins}
+                  nuvvoIsOpen={nuvvoOpsStatus.isOpen}
                   copy={copy}
                   compact
                 />
@@ -1623,6 +1851,12 @@ export default function Home() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {filteredRestaurants.map((rest) => {
               const restDishes = dishesByRestaurant.get(rest.id) || [];
+              const availableRestDishes = restDishes.filter(
+                (d) => d.isAvailable !== false && d.is_available !== false
+              );
+              const adminOfferLabels = filterValidCouponsForContext(validActiveOffers, {
+                restaurantId: rest.id,
+              }).map((c) => `${c.code}: ${formatOfferBadgeText(c)}`);
               const featuredDishes: FeaturedDishSlide[] = restDishes
                 .filter((d) => Boolean((d.image || d.image_url || '').trim()))
                 .map((d) => ({
@@ -1643,13 +1877,15 @@ export default function Home() {
                   key={rest.id}
                   restaurant={rest}
                   featuredDishes={featuredDishes}
-                  dishCount={restDishes.length}
+                  dishCount={availableRestDishes.length}
+                  adminOfferLabels={adminOfferLabels}
                   isFavorite={isFav}
                   onToggleFavorite={toggleFavoriteRestaurant}
                   onHideRestaurant={handleHideRestaurant}
                   onOpenMenu={(id) => openRestaurant(id)}
                   statusInfo={statusInfo}
                   closingSoonMins={closingSoonMins}
+                  nuvvoIsOpen={nuvvoOpsStatus.isOpen}
                   copy={copy}
                 />
               );

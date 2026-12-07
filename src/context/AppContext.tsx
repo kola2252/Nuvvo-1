@@ -16,6 +16,19 @@ import {
 import { FOOD_CATALOG, RESTAURANTS, MOCK_COUPONS } from '../data/catalog';
 import { generatePreloadedChiralaRestaurants } from '../data/chiralaPartners';
 import { APP_THEMES } from '../data/themes';
+import {
+  isCouponCurrentlyValid,
+  doesCouponMatchContext,
+  computeCouponDiscountAmount
+} from '../utils/offers';
+import {
+  ALL_WEEKDAYS,
+  DEFAULT_NUVVO_CLOSING_TIME,
+  DEFAULT_NUVVO_OPENING_TIME,
+  DEFAULT_NUVVO_TIMEZONE,
+  evaluateOrderAvailability,
+  getRestaurantAvailabilityStatus
+} from '../utils/operatingHours';
 import { isAdminRole, isSuperAdminRole, normalizePhoneNumber, normalizeAdminPhoneDigits, isAuthorizedAdminPhone, hasActiveAdminJwtSession, hasActiveSuperAdminJwtSession, getStoredAuthToken } from '../config/authConfig';
 import { getClientAppOrigin, getClientRecoveryRedirectUrl } from '../utils/appUrl';
 import { 
@@ -258,6 +271,18 @@ interface AppContextProps {
     scheduledTime?: string,
     checkoutWhatsapp?: { customerWhatsappNumber?: string; whatsappOptIn?: boolean; customerEmail?: string }
   ) => Order | null;
+  placeOrderAndConfirm: (
+    paymentMethod?: PaymentMethodType | string,
+    phonePeNoOrDetails?: any,
+    scheduledTime?: string,
+    checkoutWhatsapp?: { customerWhatsappNumber?: string; whatsappOptIn?: boolean; customerEmail?: string },
+    idempotencyKeyOverride?: string
+  ) => Promise<{
+    success: boolean;
+    order?: Order;
+    error?: string;
+    pushNotificationStatus?: 'granted' | 'denied_or_default' | 'unsupported';
+  }>;
   reorderItems: (order: Order, freshCatalogOverride?: FoodItem[]) => {
     addedCount: number;
     skippedNames: string[];
@@ -295,6 +320,10 @@ interface AppContextProps {
   restoreReportOrders: (orderIds: string[]) => Promise<{ success: boolean; updatedIds?: string[]; error?: string }>;
   archiveTerritoryOrders: (orderIds: string[]) => Promise<{ success: boolean; updatedIds?: string[]; error?: string }>;
   restoreTerritoryOrders: (orderIds: string[]) => Promise<{ success: boolean; updatedIds?: string[]; error?: string }>;
+  archiveCompletedOrders: (orderIds: string[], clearAll?: boolean) => Promise<{ success: boolean; updatedIds?: string[]; error?: string }>;
+  restoreCompletedOrders: (orderIds: string[]) => Promise<{ success: boolean; updatedIds?: string[]; error?: string }>;
+  archiveCancelledOrders: (orderIds: string[], clearAll?: boolean) => Promise<{ success: boolean; updatedIds?: string[]; error?: string }>;
+  restoreCancelledOrders: (orderIds: string[]) => Promise<{ success: boolean; updatedIds?: string[]; error?: string }>;
   submitOrderRating: (orderId: string, rating: number, feedback?: string) => void;
   submitDeliveryPartnerRating: (orderId: string, rating: number, feedback?: string, tags?: string[]) => void;
   updateOrderPaymentStatus: (orderId: string, paymentStatus: PaymentStatusType | string, notes?: string) => void;
@@ -476,21 +505,29 @@ interface AppContextProps {
   
   // Restaurant Open/Closed Operating Schedules and manual override
   getRestaurantOpenStatus: (restaurant: Restaurant) => {
-    status: 'open' | 'closed' | 'temp_closed' | 'emergency_closed';
+    status: 'open' | 'opening_soon' | 'closed' | 'temp_closed' | 'emergency_closed';
+    isOpen?: boolean;
+    isClosingSoon?: boolean;
+    closingSoonMinutes?: number | null;
+    openingSoonMinutes?: number | null;
     label: string;
     color: string;
     message: string;
+    nextOpeningText?: string | null;
   };
   updateRestaurantOperatingHours: (
     id: string, 
     openingTime: string, 
     closingTime: string, 
     weeklySchedule: string[],
-    holidaySchedule?: string[]
+    holidaySchedule?: string[],
+    dayWiseHours?: Record<string, { isOpen?: boolean; openingTime?: string; closingTime?: string }>,
+    temporaryClosureReason?: string
   ) => void;
   updateRestaurantForceStatus: (
     id: string, 
-    forceStatus: 'auto' | 'force_open' | 'force_close' | 'temp_closed' | 'emergency_closed'
+    forceStatus: 'auto' | 'force_open' | 'force_close' | 'temp_closed' | 'emergency_closed',
+    temporaryClosureReason?: string
   ) => void;
 
   isOffline: boolean;
@@ -839,7 +876,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
-  // Store Operations Configuration (preserves Chirala baseline fees unless Admin enables custom overrides)
+  // Store Operations Configuration (preserves Chirala baseline fees & custom timings; defaults to 07:00-23:00 Asia/Kolkata)
   const DEFAULT_STORE_OPERATIONS_CONFIG: StoreOperationsConfig = {
     isCustomConfigActive: false,
     pauseNewOrders: false,
@@ -850,6 +887,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     minOrderAmount: 0,
     taxRatePercent: 5,
     packagingFee: 0,
+    openingTime: DEFAULT_NUVVO_OPENING_TIME,
+    closingTime: DEFAULT_NUVVO_CLOSING_TIME,
+    timezone: DEFAULT_NUVVO_TIMEZONE,
+    weeklySchedule: [...ALL_WEEKDAYS],
+    holidaySchedule: [],
+    dayWiseHours: {},
     openingHoursLabel: '07:00 AM - 11:00 PM',
     deliveryRadiusKm: 15,
     baseDeliveryDistanceKm: 3,
@@ -861,7 +904,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const [storeOperationsConfig, setStoreOperationsConfig] = useState<StoreOperationsConfig>(() => {
-    return safeParse<StoreOperationsConfig>('nuvvo_store_operations_config', DEFAULT_STORE_OPERATIONS_CONFIG);
+    const parsed = safeParse<StoreOperationsConfig>('nuvvo_store_operations_config', DEFAULT_STORE_OPERATIONS_CONFIG);
+    return { ...DEFAULT_STORE_OPERATIONS_CONFIG, ...parsed };
   });
 
   useEffect(() => {
@@ -1912,7 +1956,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [currentPage, user?.role, user?.phone]);
   const [couponsList, setCouponsList] = useState<Coupon[]>(() => {
-    return safeParse<Coupon[]>('nuvvo_coupons', MOCK_COUPONS);
+    return safeParse<Coupon[]>('nuvvo_coupons', []);
   });
 
   useEffect(() => {
@@ -2128,13 +2172,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ];
 
   const [banners, setBanners] = useState<Banner[]>(() => {
-    return safeParse<Banner[]>('nuvvo_banners', INITIAL_BANNERS);
+    return safeParse<Banner[]>('nuvvo_banners', []);
   });
 
   // Sync banners with Supabase app_settings
   useEffect(() => {
     getAppSettingFromSupabase<Banner[]>('banners').then(data => {
-      if (Array.isArray(data) && data.length > 0) {
+      if (Array.isArray(data)) {
         setBanners(data);
       }
     }).catch(err => {
@@ -3006,6 +3050,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const payload = JSON.parse(evt.data);
             if (!payload?.id) return;
             setFoodCatalogList(prev => prev.filter(d => String(d.id) !== String(payload.id)));
+          } catch {}
+        });
+        catalogSse.addEventListener('store_operations_updated', (evt: MessageEvent) => {
+          try {
+            const cfg = JSON.parse(evt.data);
+            if (!cfg || typeof cfg !== 'object') return;
+            setStoreOperationsConfig(prev => {
+              const next = { ...prev, ...cfg };
+              try {
+                localStorage.setItem('nuvvo_store_operations_config', JSON.stringify(next));
+              } catch {}
+              return next;
+            });
           } catch {}
         });
       } catch {}
@@ -3985,99 +4042,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.setItem('nuvvo_restaurants', JSON.stringify(restaurantsList));
   }, [restaurantsList]);
 
-  // Restaurant Open/Closed status calculator
+  // Restaurant Open/Closed status calculator (Asia/Kolkata IST + Nuvvo schedule defaults)
   const getRestaurantOpenStatus = (restaurant: Restaurant) => {
-    const force = restaurant.forceStatus || 'auto';
-    
-    if (force === 'force_open') {
-      return {
-        status: 'open' as const,
-        label: '🟢 Open Now',
-        color: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20 dark:text-emerald-400 border border-emerald-200/50 dark:border-emerald-800/30',
-        message: 'Direct ordering accepted now.'
-      };
-    }
-    
-    if (force === 'force_close') {
-      return {
-        status: 'closed' as const,
-        label: '🔴 Closed',
-        color: 'bg-red-50 text-red-600 dark:bg-red-950/20 dark:text-red-400 border border-red-200/50 dark:border-red-800/30',
-        message: 'Currently closed by kitchen management.'
-      };
-    }
-    
-    if (force === 'temp_closed') {
-      return {
-        status: 'temp_closed' as const,
-        label: '🛑 Temporarily Closed',
-        color: 'bg-amber-50 text-amber-600 dark:bg-amber-955/20 dark:text-amber-400 border border-amber-200/50 dark:border-amber-800/30',
-        message: 'Kitchen temporarily offline.'
-      };
-    }
-    
-    if (force === 'emergency_closed') {
-      return {
-        status: 'emergency_closed' as const,
-        label: '🛑 Temporarily Closed',
-        color: 'bg-red-50 text-red-700 dark:bg-red-955/20 dark:text-red-350 border border-red-200/40 dark:border-red-800/20',
-        message: 'Closed due to live emergency weather/operations.'
-      };
-    }
-
-    // Otherwise, respect standard auto mode with working hours
-    const now = new Date();
-    
-    // Day check
-    const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    const todayName = weekdays[now.getDay()];
-    const schedule = restaurant.weeklySchedule || ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-    
-    if (!schedule.includes(todayName)) {
-      return {
-        status: 'closed' as const,
-        label: '🔴 Closed Today',
-        color: 'bg-red-50 text-red-500 border-red-200/50',
-        message: `Weekly day off (${todayName}).`
-      };
-    }
-
-    // Holiday check
-    const todayISO = now.toISOString().split('T')[0]; // YYYY-MM-DD
-    const holiday = restaurant.holidaySchedule || [];
-    if (holiday.includes(todayISO)) {
-      return {
-        status: 'closed' as const,
-        label: '🔴 Closed (Holiday)',
-        color: 'bg-red-50 text-red-500 border-red-150',
-        message: `Closed for national holiday today.`
-      };
-    }
-
-    // Time hours check
-    const currentMinutes = now.getHours() * 60 + now.getMinutes();
-    
-    const [openH, openM] = (restaurant.openingTime || '09:00').split(':').map(Number);
-    const [closeH, closeM] = (restaurant.closingTime || '23:00').split(':').map(Number);
-    
-    const openMinutes = openH * 60 + openM;
-    const closeMinutes = closeH * 60 + closeM;
-    
-    if (currentMinutes >= openMinutes && currentMinutes < closeMinutes) {
-      return {
-        status: 'open' as const,
-        label: '🟢 Open Now',
-        color: 'bg-emerald-50 text-emerald-650 dark:bg-emerald-950/20 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900/30',
-        message: `Closes at ${formatTime12Hrs(restaurant.closingTime || '23:00')}`
-      };
-    } else {
-      return {
-        status: 'closed' as const,
-        label: `⏳ Opens At ${formatTime12Hrs(restaurant.openingTime || '09:00')}`,
-        color: 'bg-amber-50 text-amber-600 dark:bg-amber-950/20 dark:text-amber-400 border border-amber-100 dark:border-amber-900/30',
-        message: `Closed currently. Opens at ${formatTime12Hrs(restaurant.openingTime || '09:00')}`
-      };
-    }
+    return getRestaurantAvailabilityStatus(restaurant, storeOperationsConfig);
   };
 
   const formatTime12Hrs = (time24: string) => {
@@ -4161,14 +4128,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     openingTime: string, 
     closingTime: string, 
     weeklySchedule: string[],
-    holidaySchedule?: string[]
+    holidaySchedule?: string[],
+    dayWiseHours?: Record<string, { isOpen?: boolean; openingTime?: string; closingTime?: string }>,
+    temporaryClosureReason?: string
   ) => {
     if (!checkSuperAdminPermission('Update Restaurant Operating Hours')) return;
-    const updatedFields = {
+    const updatedFields: Partial<Restaurant> = {
       openingTime,
       closingTime,
       weeklySchedule,
-      holidaySchedule: holidaySchedule || []
+      holidaySchedule: holidaySchedule || [],
+      ...(dayWiseHours !== undefined ? { dayWiseHours } : {}),
+      ...(temporaryClosureReason !== undefined ? { temporaryClosureReason } : {}),
     };
     const token = getStoredAuthToken();
     if (token) {
@@ -4188,38 +4159,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return r;
     }));
     broadcastRestaurantMutation('UPDATE', { id, updatedFields });
-    addAuditLog('Hours Updated', `Super Admin adjusted operational schedule for Kitchen ID ${id}.`);
+    addAuditLog('Hours Updated', `Admin adjusted operational schedule for Kitchen ID ${id}.`);
   };
 
   const updateRestaurantForceStatus = (
     id: string, 
-    forceStatus: 'auto' | 'force_open' | 'force_close' | 'temp_closed' | 'emergency_closed'
+    forceStatus: 'auto' | 'force_open' | 'force_close' | 'temp_closed' | 'emergency_closed',
+    temporaryClosureReason?: string
   ) => {
     if (!checkSuperAdminPermission('Update Restaurant Forced Online/Offline Status')) return;
     const targetRest = restaurantsList.find(r => r.id === id);
+    const updatedFields: Partial<Restaurant> = {
+      forceStatus,
+      ...(temporaryClosureReason !== undefined ? { temporaryClosureReason } : {}),
+    };
     const token = getStoredAuthToken();
     if (token) {
       fetch(`/api/admin/restaurants/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ forceStatus })
+        body: JSON.stringify(updatedFields)
       }).catch(() => {});
     }
-    setRestaurantsList(prev => prev.map(r => r.id === id ? { ...r, forceStatus } : r));
-    broadcastRestaurantMutation('UPDATE', { id, updatedFields: { forceStatus } });
+    setRestaurantsList(prev => prev.map(r => r.id === id ? { ...r, ...updatedFields } : r));
+    broadcastRestaurantMutation('UPDATE', { id, updatedFields });
     
     if (forceStatus === 'force_close' || forceStatus === 'temp_closed' || forceStatus === 'emergency_closed') {
       triggerPushNotification(
         `rest_offline_${id}_${Date.now()}`,
         'accepted',
         '🚨 Restaurant Went Offline',
-        `Eatery "${targetRest?.name || id}" is now offline (Reason: ${forceStatus}).`,
+        `Eatery "${targetRest?.name || id}" is now offline (Reason: ${temporaryClosureReason || forceStatus}).`,
         false,
         'admin'
       );
     }
 
-    addAuditLog('Force Status Set', `Super Admin set forced status of Kitchen ID ${id} to ${forceStatus}.`);
+    addAuditLog('Force Status Set', `Admin set availability status of Kitchen ID ${id} to ${forceStatus}.`);
   };
 
   const toggleRestaurantActiveStatus = (id: string) => {
@@ -4277,7 +4253,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       businessType,
       phone,
       distance: parseFloat((1.2 + Math.random() * 6).toFixed(1)),
-      offers: ['Welfare signup: Free delivery on order above ₹199']
+      offers: []
     };
     setRestaurantsList(prev => [...prev, newRest]);
     broadcastRestaurantMutation('INSERT', { item: newRest });
@@ -6549,17 +6525,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addAuditLog('Cart Blocked (Unavailable)', `Attempted to add unavailable dish: ${food.name}`);
       return;
     }
-    if (food.restaurantId) {
-      const rest = restaurantsList.find(r => r.id === food.restaurantId);
-      if (rest) {
-        const restStatus = getRestaurantOpenStatus(rest);
-        if (restStatus.status !== 'open') {
-          addAuditLog('Cart Blocked (Kitchen Closed)', `Attempted to add dish "${food.name}" while ${rest.name} is ${restStatus.status}`);
-          return;
-        }
-      }
+    const rest = food.restaurantId ? restaurantsList.find(r => r.id === food.restaurantId) : undefined;
+    const availability = evaluateOrderAvailability(storeOperationsConfig, rest);
+    if (!availability.canOrder) {
+      addAuditLog('Cart Blocked (Closed)', `Attempted to add dish "${food.name}" when unavailable: ${availability.reason}`);
+      return;
     }
     setCart(prev => {
+      const existingRestId = prev[0]?.foodItem?.restaurantId ? String(prev[0].foodItem.restaurantId) : '';
+      const nextRestId = food.restaurantId ? String(food.restaurantId) : '';
+      const isSwitchingRestaurant = Boolean(prev.length > 0 && existingRestId && nextRestId && existingRestId !== nextRestId);
+      if (isSwitchingRestaurant) {
+        return [{ foodItem: food, quantity: 1, selectedCustomizations }];
+      }
       const existing = prev.find(item => item.foodItem.id === food.id);
       if (existing) {
         return prev.map(item => 
@@ -6569,7 +6547,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return [...prev, { foodItem: food, quantity: 1, selectedCustomizations }];
       }
     });
-    addAuditLog('Cart Added', `Added delicious ${food.name} to checkout preparation bucket.`);
+    addAuditLog('Cart Added', `Added ${food.name} to cart.`);
     
     // Smooth, performance-optimized "✔ Added To Cart" success animation flag lasting 300ms
     setCartSuccessAnimation(true);
@@ -6606,39 +6584,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const applyCouponCode = (code: string) => {
     const coupon = couponsList.find(c => c.code.toUpperCase() === code.trim().toUpperCase());
     if (!coupon) {
-      return { success: false, message: 'Invalid or expired promotional code.' };
+      return { success: false, message: 'Invalid or expired offer code.' };
     }
-    if (coupon.isActive === false) {
-      return { success: false, message: 'This promotional code is currently paused by the store.' };
-    }
-    if (coupon.startDate) {
-      const start = new Date(`${coupon.startDate}T00:00:00`);
-      if (!isNaN(start.getTime()) && start.getTime() > Date.now()) {
-        return { success: false, message: `Promo code ${coupon.code} starts on ${coupon.startDate}.` };
+    if (!isCouponCurrentlyValid(coupon)) {
+      if (coupon.isActive === false) {
+        return { success: false, message: 'This offer is currently inactive.' };
       }
-    }
-    if (coupon.expiryDate) {
-      const exp = new Date(`${coupon.expiryDate}T23:59:59`);
-      if (!isNaN(exp.getTime()) && exp.getTime() < Date.now()) {
-        return { success: false, message: `Promo code ${coupon.code} expired on ${coupon.expiryDate}.` };
+      if (coupon.startDate && new Date(`${coupon.startDate}T00:00:00`).getTime() > Date.now()) {
+        return { success: false, message: `Offer ${coupon.code} starts on ${coupon.startDate}.` };
       }
-    }
-    if (typeof coupon.maxUses === 'number' && coupon.maxUses > 0 && (coupon.usedCount || 0) >= coupon.maxUses) {
-      return { success: false, message: `Promo code ${coupon.code} has reached its maximum redemption limit.` };
-    }
-    if (Array.isArray(coupon.applicableRestaurantIds) && coupon.applicableRestaurantIds.length > 0 && cart.length > 0) {
-      const cartRestIds = Array.from(new Set(cart.map(c => c.foodItem?.restaurantId).filter(Boolean) as string[]));
-      if (cartRestIds.length > 0 && !cartRestIds.some(rid => coupon.applicableRestaurantIds!.includes(rid))) {
-        return { success: false, message: `Promo code ${coupon.code} is not valid for the selected restaurant.` };
+      if (coupon.expiryDate && new Date(`${coupon.expiryDate}T23:59:59`).getTime() < Date.now()) {
+        return { success: false, message: `Offer ${coupon.code} expired on ${coupon.expiryDate}.` };
       }
+      return { success: false, message: `Offer ${coupon.code} has reached its redemption limit.` };
+    }
+    const cartRestIds = Array.from(new Set(cart.map(c => c.foodItem?.restaurantId).filter(Boolean) as string[]));
+    const cartFoodIds = cart.map(c => c.foodItem?.id).filter(Boolean) as string[];
+    if (cart.length > 0 && !doesCouponMatchContext(coupon, { restaurantId: cartRestIds[0], foodIds: cartFoodIds })) {
+      if (Array.isArray(coupon.applicableFoodIds) && coupon.applicableFoodIds.length > 0) {
+        return { success: false, message: `Offer ${coupon.code} applies only to eligible food items.` };
+      }
+      return { success: false, message: `Offer ${coupon.code} is not valid for the selected restaurant.` };
     }
     const cartSubtotal = cart.reduce((sum, item) => sum + (item.foodItem.discountPrice || item.foodItem.price) * item.quantity, 0);
     if (cartSubtotal < coupon.minOrder) {
-      return { success: false, message: `Voucher minimum requirement is ₹${coupon.minOrder}. Current absolute total is ₹${cartSubtotal}.` };
+      return { success: false, message: `Minimum order requirement is ₹${coupon.minOrder}. Current subtotal is ₹${cartSubtotal}.` };
     }
     setAppliedCoupon(coupon);
-    addAuditLog('Coupon Applied', `Gained discount via voucher code ${code}`);
-    return { success: true, message: 'Voucher applied successfully! Enjoy savings.' };
+    addAuditLog('Coupon Applied', `Applied Admin offer ${coupon.code}`);
+    return { success: true, message: 'Offer applied successfully!' };
   };
 
   const removeCouponCode = () => {
@@ -6690,16 +6664,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const subtotal = cart.reduce((sum, item) => sum + (item.foodItem.discountPrice || item.foodItem.price) * item.quantity, 0);
-    let discount = 0;
-    if (appliedCoupon) {
-      if (appliedCoupon.discountType === 'percentage') {
-        const rawPct = Math.round(subtotal * (appliedCoupon.value / 100));
-        const cap = Number(appliedCoupon.maxDiscount);
-        discount = cap > 0 ? Math.min(cap, rawPct) : Math.min(subtotal, rawPct);
-      } else {
-        discount = Math.min(subtotal, appliedCoupon.value);
-      }
-    }
+    const matchedOfferSub = appliedCoupon && Array.isArray(appliedCoupon.applicableFoodIds) && appliedCoupon.applicableFoodIds.length > 0
+      ? cart
+          .filter(it => appliedCoupon.applicableFoodIds!.map(String).includes(String(it.foodItem.id)))
+          .reduce((s, it) => s + (it.foodItem.discountPrice || it.foodItem.price) * it.quantity, 0)
+      : undefined;
+    const discount = computeCouponDiscountAmount(appliedCoupon, subtotal, matchedOfferSub);
 
     // Points discount value deduction
     let pointsDiscount = 0;
@@ -7025,6 +6995,368 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     addAuditLog('Order Created', `Receipt reference of ₹${finalAmount} filed on database. Stage: accepted.${scheduledTime ? ` Scheduled delivery for ${scheduledTime}` : ''}. Earned ${earnedPoints} Nuvvo Points!`);
     return newOrder;
+  };
+
+  // Server-validated & persistence-guaranteed order confirmation workflow
+  const placeOrderAndConfirm = async (
+    paymentMethod: PaymentMethodType | string = 'COD',
+    phonePeNoOrDetails?: any,
+    scheduledTime?: string,
+    checkoutWhatsapp?: { customerWhatsappNumber?: string; whatsappOptIn?: boolean; customerEmail?: string },
+    idempotencyKeyOverride?: string
+  ): Promise<{
+    success: boolean;
+    order?: Order;
+    error?: string;
+    pushNotificationStatus?: 'granted' | 'denied_or_default' | 'unsupported';
+  }> => {
+    if (!user) {
+      return { success: false, error: 'Please sign in to confirm your order.' };
+    }
+    if (cart.length === 0) {
+      return { success: false, error: 'Your cart is empty.' };
+    }
+    if (!currentAddress) {
+      return { success: false, error: 'Please select a delivery address before confirming your order.' };
+    }
+
+    const distinctRestIds = Array.from(
+      new Set(cart.map(c => c.foodItem?.restaurantId).filter(Boolean).map(String))
+    );
+    if (distinctRestIds.length > 1) {
+      return { success: false, error: 'Cart contains dishes from multiple restaurants. Keep dishes from one restaurant per order.' };
+    }
+
+    const unavailableDish = cart.find(c => c.foodItem.isAvailable === false || c.foodItem.is_available === false);
+    if (unavailableDish) {
+      return { success: false, error: `"${unavailableDish.foodItem.name}" is currently unavailable.` };
+    }
+
+    const targetRest = distinctRestIds[0]
+      ? restaurantsList.find(r => String(r.id) === distinctRestIds[0])
+      : undefined;
+    const availability = evaluateOrderAvailability(storeOperationsConfig, targetRest);
+    if (!availability.canOrder) {
+      return { success: false, error: availability.reason };
+    }
+
+    const subtotal = cart.reduce((sum, item) => sum + (item.foodItem.discountPrice || item.foodItem.price) * item.quantity, 0);
+
+    // Re-validate applied offer against server before creating order payload
+    let validatedCoupon = appliedCoupon;
+    if (appliedCoupon) {
+      try {
+        const valResp = await fetch('/api/coupons/validate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: appliedCoupon.code,
+            subtotal,
+            restaurantId: distinctRestIds[0],
+            foodIds: cart.map(c => String(c.foodItem.id)),
+            items: cart,
+          }),
+        });
+        const valJson = await valResp.json().catch(() => null);
+        if (!valResp.ok || !valJson?.success) {
+          return {
+            success: false,
+            error: valJson?.message || `Offer ${appliedCoupon.code} is no longer valid or has expired.`,
+          };
+        }
+        if (valJson.coupon) {
+          validatedCoupon = valJson.coupon;
+        }
+      } catch {
+        // Offline / local fallback check still verifies dates & active flag
+        if (!doesCouponMatchContext(appliedCoupon, { restaurantId: distinctRestIds[0], foodIds: cart.map(c => String(c.foodItem.id)) })) {
+          return { success: false, error: `Offer ${appliedCoupon.code} is no longer valid.` };
+        }
+      }
+    }
+
+    const matchedOfferSub = validatedCoupon && Array.isArray(validatedCoupon.applicableFoodIds) && validatedCoupon.applicableFoodIds.length > 0
+      ? cart
+          .filter(it => validatedCoupon!.applicableFoodIds!.map(String).includes(String(it.foodItem.id)))
+          .reduce((s, it) => s + (it.foodItem.discountPrice || it.foodItem.price) * it.quantity, 0)
+      : undefined;
+    const discount = computeCouponDiscountAmount(validatedCoupon, subtotal, matchedOfferSub);
+    const pointsDiscount = pointsToRedeem > 0 ? Math.min(subtotal - discount, pointsToRedeem) : 0;
+
+    const isPhonePeStr = typeof phonePeNoOrDetails === 'string';
+    const paymentDetailsObj = typeof phonePeNoOrDetails === 'object' ? phonePeNoOrDetails : undefined;
+    const maskedOrPhone = isPhonePeStr ? phonePeNoOrDetails : (paymentDetailsObj?.maskedInfo || paymentDetailsObj?.provider || undefined);
+
+    const subtotalAfterCoupon = subtotal - discount;
+    const finalAmountAfterPoints = Math.max(0, subtotalAfterCoupon - pointsDiscount);
+    const useCustomOps = Boolean(storeOperationsConfig?.isCustomConfigActive);
+    const opsDeliveryFee = useCustomOps ? Number(storeOperationsConfig.deliveryFee ?? 39) : 39;
+    const opsFreeAbove = useCustomOps ? Number(storeOperationsConfig.freeDeliveryAbove ?? 400) : 400;
+    const opsPackagingFee = useCustomOps ? Number(storeOperationsConfig.packagingFee ?? 0) : 0;
+    const opsTaxRate = useCustomOps ? Number(storeOperationsConfig.taxRatePercent ?? 5) : 5;
+    const baseDistKm = Math.max(0, Number(storeOperationsConfig?.baseDeliveryDistanceKm ?? 3));
+    const perKmRate = Math.max(0, Number(storeOperationsConfig?.perKmDeliveryFee ?? 0));
+    let distanceExtraFee = 0;
+    if (useCustomOps && perKmRate > 0 && currentAddress?.gpsCoordinates) {
+      const { lat, lng } = currentAddress.gpsCoordinates;
+      if (lat && lng && !(Math.abs(lat - 17.4483) < 0.5 && Math.abs(lng - 78.3741) < 0.5)) {
+        const toRad = (deg: number) => (deg * Math.PI) / 180;
+        const dLat = toRad(lat - 15.8270);
+        const dLng = toRad(lng - 80.3551);
+        const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(15.8270)) * Math.cos(toRad(lat)) * Math.sin(dLng / 2) ** 2;
+        const distKm = 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        if (distKm > baseDistKm) distanceExtraFee = Math.round((distKm - baseDistKm) * perKmRate);
+      }
+    }
+
+    const deliveryFee = paymentDetailsObj?.deliveryFee !== undefined
+      ? paymentDetailsObj.deliveryFee
+      : (subtotal > opsFreeAbove ? 0 : opsDeliveryFee + distanceExtraFee);
+    const packagingFee = opsPackagingFee;
+    const tax = Math.round(subtotal * (opsTaxRate / 100));
+    const finalAmount = typeof paymentDetailsObj?.amount === 'number'
+      ? paymentDetailsObj.amount
+      : (finalAmountAfterPoints + deliveryFee + packagingFee + tax + deliveryPartnerTip);
+
+    const orderId = paymentDetailsObj?.orderId || `order_${Date.now()}`;
+    const earnedPoints = Math.round(subtotal / 10);
+    const availableRiders = deliveryPartners.filter(p => p.isApproved && p.isAvailable && p.status === 'Available');
+    const assignedRider = availableRiders.length > 0 ? availableRiders[0] : null;
+    const isCod =
+      paymentMethod === 'COD' ||
+      paymentMethod === 'Pay on Delivery' ||
+      paymentMethod === 'Pay After Delivery' ||
+      String(paymentMethod).toLowerCase().includes('delivery') ||
+      String(paymentMethod).toLowerCase().includes('cash');
+
+    let initialPaymentStatus: PaymentStatusType | string = 'pending';
+    if (paymentDetailsObj?.paymentStatus) initialPaymentStatus = paymentDetailsObj.paymentStatus;
+    else if (paymentMethod === 'UPI') initialPaymentStatus = 'awaiting_confirmation';
+    else if (isCod) initialPaymentStatus = 'pending';
+
+    const firstRestId = distinctRestIds[0] || cart[0]?.foodItem?.restaurantId;
+    const resolvedRestaurantName =
+      restaurantsList.find(r => r.id === firstRestId)?.name ||
+      (cart[0]?.foodItem as any)?.restaurantName ||
+      'Nuvvo Kitchen Partner';
+    const resolvedCustomerEmail = checkoutWhatsapp?.customerEmail || user.email || (user as any).customerEmail || '';
+    const resolvedCustomerWhatsapp = (checkoutWhatsapp?.customerWhatsappNumber || user.whatsappNumber || '').trim();
+    const resolvedWhatsappOptIn = checkoutWhatsapp?.whatsappOptIn !== undefined
+      ? Boolean(checkoutWhatsapp.whatsappOptIn)
+      : Boolean(user.whatsappOptIn);
+
+    const candidateOrder: Order = {
+      id: orderId,
+      customerId: user.id,
+      customerPhone: user.phone,
+      customerName: user.name,
+      customerEmail: resolvedCustomerEmail || undefined,
+      customerWhatsappNumber: resolvedCustomerWhatsapp && !resolvedCustomerWhatsapp.includes('@') ? resolvedCustomerWhatsapp : undefined,
+      whatsappOptIn: resolvedWhatsappOptIn,
+      whatsappOptInAt: resolvedWhatsappOptIn ? (user.whatsappOptInAt || new Date().toISOString()) : undefined,
+      restaurantId: firstRestId,
+      restaurantName: resolvedRestaurantName,
+      items: [...cart],
+      subtotal,
+      discount: discount + pointsDiscount,
+      deliveryFee,
+      packagingFee,
+      tax,
+      tip: deliveryPartnerTip,
+      finalAmount,
+      status: 'accepted',
+      address: currentAddress,
+      instructions: orderInstructions,
+      deliveryInstructions: orderInstructions,
+      couponUsed: validatedCoupon?.code,
+      paymentMethod,
+      paymentStatus: initialPaymentStatus,
+      deliveryPartnerStatus: assignedRider ? 'Assigned' : 'Awaiting Delivery Partner Assignment',
+      phonePeNumber: maskedOrPhone,
+      paymentDetails: paymentDetailsObj,
+      upiDetails: paymentDetailsObj?.upiDetails,
+      date: new Date().toISOString(),
+      eta: Math.max(10, Number(storeOperationsConfig?.estimatedDeliveryMins ?? 30)),
+      trackingHistory: [
+        { status: 'accepted', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
+      ],
+      deliveryPartnerId: assignedRider ? assignedRider.id : undefined,
+      deliveryPartnerName: assignedRider ? assignedRider.name : undefined,
+      deliveryPartnerPhone: assignedRider ? assignedRider.phone : undefined,
+      deliveryPartnerAvatar: assignedRider ? assignedRider.avatar : undefined,
+      deliveryPartnerVehicle: assignedRider ? `${assignedRider.vehicleType || 'Bike'} (${assignedRider.bikeNumber || ''})` : undefined,
+      deliveryPartnerRating: assignedRider ? assignedRider.rating : undefined,
+      deliveryPartnerLocation: assignedRider ? assignedRider.currentLocation : undefined,
+      scheduledTime,
+      pointsEarned: earnedPoints,
+      pointsRedeemed: pointsToRedeem > 0 ? pointsToRedeem : undefined,
+      idempotencyKey: idempotencyKeyOverride || `idem_${orderId}`,
+    };
+
+    // Persist to authoritative server + Supabase BEFORE showing confirmation or clearing cart
+    const saveRes = await saveOrderToSupabase(candidateOrder);
+    if (!saveRes.success) {
+      return {
+        success: false,
+        error: saveRes.error || 'Unable to confirm and persist order on server. Your cart items are preserved.',
+      };
+    }
+
+    const persistedOrder: Order = saveRes.order
+      ? { ...candidateOrder, ...saveRes.order, items: saveRes.order.items?.length ? saveRes.order.items : candidateOrder.items }
+      : candidateOrder;
+
+    // Update wallet debit & loyalty points only after persistence succeeds
+    if (paymentMethod === 'Wallet' || String(paymentMethod).toLowerCase().includes('wallet')) {
+      try {
+        const currentBal = getUserScopedItem<number>(user.id, 'wallet_balance', 0);
+        setUserScopedItem(user.id, 'wallet_balance', Math.max(0, currentBal - persistedOrder.finalAmount));
+        const historyList = getUserScopedItem<any[]>(user.id, 'wallet_history', []);
+        setUserScopedItem(user.id, 'wallet_history', [
+          {
+            id: `w_tx_${Date.now()}`,
+            type: 'debit',
+            amount: persistedOrder.finalAmount,
+            description: `Paid for Order #${persistedOrder.id.slice(-6).toUpperCase()}`,
+            date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+          },
+          ...historyList,
+        ]);
+      } catch {}
+    }
+
+    let nextPoints = nuvvoPoints;
+    const txRecords: PointsTransaction[] = [];
+    if (pointsToRedeem > 0) {
+      nextPoints -= pointsToRedeem;
+      txRecords.push({
+        id: `pts_red_${Date.now()}_1`,
+        orderId: persistedOrder.id,
+        type: 'redeem',
+        amount: pointsToRedeem,
+        description: `Redeemed points on order #${persistedOrder.id}`,
+        date: new Date().toLocaleDateString(),
+      });
+    }
+    if (earnedPoints > 0) {
+      nextPoints += earnedPoints;
+      txRecords.push({
+        id: `pts_earn_${Date.now()}_2`,
+        orderId: persistedOrder.id,
+        type: 'earn',
+        amount: earnedPoints,
+        description: `Points reward for order #${persistedOrder.id}`,
+        date: new Date().toLocaleDateString(),
+      });
+    }
+    if (txRecords.length > 0) {
+      setNuvvoPoints(nextPoints);
+      setPointsHistory(prev => [...txRecords, ...prev]);
+    }
+    setPointsToRedeem(0);
+
+    lastOrderCreationRef.current = {
+      fingerprint: `${user.id}|${paymentMethod}|${cart.map(c => `${c.foodItem.id}:${c.quantity}`).join(',')}`,
+      order: persistedOrder,
+      createdAt: Date.now(),
+    };
+
+    setOrders(prev => {
+      const next = [persistedOrder, ...prev.filter(o => String(o.id) !== String(persistedOrder.id))];
+      setUserScopedItem(user.id, 'orders', next);
+      return next;
+    });
+    setLastConfirmedPlacementOrderId(persistedOrder.id);
+
+    if (validatedCoupon) {
+      setCouponsList(prev =>
+        prev.map(c =>
+          c.code.toUpperCase() === validatedCoupon!.code.toUpperCase()
+            ? { ...c, usedCount: (c.usedCount || 0) + 1 }
+            : c
+        )
+      );
+    }
+
+    clearCart();
+    setActiveTrackingOrder(persistedOrder);
+
+    // Non-blocking customer receipt email
+    const customerEmailToUse = user.email || (user as any).customerEmail || (persistedOrder.address as any)?.customerEmail;
+    if (customerEmailToUse && customerEmailToUse.includes('@')) {
+      getActiveAuthToken().then(token => {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        return fetch('/api/email/order-confirmation', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            orderId: persistedOrder.id,
+            customerId: user.id,
+            customerName: user.name || 'Customer',
+            customerEmail: customerEmailToUse,
+            customerPhone: user.phone || persistedOrder.customerPhone,
+            items: (Array.isArray(persistedOrder?.items) ? persistedOrder.items : []).map(item => ({
+              name: item?.foodItem?.name || 'Item',
+              quantity: Number(item?.quantity) || 1,
+              price: item?.foodItem?.discountPrice || item?.foodItem?.price || 0,
+              restaurantName: resolvedRestaurantName,
+              isVeg: item?.foodItem?.vegIndicator === 'veg',
+            })),
+            subtotal: persistedOrder.subtotal,
+            discount: persistedOrder.discount,
+            deliveryFee: persistedOrder.deliveryFee,
+            packagingFee: persistedOrder.packagingFee,
+            tax: persistedOrder.tax,
+            tip: persistedOrder.tip,
+            finalAmount: persistedOrder.finalAmount,
+            paymentMethod: persistedOrder.paymentMethod,
+            paymentStatus: persistedOrder.paymentStatus,
+            deliveryAddress: persistedOrder.address,
+            deliveryInstructions: persistedOrder.deliveryInstructions || persistedOrder.instructions,
+            date: persistedOrder.date,
+            eta: persistedOrder.eta || 30,
+          }),
+        });
+      }).catch(() => {});
+    }
+
+    // Trigger Customer & Admin notifications ONLY AFTER successful order persistence
+    const subId = persistedOrder.id.replace('order_', '');
+    triggerPushNotification(
+      persistedOrder.id,
+      'accepted',
+      'Order Confirmed',
+      `Order #${subId} from ${resolvedRestaurantName} (₹${persistedOrder.finalAmount}) has been confirmed.`,
+      false,
+      'customers'
+    );
+    triggerPushNotification(
+      persistedOrder.id,
+      'accepted',
+      'New Order Received',
+      `Order #${subId} from ${user.name} (${user.phone}) • ${resolvedRestaurantName} • ₹${persistedOrder.finalAmount}`,
+      false,
+      'restaurants'
+    );
+    triggerPushNotification(
+      persistedOrder.id,
+      'accepted',
+      'New Admin Order Alert',
+      `Order #${subId} • ${resolvedRestaurantName} • ₹${persistedOrder.finalAmount}`,
+      false,
+      'admin'
+    );
+
+    const pushNotificationStatus: 'granted' | 'denied_or_default' | 'unsupported' =
+      typeof window !== 'undefined' && 'Notification' in window
+        ? Notification.permission === 'granted'
+          ? 'granted'
+          : 'denied_or_default'
+        : 'unsupported';
+
+    addAuditLog('Order Confirmed & Persisted', `Order #${persistedOrder.id} saved (₹${persistedOrder.finalAmount}).`);
+    return { success: true, order: persistedOrder, pushNotificationStatus };
   };
 
   const reorderItems = (
@@ -7887,12 +8219,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const handleOrderScopeArchival = async (
-    scope: 'report' | 'territory',
+    scope: 'report' | 'territory' | 'completed' | 'cancelled',
     archive: boolean,
-    orderIds: string[]
+    orderIds: string[],
+    options?: { clearAll?: boolean }
   ): Promise<{ success: boolean; updatedIds?: string[]; error?: string }> => {
     const cleanIds = Array.from(new Set((orderIds || []).map(id => String(id || '').trim()).filter(Boolean)));
-    if (cleanIds.length === 0) {
+    const clearAll = Boolean(options?.clearAll);
+    if (cleanIds.length === 0 && !clearAll) {
       return { success: false, error: 'Please select at least one order record.' };
     }
     if (!user || !isAdmin || !isAdminRole(user.role) || !hasActiveAdminJwtSession()) {
@@ -7907,29 +8241,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
-        body: JSON.stringify({ orderIds: cleanIds })
+        body: JSON.stringify({ orderIds: cleanIds, ...(clearAll ? { clearAll: true } : {}) })
       });
       const json = await resp.json().catch(() => null);
       if (!resp.ok || !json?.success) {
         return { success: false, error: json?.error || `Failed to update ${scope} view (HTTP ${resp.status}).` };
       }
       const idSet = new Set<string>(json.updatedIds || cleanIds);
-      const flagField = scope === 'report' ? 'reportArchived' : 'territoryArchived';
-      const atField = scope === 'report' ? 'reportArchivedAt' : 'territoryArchivedAt';
+      const flagField =
+        scope === 'report'
+          ? 'reportArchived'
+          : scope === 'territory'
+          ? 'territoryArchived'
+          : scope === 'completed'
+          ? 'completedArchived'
+          : 'cancelledArchived';
+      const atField = `${flagField}At`;
+      const byField = `${flagField}By`;
+      const nowIso = new Date().toISOString();
+      const adminActor = String(user.phone || user.name || 'admin');
       setOrders(prev =>
         prev.map(o =>
           idSet.has(o.id)
             ? {
                 ...o,
                 [flagField]: archive,
-                [atField]: archive ? new Date().toISOString() : undefined
+                [atField]: archive ? nowIso : undefined,
+                [byField]: archive ? adminActor : undefined
               }
             : o
         )
       );
+      try {
+        const { invalidateOrders } = await import('../utils/tanstackQuery');
+        invalidateOrders();
+      } catch {}
+      const scopeLabel =
+        scope === 'report'
+          ? 'Sales Report'
+          : scope === 'territory'
+          ? 'Territory Console'
+          : scope === 'completed'
+          ? 'Completed Orders List'
+          : 'Cancelled Orders List';
       addAuditLog(
-        `${scope === 'report' ? 'Sales Report' : 'Territory Console'} ${archive ? 'Archived' : 'Restored'}`,
-        `Admin ${archive ? 'archived' : 'restored'} ${idSet.size} order(s) from ${scope} view.`
+        `${scopeLabel} ${archive ? 'Cleared' : 'Restored'}`,
+        `Admin ${archive ? 'archived' : 'restored'} ${idSet.size} order(s) in ${scopeLabel}.`
       );
       return { success: true, updatedIds: Array.from(idSet) };
     } catch (err: any) {
@@ -7941,6 +8298,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const restoreReportOrders = (orderIds: string[]) => handleOrderScopeArchival('report', false, orderIds);
   const archiveTerritoryOrders = (orderIds: string[]) => handleOrderScopeArchival('territory', true, orderIds);
   const restoreTerritoryOrders = (orderIds: string[]) => handleOrderScopeArchival('territory', false, orderIds);
+  const archiveCompletedOrders = (orderIds: string[], clearAll?: boolean) =>
+    handleOrderScopeArchival('completed', true, orderIds, { clearAll });
+  const restoreCompletedOrders = (orderIds: string[]) =>
+    handleOrderScopeArchival('completed', false, orderIds);
+  const archiveCancelledOrders = (orderIds: string[], clearAll?: boolean) =>
+    handleOrderScopeArchival('cancelled', true, orderIds, { clearAll });
+  const restoreCancelledOrders = (orderIds: string[]) =>
+    handleOrderScopeArchival('cancelled', false, orderIds);
 
   // Tracking Simulation loop
   useEffect(() => {
@@ -9544,7 +9909,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       appliedCoupon, applyCouponCode, removeCouponCode,
       deliveryPartnerTip, setDeliveryPartnerTip,
       orderInstructions, setOrderInstructions,
-      orders, createNewOrder, reorderItems, reorderWithLiveValidation, changeOrderStatus, cancelOrder, removeOrder, clearOrderHistory, refreshOrders, archiveOrderReceipts, restoreOrderReceipts, archiveReportOrders, restoreReportOrders, archiveTerritoryOrders, restoreTerritoryOrders, submitOrderRating, submitDeliveryPartnerRating, updateOrderPaymentStatus,
+      orders, createNewOrder, placeOrderAndConfirm, reorderItems, reorderWithLiveValidation, changeOrderStatus, cancelOrder, removeOrder, clearOrderHistory, refreshOrders, archiveOrderReceipts, restoreOrderReceipts, archiveReportOrders, restoreReportOrders, archiveTerritoryOrders, restoreTerritoryOrders, archiveCompletedOrders, restoreCompletedOrders, archiveCancelledOrders, restoreCancelledOrders, submitOrderRating, submitDeliveryPartnerRating, updateOrderPaymentStatus,
       activeTrackingOrder, setActiveTrackingOrder, deliveryRouteProgress,
       deliveryPartner, registerAsPartner, partnerOtpVerify, updatePartnerAvailability,
       partnerAcceptOrder, partnerRejectOrder, partnerCompleteDelivery,

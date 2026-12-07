@@ -12,7 +12,7 @@ import {
   Briefcase, MapPin, Download, Send, Globe, Award, Ban, Phone, MessageSquare, FileText, X,
   Image as ImageIcon, Camera, RefreshCw, Trash2, AlertTriangle, Sparkles, Percent,
   QrCode, Copy, CheckCircle2, ShieldCheck, Shield, IndianRupee, ExternalLink, Smartphone, Star,
-  RotateCcw, KeyRound, Volume2, VolumeX, BellRing, Navigation, Eye, XCircle, Truck, ChevronLeft, ChevronRight
+  RotateCcw, KeyRound, Volume2, VolumeX, BellRing, Navigation, Eye, XCircle, Truck, ChevronLeft, ChevronRight, Archive, Calendar, Clock
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { VegIndicator, FranchiseApplication, Banner } from '../types';
@@ -39,6 +39,15 @@ import {
 import OrderStatusFilter, { OrderLifecycleFilter, matchesOrderStatusFilter, getOrderLifecycleBadge } from './OrderStatusFilter';
 import { compressAndDedupeImageFile } from '../utils/imageUploadSafe';
 import { tAdmin } from '../utils/translations';
+import { useHorizontalSwipe } from '../utils/useHorizontalSwipe';
+import {
+  ALL_WEEKDAYS,
+  DEFAULT_NUVVO_CLOSING_TIME,
+  DEFAULT_NUVVO_OPENING_TIME,
+  DEFAULT_NUVVO_TIMEZONE,
+  formatTime12hIST,
+  getNuvvoOperationalStatus
+} from '../utils/operatingHours';
 
 export default function AdminPanel({
   forcedTab,
@@ -56,6 +65,7 @@ export default function AdminPanel({
     restaurants, registerNewRestaurantRequest, approveRestaurant, isAdmin, isSuperAdmin, setCurrentPage,
     updateOrderPaymentStatus, storePaymentSettings, updateStorePaymentSettings,
     archiveTerritoryOrders, restoreTerritoryOrders,
+    archiveCompletedOrders, restoreCompletedOrders, archiveCancelledOrders, restoreCancelledOrders,
     logs, clearLogs,
     requestAdminSaveConfirmation,
     storeOperationsConfig, updateStoreOperationsConfig,
@@ -130,6 +140,8 @@ export default function AdminPanel({
     }
   }, [focusedAdminOrderId, markAdminOrderAlertRead, setFocusedAdminOrderId]);
 
+  const adminPaymentFilterSwipe = useHorizontalSwipe();
+
   const [paymentFormError, setPaymentFormError] = useState<string | null>(null);
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderLifecycleFilter>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'pending' | 'initiated' | 'awaiting_confirmation' | 'confirmed' | 'failed'>('all');
@@ -137,7 +149,9 @@ export default function AdminPanel({
   const [territoryFilter, setTerritoryFilter] = useState<string>('all');
   const [territoryFromDate, setTerritoryFromDate] = useState<string>('');
   const [territoryToDate, setTerritoryToDate] = useState<string>('');
-  const [showArchivedTerritoryOrders, setShowArchivedTerritoryOrders] = useState<boolean>(false);
+  const [consoleViewMode, setConsoleViewMode] = useState<'active' | 'archived_lists' | 'archived_territory'>('active');
+  const [archivedTypeFilter, setArchivedTypeFilter] = useState<'all' | 'completed' | 'cancelled'>('all');
+  const [archivedDateFilter, setArchivedDateFilter] = useState<string>('');
   const [selectedTerritoryOrderIds, setSelectedTerritoryOrderIds] = useState<string[]>([]);
   const [territoryPage, setTerritoryPage] = useState<number>(1);
   const [territoryNotice, setTerritoryNotice] = useState<string | null>(null);
@@ -187,6 +201,14 @@ export default function AdminPanel({
   const [opsTaxPercent, setOpsTaxPercent] = useState<string>(String(storeOperationsConfig?.taxRatePercent ?? 5));
   const [opsPackagingFee, setOpsPackagingFee] = useState<string>(String(storeOperationsConfig?.packagingFee ?? 0));
   const [opsOpeningHours, setOpsOpeningHours] = useState<string>(storeOperationsConfig?.openingHoursLabel || '07:00 AM - 11:00 PM');
+  const [opsOpenTime, setOpsOpenTime] = useState<string>(storeOperationsConfig?.openingTime || DEFAULT_NUVVO_OPENING_TIME);
+  const [opsCloseTime, setOpsCloseTime] = useState<string>(storeOperationsConfig?.closingTime || DEFAULT_NUVVO_CLOSING_TIME);
+  const [opsWeeklySchedule, setOpsWeeklySchedule] = useState<string[]>(
+    Array.isArray(storeOperationsConfig?.weeklySchedule) && storeOperationsConfig.weeklySchedule.length > 0
+      ? storeOperationsConfig.weeklySchedule
+      : [...ALL_WEEKDAYS]
+  );
+  const [opsHolidayDatesText, setOpsHolidayDatesText] = useState<string>((storeOperationsConfig?.holidaySchedule || []).join(', '));
   const [opsDeliveryRadiusKm, setOpsDeliveryRadiusKm] = useState<string>(String(storeOperationsConfig?.deliveryRadiusKm ?? 15));
   const [opsBaseDistanceKm, setOpsBaseDistanceKm] = useState<string>(String(storeOperationsConfig?.baseDeliveryDistanceKm ?? 3));
   const [opsPerKmFee, setOpsPerKmFee] = useState<string>(String(storeOperationsConfig?.perKmDeliveryFee ?? 0));
@@ -208,6 +230,14 @@ export default function AdminPanel({
     setOpsTaxPercent(String(storeOperationsConfig.taxRatePercent ?? 5));
     setOpsPackagingFee(String(storeOperationsConfig.packagingFee ?? 0));
     setOpsOpeningHours(storeOperationsConfig.openingHoursLabel || '07:00 AM - 11:00 PM');
+    setOpsOpenTime(storeOperationsConfig.openingTime || DEFAULT_NUVVO_OPENING_TIME);
+    setOpsCloseTime(storeOperationsConfig.closingTime || DEFAULT_NUVVO_CLOSING_TIME);
+    setOpsWeeklySchedule(
+      Array.isArray(storeOperationsConfig.weeklySchedule) && storeOperationsConfig.weeklySchedule.length > 0
+        ? storeOperationsConfig.weeklySchedule
+        : [...ALL_WEEKDAYS]
+    );
+    setOpsHolidayDatesText((storeOperationsConfig.holidaySchedule || []).join(', '));
     setOpsDeliveryRadiusKm(String(storeOperationsConfig.deliveryRadiusKm ?? 15));
     setOpsBaseDistanceKm(String(storeOperationsConfig.baseDeliveryDistanceKm ?? 3));
     setOpsPerKmFee(String(storeOperationsConfig.perKmDeliveryFee ?? 0));
@@ -576,7 +606,9 @@ export default function AdminPanel({
   const [newCouponExpiry, setNewCouponExpiry] = useState('2026-12-31');
   const [newCouponMaxUses, setNewCouponMaxUses] = useState('');
   const [newCouponDesc, setNewCouponDesc] = useState('');
+  const [newCouponScope, setNewCouponScope] = useState<'all' | 'restaurant' | 'food'>('all');
   const [newCouponRestIds, setNewCouponRestIds] = useState<string[]>([]);
+  const [newCouponFoodIds, setNewCouponFoodIds] = useState<string[]>([]);
 
   const revenueSum = useMemo(() => {
     return orders.reduce((sum, order) => sum + order.totalAmount, 0);
@@ -690,7 +722,9 @@ export default function AdminPanel({
     setNewCouponExpiry('2026-12-31');
     setNewCouponMaxUses('');
     setNewCouponDesc('');
+    setNewCouponScope('all');
     setNewCouponRestIds([]);
+    setNewCouponFoodIds([]);
   };
 
   const handleAddCoupon = (e: React.FormEvent) => {
@@ -700,6 +734,8 @@ export default function AdminPanel({
     const minOrderVal = Math.max(0, parseFloat(newCouponMinOrder) || 0);
     const maxUsesNum = newCouponMaxUses.trim() ? Math.max(1, parseInt(newCouponMaxUses, 10) || 0) : undefined;
     const maxDiscountNum = newCouponMaxDiscount.trim() ? Math.max(1, parseFloat(newCouponMaxDiscount) || 0) : undefined;
+    const resolvedRestIds = newCouponScope === 'restaurant' || newCouponScope === 'food' ? newCouponRestIds : [];
+    const resolvedFoodIds = newCouponScope === 'food' ? newCouponFoodIds : [];
 
     const payload = {
       code: normalizedCode,
@@ -712,7 +748,9 @@ export default function AdminPanel({
       startDate: newCouponStartDate || undefined,
       expiryDate: newCouponExpiry || undefined,
       maxUses: maxUsesNum,
-      applicableRestaurantIds: newCouponRestIds,
+      offerScope: newCouponScope,
+      applicableRestaurantIds: resolvedRestIds,
+      applicableFoodIds: resolvedFoodIds,
       isActive: true,
       usedCount: editingCouponCode
         ? couponsList.find(c => c.code === editingCouponCode)?.usedCount || 0
@@ -1723,6 +1761,113 @@ export default function AdminPanel({
                 </div>
               </div>
 
+              {/* Nuvvo Smart Platform Operating Hours (Asia/Kolkata IST) */}
+              {(() => {
+                const parsedOpsHolidays = opsHolidayDatesText
+                  .split(',')
+                  .map(s => s.trim())
+                  .filter(Boolean);
+                const previewOps = getNuvvoOperationalStatus({
+                  ...storeOperationsConfig,
+                  isCustomConfigActive: opsCustomActive,
+                  acceptNewOrders: opsAcceptOrders,
+                  pauseNewOrders: !opsAcceptOrders || opsPauseOrders,
+                  pauseReason: opsPauseReason,
+                  openingTime: opsOpenTime,
+                  closingTime: opsCloseTime,
+                  weeklySchedule: opsWeeklySchedule,
+                  holidaySchedule: parsedOpsHolidays,
+                });
+                return (
+                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200 dark:border-zinc-700/80 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Clock className="w-4 h-4 text-orange-500 shrink-0" />
+                        <div>
+                          <p className="font-black text-zinc-900 dark:text-zinc-100">
+                            Nuvvo Operating Hours ({DEFAULT_NUVVO_TIMEZONE})
+                          </p>
+                          <p className="text-[10px] text-zinc-500">
+                            Default 07:00 AM – 11:00 PM IST • Disables customer ordering outside active hours
+                          </p>
+                        </div>
+                      </div>
+                      <span className={`px-2.5 py-1 rounded-xl text-[10.5px] font-black ${previewOps.color}`}>
+                        {previewOps.label}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-bold text-zinc-500 mb-1">Nuvvo Opens (IST)</label>
+                        <input
+                          type="time"
+                          data-testid="ops-opening-time-input"
+                          value={opsOpenTime}
+                          onChange={e => {
+                            const val = e.target.value || DEFAULT_NUVVO_OPENING_TIME;
+                            setOpsOpenTime(val);
+                            setOpsOpeningHours(`${formatTime12hIST(val)} - ${formatTime12hIST(opsCloseTime)}`);
+                          }}
+                          className="w-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-mono font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-zinc-500 mb-1">Nuvvo Closes (IST)</label>
+                        <input
+                          type="time"
+                          data-testid="ops-closing-time-input"
+                          value={opsCloseTime}
+                          onChange={e => {
+                            const val = e.target.value || DEFAULT_NUVVO_CLOSING_TIME;
+                            setOpsCloseTime(val);
+                            setOpsOpeningHours(`${formatTime12hIST(opsOpenTime)} - ${formatTime12hIST(val)}`);
+                          }}
+                          className="w-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-mono font-bold"
+                        />
+                      </div>
+                      <div className="col-span-2 sm:col-span-1">
+                        <label className="block text-[10px] font-bold text-zinc-500 mb-1">Holiday Dates (YYYY-MM-DD)</label>
+                        <input
+                          type="text"
+                          value={opsHolidayDatesText}
+                          onChange={e => setOpsHolidayDatesText(e.target.value)}
+                          placeholder="2026-01-26, 2026-08-15"
+                          className="w-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 font-mono text-[11px]"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="block text-[10px] font-bold text-zinc-500 mb-1.5">Active Operating Days (Untick Weekly Holiday)</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ALL_WEEKDAYS.map(day => {
+                          const enabled = opsWeeklySchedule.includes(day);
+                          return (
+                            <button
+                              key={day}
+                              type="button"
+                              onClick={() => {
+                                setOpsWeeklySchedule(prev =>
+                                  prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]
+                                );
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold border transition cursor-pointer ${
+                                enabled
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                                  : 'bg-white dark:bg-zinc-900 text-zinc-400 border-slate-200 dark:border-zinc-700 line-through'
+                              }`}
+                            >
+                              {day.slice(0, 3)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div>
                 <label className="block text-[10px] font-bold text-zinc-500 mb-1">{tAdmin('serviceableAreas', adminLanguage)}</label>
                 <input
@@ -1740,12 +1885,14 @@ export default function AdminPanel({
                 </span>
                 <button
                   type="button"
+                  data-testid="ops-save-config-btn"
                   onClick={() => {
                     const areas = opsAreasText.split(',').map(s => s.trim()).filter(Boolean);
+                    const holidays = opsHolidayDatesText.split(',').map(s => s.trim()).filter(Boolean);
                     requestAdminSaveConfirmation({
                       title: tAdmin('saveOpsConfig', adminLanguage),
                       itemType: tAdmin('storeOpsTitle', adminLanguage),
-                      description: `Custom: ${opsCustomActive ? tAdmin('enabled', adminLanguage) : tAdmin('disabled', adminLanguage)} • ${opsAcceptOrders && !opsPauseOrders ? tAdmin('acceptNewOrdersOn', adminLanguage) : tAdmin('acceptNewOrdersOff', adminLanguage)} • ${opsDeliveryRadiusKm || 15} km`,
+                      description: `Hours: ${formatTime12hIST(opsOpenTime)} – ${formatTime12hIST(opsCloseTime)} IST • ${opsAcceptOrders && !opsPauseOrders ? tAdmin('acceptNewOrdersOn', adminLanguage) : tAdmin('acceptNewOrdersOff', adminLanguage)}`,
                       onConfirm: async () => {
                         const savedOk = await updateStoreOperationsConfig({
                           isCustomConfigActive: opsCustomActive,
@@ -1757,7 +1904,12 @@ export default function AdminPanel({
                           minOrderAmount: Math.max(0, Number(opsMinOrder) || 0),
                           taxRatePercent: Math.max(0, Number(opsTaxPercent) || 0),
                           packagingFee: Math.max(0, Number(opsPackagingFee) || 0),
-                          openingHoursLabel: opsOpeningHours.trim() || '07:00 AM - 11:00 PM',
+                          openingTime: opsOpenTime || DEFAULT_NUVVO_OPENING_TIME,
+                          closingTime: opsCloseTime || DEFAULT_NUVVO_CLOSING_TIME,
+                          timezone: DEFAULT_NUVVO_TIMEZONE,
+                          weeklySchedule: opsWeeklySchedule,
+                          holidaySchedule: holidays,
+                          openingHoursLabel: opsOpeningHours.trim() || `${formatTime12hIST(opsOpenTime)} - ${formatTime12hIST(opsCloseTime)}`,
                           deliveryRadiusKm: Math.max(1, Number(opsDeliveryRadiusKm) || 15),
                           baseDeliveryDistanceKm: Math.max(0, Number(opsBaseDistanceKm) || 3),
                           perKmDeliveryFee: Math.max(0, Number(opsPerKmFee) || 0),
@@ -2566,9 +2718,42 @@ export default function AdminPanel({
                       .filter(Boolean)
                   )
                 ).sort();
+                const isCompletedOrder = (o: any) =>
+                  String(o?.status || '').trim().toLowerCase() === 'delivered';
+                const isCancelledOrder = (o: any) => {
+                  const st = String(o?.status || '').trim().toLowerCase();
+                  return st === 'cancelled' || st === 'rejected';
+                };
+                const isListArchivedOrder = (o: any) =>
+                  (isCompletedOrder(o) && Boolean(o?.completedArchived)) ||
+                  (isCancelledOrder(o) && Boolean(o?.cancelledArchived));
+                const isActiveConsoleOrder = (o: any) =>
+                  !Boolean(o?.territoryArchived) && !isListArchivedOrder(o);
+
                 const archivedConsoleCount = orders.filter((o) => Boolean(o.territoryArchived)).length;
-                const activeConsoleOrders = orders.filter(
-                  (o) => Boolean(o.territoryArchived) === showArchivedTerritoryOrders
+                const archivedCompletedOrders = orders.filter(
+                  (o) => isCompletedOrder(o) && Boolean(o.completedArchived)
+                );
+                const archivedCancelledOrders = orders.filter(
+                  (o) => isCancelledOrder(o) && Boolean(o.cancelledArchived)
+                );
+                const archivedListCount = archivedCompletedOrders.length + archivedCancelledOrders.length;
+
+                const showArchivedTerritoryOrders = consoleViewMode === 'archived_territory';
+                const isArchivedListsView = consoleViewMode === 'archived_lists';
+
+                const activeConsoleOrders =
+                  consoleViewMode === 'archived_territory'
+                    ? orders.filter((o) => Boolean(o.territoryArchived))
+                    : consoleViewMode === 'archived_lists'
+                    ? orders.filter((o) => isListArchivedOrder(o))
+                    : orders.filter((o) => isActiveConsoleOrder(o));
+
+                const activeCompletedOrders = orders.filter(
+                  (o) => isActiveConsoleOrder(o) && isCompletedOrder(o)
+                );
+                const activeCancelledOrders = orders.filter(
+                  (o) => isActiveConsoleOrder(o) && isCancelledOrder(o)
                 );
 
                 return (
@@ -2579,14 +2764,51 @@ export default function AdminPanel({
                           {tAdmin('territoryOrdersConsole', adminLanguage)}
                         </h4>
                         <p className="text-[10px] text-zinc-400">
-                          {tAdmin('territoryOrdersDesc', adminLanguage)}
+                          {isArchivedListsView
+                            ? 'Archived Completed & Cancelled orders — original records, customer history, receipts & Business Analytics remain preserved.'
+                            : tAdmin('territoryOrdersDesc', adminLanguage)}
                         </p>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="orders-console-active-tab"
+                          onClick={() => {
+                            setConsoleViewMode('active');
+                            setSelectedTerritoryOrderIds([]);
+                            setTerritoryPage(1);
+                          }}
+                          className={`px-2.5 py-1 rounded-xl text-[10px] font-bold border cursor-pointer transition ${
+                            consoleViewMode === 'active'
+                              ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 border-zinc-900 dark:border-zinc-100'
+                              : 'bg-slate-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border-slate-200 dark:border-zinc-700'
+                          }`}
+                        >
+                          Active List ({orders.filter(isActiveConsoleOrder).length})
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="orders-console-archived-lists-tab"
+                          onClick={() => {
+                            setConsoleViewMode(isArchivedListsView ? 'active' : 'archived_lists');
+                            setSelectedTerritoryOrderIds([]);
+                            setTerritoryPage(1);
+                          }}
+                          className={`px-2.5 py-1 rounded-xl text-[10px] font-bold border cursor-pointer transition inline-flex items-center gap-1 ${
+                            isArchivedListsView
+                              ? 'bg-orange-600 text-white border-orange-600'
+                              : 'bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                          }`}
+                        >
+                          <Archive className="w-3 h-3" />
+                          <span>Archived Orders ({archivedListCount})</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
-                            setShowArchivedTerritoryOrders((v) => !v);
+                            setConsoleViewMode(
+                              showArchivedTerritoryOrders ? 'active' : 'archived_territory'
+                            );
                             setSelectedTerritoryOrderIds([]);
                             setTerritoryPage(1);
                           }}
@@ -2671,24 +2893,89 @@ export default function AdminPanel({
                       </div>
                     </div>
 
+                    {/* Archived Orders Date-wise Search & Type Filter */}
+                    {isArchivedListsView && (
+                      <div
+                        data-testid="archived-orders-filter-bar"
+                        className="p-3 rounded-2xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-800/50 space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {[
+                              { id: 'all', label: `All Archived (${archivedListCount})` },
+                              { id: 'completed', label: `Completed (${archivedCompletedOrders.length})` },
+                              { id: 'cancelled', label: `Cancelled (${archivedCancelledOrders.length})` }
+                            ].map((tab) => (
+                              <button
+                                key={tab.id}
+                                type="button"
+                                onClick={() => {
+                                  setArchivedTypeFilter(tab.id as any);
+                                  setTerritoryPage(1);
+                                }}
+                                className={`px-2.5 py-1 rounded-xl text-[10px] font-bold cursor-pointer transition ${
+                                  archivedTypeFilter === tab.id
+                                    ? 'bg-orange-600 text-white font-black shadow-xs'
+                                    : 'bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border border-amber-200 dark:border-zinc-700'
+                                }`}
+                              >
+                                {tab.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Calendar className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
+                            <span className="text-[10px] font-bold text-amber-800 dark:text-amber-300 uppercase">
+                              Exact Date:
+                            </span>
+                            <input
+                              type="date"
+                              data-testid="archived-orders-date-search"
+                              value={archivedDateFilter}
+                              onChange={(e) => {
+                                setArchivedDateFilter(e.target.value);
+                                setTerritoryPage(1);
+                              }}
+                              className="bg-white dark:bg-zinc-900 border border-amber-200 dark:border-zinc-700 rounded-xl px-2 py-1 text-[11px] font-mono text-zinc-800 dark:text-zinc-100"
+                            />
+                            {archivedDateFilter && (
+                              <button
+                                type="button"
+                                onClick={() => setArchivedDateFilter('')}
+                                className="px-2 py-1 rounded-lg bg-white dark:bg-zinc-800 text-[10px] font-bold text-zinc-600 dark:text-zinc-300 border border-slate-200 dark:border-zinc-700 cursor-pointer"
+                              >
+                                Clear Date
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Order Lifecycle Stage Filter */}
-                    <OrderStatusFilter
-                      orders={activeConsoleOrders}
-                      value={orderStatusFilter}
-                      onChange={(val) => {
-                        setOrderStatusFilter(val);
-                        setTerritoryPage(1);
-                      }}
-                      compact
-                      title={tAdmin('orderLifecycleStage', adminLanguage)}
-                    />
+                    {!isArchivedListsView && (
+                      <OrderStatusFilter
+                        orders={activeConsoleOrders}
+                        value={orderStatusFilter}
+                        onChange={(val) => {
+                          setOrderStatusFilter(val);
+                          setTerritoryPage(1);
+                        }}
+                        compact
+                        title={tAdmin('orderLifecycleStage', adminLanguage)}
+                      />
+                    )}
 
                     {/* Requirement #13: Payment Status Filters */}
                     <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-zinc-800/70">
                       <span className="text-[10px] font-black uppercase tracking-wider text-zinc-500 dark:text-zinc-400 block">
                         {tAdmin('paymentStatusLabel', adminLanguage)}
                       </span>
-                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-[10px]">
+                      <div
+                        ref={adminPaymentFilterSwipe.ref}
+                        {...adminPaymentFilterSwipe.handlers}
+                        className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar scroll-smooth text-[10px] cursor-grab active:cursor-grabbing select-none"
+                      >
                         {[
                           { id: 'all', label: tAdmin('allPayments', adminLanguage), count: activeConsoleOrders.length },
                           { id: 'pending', label: `⏳ ${tAdmin('paymentPendingStatus', adminLanguage)}`, count: activeConsoleOrders.filter((o) => o.paymentStatus === 'pending').length },
@@ -2776,8 +3063,30 @@ export default function AdminPanel({
 
                     {(() => {
                       const q = orderSearchQuery.trim().toLowerCase();
+                      const toLocalYmd = (dateStr?: string | null): string => {
+                        if (!dateStr) return '';
+                        const d = new Date(dateStr);
+                        if (Number.isNaN(d.getTime())) return '';
+                        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+                          d.getDate()
+                        ).padStart(2, '0')}`;
+                      };
                       const filteredOrders = activeConsoleOrders.filter((or) => {
-                        if (!matchesOrderStatusFilter(or.status, orderStatusFilter)) return false;
+                        if (isArchivedListsView) {
+                          if (archivedTypeFilter === 'completed' && !isCompletedOrder(or)) return false;
+                          if (archivedTypeFilter === 'cancelled' && !isCancelledOrder(or)) return false;
+                          if (archivedDateFilter) {
+                            const orderYmd = toLocalYmd(or.date);
+                            const archivedYmd = toLocalYmd(
+                              or.completedArchivedAt || or.cancelledArchivedAt
+                            );
+                            if (orderYmd !== archivedDateFilter && archivedYmd !== archivedDateFilter) {
+                              return false;
+                            }
+                          }
+                        } else if (!matchesOrderStatusFilter(or.status, orderStatusFilter)) {
+                          return false;
+                        }
                         if (territoryFilter !== 'all') {
                           const areaStr = String(
                             or.address?.city ||
@@ -2827,35 +3136,292 @@ export default function AdminPanel({
                         return true;
                       });
 
+                      const selectedSet = new Set(selectedTerritoryOrderIds);
+                      const completedIdsSet = new Set(activeCompletedOrders.map((o) => o.id));
+                      const cancelledIdsSet = new Set(activeCancelledOrders.map((o) => o.id));
+                      const selectedCompletedIds = activeCompletedOrders
+                        .filter((o) => selectedSet.has(o.id))
+                        .map((o) => o.id);
+                      const selectedCancelledIds = activeCancelledOrders
+                        .filter((o) => selectedSet.has(o.id))
+                        .map((o) => o.id);
+
+                      const runScopedClearOrRestore = (
+                        scope: 'completed' | 'cancelled',
+                        mode: 'archive' | 'restore',
+                        ids: string[],
+                        clearAllFlag: boolean,
+                        actionTitle: string
+                      ) => {
+                        if (!canManageAdminSettings) {
+                          setTerritoryNotice('Unauthorized: Admin access required.');
+                          return;
+                        }
+                        if (ids.length === 0 && !clearAllFlag) return;
+                        const label = scope === 'completed' ? 'Completed Orders' : 'Cancelled Orders';
+                        requestAdminSaveConfirmation({
+                          title: actionTitle,
+                          itemType: label,
+                          actionVariant: mode === 'archive' ? 'delete' : 'save',
+                          confirmLabel:
+                            mode === 'archive'
+                              ? `Confirm Clear (${ids.length})`
+                              : `Restore (${ids.length})`,
+                          description:
+                            mode === 'archive'
+                              ? `Archives ${ids.length} ${scope} order(s) from the active ${label} list. Pending, preparing, or active delivery orders are never affected, and customer history, receipts, payments, revenue & Business Analytics remain intact.`
+                              : `Restores ${ids.length} archived ${scope} order(s) back to the active ${label} list.`,
+                          onConfirm: async () => {
+                            const res =
+                              scope === 'completed'
+                                ? mode === 'archive'
+                                  ? await archiveCompletedOrders(ids, clearAllFlag)
+                                  : await restoreCompletedOrders(ids)
+                                : mode === 'archive'
+                                ? await archiveCancelledOrders(ids, clearAllFlag)
+                                : await restoreCancelledOrders(ids);
+                            if (res.success) {
+                              setSelectedTerritoryOrderIds((prev) =>
+                                prev.filter((id) => !ids.includes(id))
+                              );
+                              const changedCount = res.updatedIds?.length ?? ids.length;
+                              setTerritoryNotice(
+                                mode === 'archive'
+                                  ? `Cleared ${changedCount} order(s) from active ${label} (original records, receipts & analytics preserved).`
+                                  : `Restored ${changedCount} order(s) back to active ${label}.`
+                              );
+                              setTimeout(() => setTerritoryNotice(null), 4500);
+                            } else {
+                              setTerritoryNotice(
+                                res.error || `Could not update ${label}.`
+                              );
+                            }
+                          }
+                        });
+                      };
+
+                      const clearListControlsBanner =
+                        consoleViewMode === 'active' && canManageAdminSettings ? (
+                          <div
+                            data-testid="completed-cancelled-clear-controls"
+                            className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[10.5px]"
+                          >
+                            {/* COMPLETED ORDERS CLEAR LIST BAR */}
+                            <div className="p-2.5 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/50 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5">
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                  <span className="font-black text-zinc-900 dark:text-zinc-100 uppercase">
+                                    Completed Orders Clear List
+                                  </span>
+                                </div>
+                                <span
+                                  data-testid="active-completed-count"
+                                  className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 font-mono font-black text-[10px]"
+                                >
+                                  {activeCompletedOrders.length} active
+                                  {selectedCompletedIds.length > 0
+                                    ? ` • ${selectedCompletedIds.length} selected`
+                                    : ''}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={activeCompletedOrders.length === 0}
+                                  onClick={() => {
+                                    setOrderStatusFilter('delivered');
+                                    setSelectedTerritoryOrderIds((prev) =>
+                                      Array.from(
+                                        new Set([
+                                          ...prev,
+                                          ...activeCompletedOrders.map((o) => o.id)
+                                        ])
+                                      )
+                                    );
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-emerald-200 dark:border-zinc-700 font-bold text-zinc-700 dark:text-zinc-200 cursor-pointer disabled:opacity-40"
+                                >
+                                  Select All ({activeCompletedOrders.length})
+                                </button>
+                                {selectedCompletedIds.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedTerritoryOrderIds((prev) =>
+                                        prev.filter((id) => !completedIdsSet.has(id))
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 font-bold text-zinc-500 cursor-pointer"
+                                  >
+                                    Deselect All
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  data-testid="clear-selected-completed-btn"
+                                  disabled={selectedCompletedIds.length === 0}
+                                  onClick={() =>
+                                    runScopedClearOrRestore(
+                                      'completed',
+                                      'archive',
+                                      selectedCompletedIds,
+                                      false,
+                                      `Clear Selected Completed Orders (${selectedCompletedIds.length})`
+                                    )
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-black cursor-pointer disabled:opacity-40"
+                                >
+                                  Clear Selected ({selectedCompletedIds.length})
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="clear-all-completed-btn"
+                                  disabled={activeCompletedOrders.length === 0}
+                                  onClick={() =>
+                                    runScopedClearOrRestore(
+                                      'completed',
+                                      'archive',
+                                      activeCompletedOrders.map((o) => o.id),
+                                      true,
+                                      `Clear Completed Orders List (${activeCompletedOrders.length})`
+                                    )
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-black cursor-pointer disabled:opacity-40"
+                                >
+                                  Clear List / Clear All
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* CANCELLED ORDERS CLEAR LIST BAR */}
+                            <div className="p-2.5 rounded-2xl bg-rose-50/50 dark:bg-rose-950/20 border border-rose-200/80 dark:border-rose-800/50 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5">
+                                  <XCircle className="w-3.5 h-3.5 text-rose-600" />
+                                  <span className="font-black text-zinc-900 dark:text-zinc-100 uppercase">
+                                    Cancelled Orders Clear List
+                                  </span>
+                                </div>
+                                <span
+                                  data-testid="active-cancelled-count"
+                                  className="px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-900/50 text-rose-800 dark:text-rose-300 font-mono font-black text-[10px]"
+                                >
+                                  {activeCancelledOrders.length} active
+                                  {selectedCancelledIds.length > 0
+                                    ? ` • ${selectedCancelledIds.length} selected`
+                                    : ''}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={activeCancelledOrders.length === 0}
+                                  onClick={() => {
+                                    setOrderStatusFilter('cancelled');
+                                    setSelectedTerritoryOrderIds((prev) =>
+                                      Array.from(
+                                        new Set([
+                                          ...prev,
+                                          ...activeCancelledOrders.map((o) => o.id)
+                                        ])
+                                      )
+                                    );
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-rose-200 dark:border-zinc-700 font-bold text-zinc-700 dark:text-zinc-200 cursor-pointer disabled:opacity-40"
+                                >
+                                  Select All ({activeCancelledOrders.length})
+                                </button>
+                                {selectedCancelledIds.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedTerritoryOrderIds((prev) =>
+                                        prev.filter((id) => !cancelledIdsSet.has(id))
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 font-bold text-zinc-500 cursor-pointer"
+                                  >
+                                    Deselect All
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  data-testid="clear-selected-cancelled-btn"
+                                  disabled={selectedCancelledIds.length === 0}
+                                  onClick={() =>
+                                    runScopedClearOrRestore(
+                                      'cancelled',
+                                      'archive',
+                                      selectedCancelledIds,
+                                      false,
+                                      `Clear Selected Cancelled Orders (${selectedCancelledIds.length})`
+                                    )
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-black cursor-pointer disabled:opacity-40"
+                                >
+                                  Clear Selected ({selectedCancelledIds.length})
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="clear-all-cancelled-btn"
+                                  disabled={activeCancelledOrders.length === 0}
+                                  onClick={() =>
+                                    runScopedClearOrRestore(
+                                      'cancelled',
+                                      'archive',
+                                      activeCancelledOrders.map((o) => o.id),
+                                      true,
+                                      `Clear Cancelled Orders List (${activeCancelledOrders.length})`
+                                    )
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-black cursor-pointer disabled:opacity-40"
+                                >
+                                  Clear List / Clear All
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ) : null;
+
                       if (filteredOrders.length === 0) {
                         return (
-                          <div className="py-8 text-center border border-dashed rounded-2xl dark:border-zinc-800 space-y-2">
-                            <p className="text-xs text-zinc-400 font-bold">
-                              {showArchivedTerritoryOrders
-                                ? 'No archived console records match these filters.'
-                                : tAdmin('noOrdersMatchFilter', adminLanguage)}
-                            </p>
-                            {(orderStatusFilter !== 'all' ||
-                              paymentFilter !== 'all' ||
-                              orderSearchQuery ||
-                              territoryFilter !== 'all' ||
-                              territoryFromDate ||
-                              territoryToDate) && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOrderStatusFilter('all');
-                                  setPaymentFilter('all');
-                                  setOrderSearchQuery('');
-                                  setTerritoryFilter('all');
-                                  setTerritoryFromDate('');
-                                  setTerritoryToDate('');
-                                }}
-                                className="px-3 py-1 bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 rounded-lg text-[10px] font-extrabold uppercase tracking-wider cursor-pointer hover:bg-orange-100 transition"
-                              >
-                                {tAdmin('clearFiltersBtn', adminLanguage)}
-                              </button>
-                            )}
+                          <div className="space-y-3">
+                            {clearListControlsBanner}
+                            <div className="py-8 text-center border border-dashed rounded-2xl dark:border-zinc-800 space-y-2">
+                              <p className="text-xs text-zinc-400 font-bold">
+                                {isArchivedListsView
+                                  ? 'No archived completed or cancelled orders match these filters.'
+                                  : showArchivedTerritoryOrders
+                                  ? 'No archived console records match these filters.'
+                                  : tAdmin('noOrdersMatchFilter', adminLanguage)}
+                              </p>
+                              {(orderStatusFilter !== 'all' ||
+                                paymentFilter !== 'all' ||
+                                orderSearchQuery ||
+                                territoryFilter !== 'all' ||
+                                territoryFromDate ||
+                                territoryToDate ||
+                                archivedDateFilter ||
+                                archivedTypeFilter !== 'all') && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOrderStatusFilter('all');
+                                    setPaymentFilter('all');
+                                    setOrderSearchQuery('');
+                                    setTerritoryFilter('all');
+                                    setTerritoryFromDate('');
+                                    setTerritoryToDate('');
+                                    setArchivedDateFilter('');
+                                    setArchivedTypeFilter('all');
+                                  }}
+                                  className="px-3 py-1 bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 rounded-lg text-[10px] font-extrabold uppercase tracking-wider cursor-pointer hover:bg-orange-100 transition"
+                                >
+                                  {tAdmin('clearFiltersBtn', adminLanguage)}
+                                </button>
+                              )}
+                            </div>
                           </div>
                         );
                       }
@@ -2867,7 +3433,6 @@ export default function AdminPanel({
                         (safePage - 1) * PAGE_SIZE,
                         safePage * PAGE_SIZE
                       );
-                      const selectedSet = new Set(selectedTerritoryOrderIds);
                       const selectedInFiltered = filteredOrders.filter((o) =>
                         selectedSet.has(o.id)
                       );
@@ -2913,8 +3478,52 @@ export default function AdminPanel({
                         });
                       };
 
+                      const runBulkRestoreArchivedLists = (targetOrders: any[], actionLabel: string) => {
+                        if (!canManageAdminSettings || targetOrders.length === 0) return;
+                        const compIds = targetOrders.filter(isCompletedOrder).map((o) => o.id);
+                        const cancIds = targetOrders.filter(isCancelledOrder).map((o) => o.id);
+                        requestAdminSaveConfirmation({
+                          title: `${actionLabel} (${targetOrders.length} Archived Order${
+                            targetOrders.length > 1 ? 's' : ''
+                          })`,
+                          itemType: 'Archived Orders',
+                          actionVariant: 'save',
+                          confirmLabel: `${actionLabel} (${targetOrders.length})`,
+                          description: `Restores ${targetOrders.length} archived order(s) back to the active Completed / Cancelled Orders lists.`,
+                          onConfirm: async () => {
+                            let ok = true;
+                            let errMsg = '';
+                            if (compIds.length > 0) {
+                              const r1 = await restoreCompletedOrders(compIds);
+                              if (!r1.success) {
+                                ok = false;
+                                errMsg = r1.error || 'Failed to restore completed orders.';
+                              }
+                            }
+                            if (cancIds.length > 0) {
+                              const r2 = await restoreCancelledOrders(cancIds);
+                              if (!r2.success) {
+                                ok = false;
+                                errMsg = r2.error || 'Failed to restore cancelled orders.';
+                              }
+                            }
+                            if (ok) {
+                              setSelectedTerritoryOrderIds([]);
+                              setTerritoryNotice(
+                                `Restored ${targetOrders.length} archived order(s) back to active lists.`
+                              );
+                              setTimeout(() => setTerritoryNotice(null), 4500);
+                            } else {
+                              setTerritoryNotice(errMsg);
+                            }
+                          }
+                        });
+                      };
+
                       return (
                         <div className="space-y-3">
+                          {clearListControlsBanner}
+
                           {/* Bulk Selection & Console Management Toolbar */}
                           <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200/80 dark:border-zinc-700 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -2957,7 +3566,37 @@ export default function AdminPanel({
                             </div>
 
                             <div className="flex flex-wrap items-center gap-1.5">
-                              {!showArchivedTerritoryOrders ? (
+                              {isArchivedListsView ? (
+                                <>
+                                  {selectedInFiltered.length > 0 && (
+                                    <button
+                                      type="button"
+                                      data-testid="archived-orders-restore-selected"
+                                      onClick={() =>
+                                        runBulkRestoreArchivedLists(
+                                          selectedInFiltered,
+                                          'Restore Selected'
+                                        )
+                                      }
+                                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      <span>Restore Selected ({selectedInFiltered.length})</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    data-testid="archived-orders-restore-all"
+                                    onClick={() =>
+                                      runBulkRestoreArchivedLists(filteredOrders, 'Restore All')
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-bold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>Restore All ({filteredOrders.length})</span>
+                                  </button>
+                                </>
+                              ) : !showArchivedTerritoryOrders ? (
                                 <>
                                   {selectedInFiltered.length > 0 && (
                                     <button
@@ -3099,6 +3738,15 @@ export default function AdminPanel({
                               <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5">
                                 {or.customerName} ({or.customerPhone || or.address?.mobileNumber || 'N/A'}) • {restLoc.name} • {Array.isArray(or.items) ? or.items.length : 0} • {or.paymentMethod || 'UPI'}
                                 {or.scheduledTime && <span className="text-orange-500 font-bold block mt-0.5">⏰ {or.scheduledTime}</span>}
+                                {isArchivedListsView && (
+                                  <span className="block mt-0.5 text-amber-700 dark:text-amber-400 font-bold">
+                                    Archived {isCompletedOrder(or) ? 'Completed' : 'Cancelled'} • Order Date:{' '}
+                                    {or.date ? new Date(or.date).toLocaleDateString('en-IN') : 'N/A'}
+                                    {(or.completedArchivedAt || or.cancelledArchivedAt) && (
+                                      <> • Cleared: {new Date(or.completedArchivedAt || or.cancelledArchivedAt || '').toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}</>
+                                    )}
+                                  </span>
+                                )}
                               </p>
                               </div>
                             </div>
@@ -3189,17 +3837,76 @@ export default function AdminPanel({
                               </button>
                             )}
 
-                            {!showArchivedTerritoryOrders ? (
+                            {isArchivedListsView ? (
                               <button
                                 type="button"
+                                data-testid={`restore-archived-order-${or.id}`}
                                 onClick={() =>
-                                  runTerritoryAction([or.id], 'archive', 'Remove Order Record')
+                                  runScopedClearOrRestore(
+                                    isCompletedOrder(or) ? 'completed' : 'cancelled',
+                                    'restore',
+                                    [or.id],
+                                    false,
+                                    `Restore ${isCompletedOrder(or) ? 'Completed' : 'Cancelled'} Order #${or.id
+                                      .slice(-6)
+                                      .toUpperCase()}`
+                                  )
                                 }
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 font-bold text-[10px] cursor-pointer transition"
-                                title="Remove from Territory Console (preserves receipts & ledgers)"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] cursor-pointer transition"
                               >
-                                <Trash2 className="w-3 h-3" /> Remove
+                                <RotateCcw className="w-3 h-3" /> Restore Order
                               </button>
+                            ) : !showArchivedTerritoryOrders ? (
+                              <>
+                                {isCompletedOrder(or) && (
+                                  <button
+                                    type="button"
+                                    data-testid={`clear-completed-order-${or.id}`}
+                                    onClick={() =>
+                                      runScopedClearOrRestore(
+                                        'completed',
+                                        'archive',
+                                        [or.id],
+                                        false,
+                                        `Clear Completed Order #${or.id.slice(-6).toUpperCase()}`
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 font-bold text-[10px] cursor-pointer transition"
+                                    title="Clear from active Completed Orders list (preserves receipts & analytics)"
+                                  >
+                                    <Archive className="w-3 h-3" /> Clear
+                                  </button>
+                                )}
+                                {isCancelledOrder(or) && (
+                                  <button
+                                    type="button"
+                                    data-testid={`clear-cancelled-order-${or.id}`}
+                                    onClick={() =>
+                                      runScopedClearOrRestore(
+                                        'cancelled',
+                                        'archive',
+                                        [or.id],
+                                        false,
+                                        `Clear Cancelled Order #${or.id.slice(-6).toUpperCase()}`
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 font-bold text-[10px] cursor-pointer transition"
+                                    title="Clear from active Cancelled Orders list (preserves receipts & analytics)"
+                                  >
+                                    <Archive className="w-3 h-3" /> Clear
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    runTerritoryAction([or.id], 'archive', 'Remove Order Record')
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 font-bold text-[10px] cursor-pointer transition"
+                                  title="Remove from Territory Console (preserves receipts & ledgers)"
+                                >
+                                  <Trash2 className="w-3 h-3" /> Remove
+                                </button>
+                              </>
                             ) : (
                               <button
                                 type="button"
@@ -4747,17 +5454,7 @@ export default function AdminPanel({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
-                {couponsList.length === 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => resetDefaultCoupons()}
-                    className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
-                    title={tAdmin('restorePromoCodesBtn', adminLanguage)}
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>{tAdmin('restorePromoCodesBtn', adminLanguage)}</span>
-                  </button>
-                ) : (
+                {couponsList.length > 0 && (
                   <button
                     type="button"
                     disabled={!canManageAdminSettings}
@@ -4913,54 +5610,137 @@ export default function AdminPanel({
                   </div>
                 </div>
 
-                {/* Applicable Restaurants Selector */}
-                {restaurants.length > 0 && (
-                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200 dark:border-zinc-700 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold text-zinc-700 dark:text-zinc-200">
-                        Applicable Restaurants ({newCouponRestIds.length === 0 ? 'All Restaurants' : `${newCouponRestIds.length} Selected`})
-                      </span>
-                      {newCouponRestIds.length > 0 && (
+                {/* Offer Scope Selector: Application-wide / Restaurant-specific / Food-specific */}
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200 dark:border-zinc-700 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-zinc-700 dark:text-zinc-200">
+                      Offer Applicability Scope
+                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {(
+                        [
+                          { id: 'all', label: 'Application-Wide' },
+                          { id: 'restaurant', label: 'Restaurant-Specific' },
+                          { id: 'food', label: 'Food-Specific' },
+                        ] as const
+                      ).map((sc) => (
                         <button
+                          key={sc.id}
                           type="button"
-                          onClick={() => setNewCouponRestIds([])}
-                          className="text-[10px] font-bold text-orange-600 cursor-pointer"
+                          onClick={() => setNewCouponScope(sc.id)}
+                          className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border cursor-pointer transition ${
+                            newCouponScope === sc.id
+                              ? 'bg-orange-600 text-white border-orange-600'
+                              : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-slate-200 dark:border-zinc-700'
+                          }`}
                         >
-                          Reset to All Restaurants
+                          {sc.label}
                         </button>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
-                      {restaurants.map(rest => {
-                        const selected = newCouponRestIds.includes(String(rest.id));
-                        return (
-                          <label
-                            key={rest.id}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-semibold cursor-pointer transition ${
-                              selected
-                                ? 'bg-orange-50 dark:bg-orange-950/30 border-orange-400 text-orange-700 dark:text-orange-300'
-                                : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={selected}
-                              onChange={() =>
-                                setNewCouponRestIds(prev =>
-                                  prev.includes(String(rest.id))
-                                    ? prev.filter(id => id !== String(rest.id))
-                                    : [...prev, String(rest.id)]
-                                )
-                              }
-                              className="accent-orange-600 rounded"
-                            />
-                            <span>{rest.name}</span>
-                          </label>
-                        );
-                      })}
+                      ))}
                     </div>
                   </div>
-                )}
+
+                  {/* Applicable Restaurants Selector */}
+                  {(newCouponScope === 'restaurant' || newCouponScope === 'food') && restaurants.length > 0 && (
+                    <div className="space-y-1.5 pt-2 border-t border-slate-200/70 dark:border-zinc-700/70">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-zinc-700 dark:text-zinc-200">
+                          Applicable Restaurants ({newCouponRestIds.length === 0 ? 'All Restaurants' : `${newCouponRestIds.length} Selected`})
+                        </span>
+                        {newCouponRestIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setNewCouponRestIds([])}
+                            className="text-[10px] font-bold text-orange-600 cursor-pointer"
+                          >
+                            All Restaurants
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                        {restaurants.map(rest => {
+                          const selected = newCouponRestIds.includes(String(rest.id));
+                          return (
+                            <label
+                              key={rest.id}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-semibold cursor-pointer transition ${
+                                selected
+                                  ? 'bg-orange-50 dark:bg-orange-950/30 border-orange-400 text-orange-700 dark:text-orange-300'
+                                  : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={selected}
+                                onChange={() =>
+                                  setNewCouponRestIds(prev =>
+                                    prev.includes(String(rest.id))
+                                      ? prev.filter(id => id !== String(rest.id))
+                                      : [...prev, String(rest.id)]
+                                  )
+                                }
+                                className="accent-orange-600 rounded"
+                              />
+                              <span>{rest.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Applicable Food Items Selector */}
+                  {newCouponScope === 'food' && foodCatalog.length > 0 && (
+                    <div className="space-y-1.5 pt-2 border-t border-slate-200/70 dark:border-zinc-700/70">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-zinc-700 dark:text-zinc-200">
+                          Applicable Food Items ({newCouponFoodIds.length} Selected)
+                        </span>
+                        {newCouponFoodIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setNewCouponFoodIds([])}
+                            className="text-[10px] font-bold text-orange-600 cursor-pointer"
+                          >
+                            Clear Selected Dishes
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                        {foodCatalog
+                          .filter(d => newCouponRestIds.length === 0 || (d.restaurantId && newCouponRestIds.includes(String(d.restaurantId))))
+                          .slice(0, 80)
+                          .map(dish => {
+                            const selected = newCouponFoodIds.includes(String(dish.id));
+                            return (
+                              <label
+                                key={dish.id}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-semibold cursor-pointer transition ${
+                                  selected
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-400 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={selected}
+                                  onChange={() =>
+                                    setNewCouponFoodIds(prev =>
+                                      prev.includes(String(dish.id))
+                                        ? prev.filter(id => id !== String(dish.id))
+                                        : [...prev, String(dish.id)]
+                                    )
+                                  }
+                                  className="accent-emerald-600 rounded"
+                                />
+                                <span>{dish.name} (₹{dish.discountPrice || dish.price})</span>
+                              </label>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+                </div>
 
                 <div>
                   <label className="block text-zinc-500 mb-0.5 font-bold">Short Description</label>
@@ -4998,16 +5778,8 @@ export default function AdminPanel({
               {couponsList.length === 0 ? (
                 <div className="py-8 text-center space-y-2 border border-dashed border-slate-200 dark:border-zinc-800 rounded-2xl p-4">
                   <Tag className="w-7 h-7 text-zinc-300 dark:text-zinc-600 mx-auto" />
-                  <p className="text-xs font-bold text-zinc-500">All promo codes have been cleared.</p>
-                  <p className="text-[11px] text-zinc-400">Users cannot apply vouchers until a new code is created or defaults are restored.</p>
-                  <button
-                    type="button"
-                    onClick={() => resetDefaultCoupons()}
-                    className="mt-2 px-3 py-1 bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-800 rounded-xl text-xs font-bold transition hover:bg-orange-100 cursor-pointer inline-flex items-center gap-1"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    <span>Restore Default Codes</span>
-                  </button>
+                  <p className="text-xs font-bold text-zinc-500">No offers configured yet.</p>
+                  <p className="text-[11px] text-zinc-400">Create an Admin-controlled offer above to publish deals to customers.</p>
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -5015,6 +5787,9 @@ export default function AdminPanel({
                     const isPaused = item.isActive === false;
                     const restScopeCount = Array.isArray(item.applicableRestaurantIds)
                       ? item.applicableRestaurantIds.length
+                      : 0;
+                    const foodScopeCount = Array.isArray(item.applicableFoodIds)
+                      ? item.applicableFoodIds.length
                       : 0;
                     return (
                       <div
@@ -5051,7 +5826,7 @@ export default function AdminPanel({
                               Uses {item.usedCount || 0}{typeof item.maxUses === 'number' ? `/${item.maxUses}` : ''}
                             </span>
                             <span className="text-[10px] font-bold text-zinc-500">
-                              {restScopeCount > 0 ? `${restScopeCount} Rest.` : 'All Restaurants'}
+                              {foodScopeCount > 0 ? `${foodScopeCount} Dish(es)` : restScopeCount > 0 ? `${restScopeCount} Rest.` : 'All Restaurants'}
                             </span>
                           </div>
                           <p className="text-[11px] text-zinc-600 dark:text-zinc-300 mt-1 font-medium truncate">
@@ -5079,6 +5854,14 @@ export default function AdminPanel({
                               );
                               setNewCouponDesc(item.description || '');
                               setNewCouponRestIds(item.applicableRestaurantIds || []);
+                              setNewCouponFoodIds(item.applicableFoodIds || []);
+                              setNewCouponScope(
+                                (item.applicableFoodIds && item.applicableFoodIds.length > 0) || item.offerScope === 'food'
+                                  ? 'food'
+                                  : (item.applicableRestaurantIds && item.applicableRestaurantIds.length > 0) || item.offerScope === 'restaurant'
+                                  ? 'restaurant'
+                                  : 'all'
+                              );
                             }}
                             className="text-[11px] px-2.5 py-1.5 rounded-xl font-bold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:border-orange-500 cursor-pointer inline-flex items-center gap-1"
                           >
@@ -5165,16 +5948,7 @@ export default function AdminPanel({
                     <span>Add Banner</span>
                   </button>
 
-                  {banners.length === 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => resetDefaultBanners()}
-                      className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>Restore Banners</span>
-                    </button>
-                  ) : (
+                  {banners.length > 0 && (
                     <button
                       type="button"
                       disabled={!canManageAdminSettings}

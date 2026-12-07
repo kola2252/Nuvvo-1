@@ -18,6 +18,12 @@ import { PaymentMethodType } from '../types';
 import { getActiveAuthToken } from '../utils/supabase/client';
 import { getUserScopedItem } from '../utils/userScopedStorage';
 import { getPreferredScheduleMode, setPreferredScheduleMode } from '../utils/customerPreferences';
+import {
+  computeCouponDiscountAmount,
+  filterValidCouponsForContext,
+  formatOfferBadgeText,
+} from '../utils/offers';
+import { evaluateOrderAvailability } from '../utils/operatingHours';
 
 export default function CartScreen() {
   const { 
@@ -25,7 +31,7 @@ export default function CartScreen() {
     appliedCoupon, applyCouponCode, removeCouponCode, couponsList,
     deliveryPartnerTip, setDeliveryPartnerTip,
     orderInstructions, setOrderInstructions,
-    createNewOrder, setActiveTrackingOrder, setCurrentPage, setSelectedFoodItem,
+    placeOrderAndConfirm, setCurrentPage, setSelectedFoodItem,
     user, updateUserProfile, validateDeliveryLocation,
     nuvvoPoints, pointsToRedeem, redeemPointsForDiscount, cancelPointsRedemption,
     restaurants, storePaymentSettings, storeOperationsConfig,
@@ -35,7 +41,16 @@ export default function CartScreen() {
   const [checkoutStep, setCheckoutStep] = useState<'cart' | 'payment'>('cart');
   const [confirmClearCart, setConfirmClearCart] = useState(false);
   const [cartCheckoutError, setCartCheckoutError] = useState('');
+  const [isConfirmingOrder, setIsConfirmingOrder] = useState(false);
+  const [pushNoticeWarning, setPushNoticeWarning] = useState('');
+  const [, setClockTick] = useState(0);
   const isSubmittingOrderRef = useRef(false);
+  const checkoutAttemptIdRef = useRef<string>(`chk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+
+  React.useEffect(() => {
+    const id = setInterval(() => setClockTick(t => t + 1), 60_000);
+    return () => clearInterval(id);
+  }, []);
   const [showAddrModal, setShowAddrModal] = useState(false);
   const [showQRScanner, setShowQRScanner] = useState(false);
   const [couponInput, setCouponInput] = useState('');
@@ -154,22 +169,32 @@ export default function CartScreen() {
     return `${dateStr}, ${timeStr}`;
   };
 
+  const cartRestaurantId = cart[0]?.foodItem?.restaurantId;
+  const cartRestaurant = cartRestaurantId ? restaurants.find(r => r.id === cartRestaurantId) : undefined;
+  const distinctCartRestaurants = Array.from(
+    new Set(cart.map(c => c.foodItem?.restaurantId).filter(Boolean).map(String))
+  );
+  const hasMixedRestaurantsInCart = distinctCartRestaurants.length > 1;
+
+  const validMatchingOffers = React.useMemo(
+    () =>
+      filterValidCouponsForContext(couponsList, {
+        restaurantId: cartRestaurantId,
+        foodIds: cart.map(c => String(c.foodItem.id)),
+      }),
+    [couponsList, cartRestaurantId, cart]
+  );
+
   // Calculates rates
   const subtotal = cart.reduce((temp, item) => temp + (item.foodItem.discountPrice || item.foodItem.price) * item.quantity, 0);
 
-  let discount = 0;
-  if (appliedCoupon) {
-    if (appliedCoupon.discountType === 'percentage') {
-      const rawPercentageDiscount = Math.round(subtotal * (appliedCoupon.value / 100));
-      const cappedByMax =
-        appliedCoupon.maxDiscount && appliedCoupon.maxDiscount > 0
-          ? Math.min(appliedCoupon.maxDiscount, rawPercentageDiscount)
-          : rawPercentageDiscount;
-      discount = Math.min(subtotal, cappedByMax);
-    } else {
-      discount = Math.min(subtotal, appliedCoupon.value);
-    }
-  }
+  const matchedOfferSub =
+    appliedCoupon && Array.isArray(appliedCoupon.applicableFoodIds) && appliedCoupon.applicableFoodIds.length > 0
+      ? cart
+          .filter(it => appliedCoupon.applicableFoodIds!.map(String).includes(String(it.foodItem.id)))
+          .reduce((s, it) => s + (it.foodItem.discountPrice || it.foodItem.price) * it.quantity, 0)
+      : undefined;
+  const discount = computeCouponDiscountAmount(appliedCoupon, subtotal, matchedOfferSub);
 
   // Loyalty points discount calculation
   let pointsDiscount = 0;
@@ -184,21 +209,10 @@ export default function CartScreen() {
   const taxRatePercent = useCustomOps ? Number(storeOperationsConfig.taxRatePercent ?? 5) : 5;
   const minOrderAmount = useCustomOps ? Number(storeOperationsConfig.minOrderAmount ?? 0) : 0;
   const estimatedDeliveryMins = Math.max(10, Number(storeOperationsConfig?.estimatedDeliveryMins ?? 30));
-
-  const cartRestaurantId = cart[0]?.foodItem?.restaurantId;
-  const cartRestaurant = cartRestaurantId ? restaurants.find(r => r.id === cartRestaurantId) : undefined;
-  const isCartRestaurantClosed = Boolean(
-    cartRestaurant &&
-    (cartRestaurant.isOpen === false ||
-      cartRestaurant.isActive === false ||
-      cartRestaurant.forceStatus === 'force_close' ||
-      cartRestaurant.forceStatus === 'temp_closed' ||
-      cartRestaurant.forceStatus === 'emergency_closed')
-  );
-  const isOrdersPaused = Boolean(
-    storeOperationsConfig?.acceptNewOrders === false ||
-    (useCustomOps && storeOperationsConfig.pauseNewOrders)
-  );
+  const cartAvailability = evaluateOrderAvailability(storeOperationsConfig, cartRestaurant);
+  const isUnavailableForOrdering = !cartAvailability.canOrder;
+  const isOrdersPaused = cartAvailability.code === 'STORE_PAUSED';
+  const isCartRestaurantClosed = !cartAvailability.canOrder && cartAvailability.code !== 'STORE_PAUSED';
 
   let reliableDistanceKm: number | null = null;
   if (currentAddress?.gpsCoordinates) {
@@ -343,149 +357,124 @@ export default function CartScreen() {
     return { valid: true, e164, optIn: Boolean(e164 && checkoutWhatsappConsent) };
   };
 
-  const handleCreateOrder = () => {
-    if (isSubmittingOrderRef.current || cart.length === 0) return;
-    if (!currentAddress) {
-      alert('Kindly configure or select a valid delivery address in your Profile or Cart.');
-      return;
+  const handleExecuteOrderWithPayment = async (
+    method: PaymentMethodType,
+    paymentDetails?: any
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (isSubmittingOrderRef.current || cart.length === 0) {
+      return { success: false, error: 'Order submission is already in progress.' };
     }
+    setCartCheckoutError('');
+    setPushNoticeWarning('');
 
-    if (currentAddress.gpsCoordinates) {
-      const isValid = validateDeliveryLocation(currentAddress.gpsCoordinates.lat, currentAddress.gpsCoordinates.lng);
-      if (!isValid) {
-        alert('Sorry, delivery is currently unavailable for this location. Please adjust your delivery pin closer to active operational sectors.');
-        return;
-      }
-    }
-
-    const waCheck = validateAndSyncCheckoutWhatsapp();
-    if (!waCheck.valid) return;
-
-    isSubmittingOrderRef.current = true;
-
-    const scheduledVal = scheduleMode === 'SCHEDULED' ? getScheduledTimeString() : undefined;
-    
-    // Check if customer selected a saved card or saved UPI
-    let checkoutMsg = '';
-    if (paymentMethod === 'PhonePe' && selectedCardId) {
-      const card = savedCards.find(c => c.id === selectedCardId);
-      if (card) {
-        checkoutMsg = `💳 Authorized with saved ${card.cardBrand} ${card.cardNumber}`;
-      }
-    } else if (paymentMethod === 'UPI' && selectedUPIId) {
-      const upi = savedUPIs.find(u => u.id === selectedUPIId);
-      if (upi) {
-        checkoutMsg = `⚡ Secured with Saved UPI: ${upi.upiId}`;
-      }
-    }
-
-    const created = createNewOrder(
-      paymentMethod, 
-      paymentMethod === 'PhonePe' ? phonePeNumber : undefined,
-      scheduledVal,
-      {
-        customerWhatsappNumber: waCheck.e164 || undefined,
-        whatsappOptIn: waCheck.optIn,
-        customerEmail: user?.email
-      }
-    );
-    if (created) {
-      if (checkoutMsg) {
-        alert(`${checkoutMsg}\n\nYour order has been authorized securely and placed instantly!`);
-      }
-      setTimeout(() => {
-        isSubmittingOrderRef.current = false;
-        setCurrentPage('tracking'); // Redirect smoothly to real-time live map simulation
-      }, 400);
-    } else {
-      isSubmittingOrderRef.current = false;
-    }
-  };
-
-  const handleExecuteOrderWithPayment = (method: PaymentMethodType, paymentDetails?: any) => {
-    if (isSubmittingOrderRef.current || cart.length === 0) return;
-    if (!currentAddress) {
-      alert('Kindly configure or select a valid delivery address in your Profile or Cart.');
+    if (hasMixedRestaurantsInCart) {
+      const msg = 'Cart contains items from multiple restaurants. Please keep items from one restaurant per order.';
+      setCartCheckoutError(msg);
       setCheckoutStep('cart');
-      return;
+      return { success: false, error: msg };
+    }
+
+    if (!cartAvailability.canOrder) {
+      const msg = cartAvailability.reason;
+      setCartCheckoutError(msg);
+      return { success: false, error: msg };
+    }
+
+    if (!currentAddress) {
+      const msg = 'Kindly select a valid delivery address before confirming your order.';
+      setCartCheckoutError(msg);
+      setCheckoutStep('cart');
+      setShowAddrModal(true);
+      return { success: false, error: msg };
     }
 
     if (currentAddress.gpsCoordinates) {
       const isValid = validateDeliveryLocation(currentAddress.gpsCoordinates.lat, currentAddress.gpsCoordinates.lng);
       if (!isValid) {
-        alert('Sorry, delivery is currently unavailable for this location. Please adjust your delivery pin closer to active operational sectors.');
+        const msg = 'Sorry, delivery is currently unavailable for this location. Please adjust your delivery pin.';
+        setCartCheckoutError(msg);
         setCheckoutStep('cart');
-        return;
+        setShowAddrModal(true);
+        return { success: false, error: msg };
       }
     }
 
     const waCheck = validateAndSyncCheckoutWhatsapp();
     if (!waCheck.valid) {
       setCheckoutStep('cart');
-      return;
+      return { success: false, error: 'Please check your WhatsApp notification number.' };
     }
 
     isSubmittingOrderRef.current = true;
+    setIsConfirmingOrder(true);
     const scheduledVal = scheduleMode === 'SCHEDULED' ? getScheduledTimeString() : undefined;
     setPaymentMethod(method);
     setLastPaymentDetails(paymentDetails);
 
-    const created = createNewOrder(
-      method, 
-      paymentDetails || (method === 'PhonePe' ? phonePeNumber : undefined),
-      scheduledVal,
-      {
-        customerWhatsappNumber: waCheck.e164 || undefined,
-        whatsappOptIn: waCheck.optIn,
-        customerEmail: user?.email
-      }
-    );
+    const idemKey = paymentDetails?.transactionRef
+      ? `idem_${paymentDetails.transactionRef}`
+      : checkoutAttemptIdRef.current;
 
-    if (created) {
-      if (method === 'PhonePe' && paymentDetails?.provider === 'PHONEPE_GATEWAY') {
-        // Asynchronously call the server to initiate PhonePe Standard Checkout
-        (async () => {
-          try {
-            const token = await getActiveAuthToken();
-            const res = await fetch('/api/payment/phonepe/initiate', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(token ? { Authorization: `Bearer ${token}` } : {})
-              },
-              body: JSON.stringify({ orderId: created.id })
-            });
+    try {
+      const res = await placeOrderAndConfirm(
+        method,
+        paymentDetails || (method === 'PhonePe' ? phonePeNumber : undefined),
+        scheduledVal,
+        {
+          customerWhatsappNumber: waCheck.e164 || undefined,
+          whatsappOptIn: waCheck.optIn,
+          customerEmail: user?.email,
+        },
+        idemKey
+      );
 
-            const json = await res.json();
-            if (json.success && json.redirectUrl) {
-              // Direct browser redirect to PhonePe official checkout portal
-              window.location.href = json.redirectUrl;
-              return;
-            } else {
-              console.warn('[PhonePe Gateway Checkout Notice]:', json);
-              if (json.code === 'PHONEPE_NOT_CONFIGURED') {
-                alert(`PhonePe Payment Gateway Notice:\n\n${json.message}\n\nYour order #${created.id.slice(-6).toUpperCase()} is saved in Payment Pending state. You can verify payment via Direct UPI QR or choose Cash on Delivery.`);
-              } else {
-                alert(`PhonePe Gateway: ${json.error || json.message || 'Unable to open gateway portal.'}\n\nYour order has been filed. Moving to tracking screen.`);
-              }
-              isSubmittingOrderRef.current = false;
-              setCurrentPage('tracking');
-            }
-          } catch (err: any) {
-            console.error('[PhonePe Gateway Exception]:', err);
-            isSubmittingOrderRef.current = false;
-            setCurrentPage('tracking');
-          }
-        })();
-        return;
-      }
-
-      setTimeout(() => {
+      if (!res.success || !res.order) {
+        const errMsg = res.error || 'Could not confirm order. Your cart items are preserved.';
+        setCartCheckoutError(errMsg);
         isSubmittingOrderRef.current = false;
-        setCurrentPage('tracking'); // Redirect smoothly to real-time live map simulation
-      }, 400);
-    } else {
+        setIsConfirmingOrder(false);
+        return { success: false, error: errMsg };
+      }
+
+      // Generate fresh idempotency key only for any subsequent future checkout
+      checkoutAttemptIdRef.current = `chk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+      if (res.pushNotificationStatus && res.pushNotificationStatus !== 'granted') {
+        setPushNoticeWarning('Order persisted in Admin Panel & your Order History. Browser background push notifications are not active on this device.');
+      }
+
+      if (method === 'PhonePe' && paymentDetails?.provider === 'PHONEPE_GATEWAY') {
+        try {
+          const token = await getActiveAuthToken();
+          const pgRes = await fetch('/api/payment/phonepe/initiate', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {})
+            },
+            body: JSON.stringify({ orderId: res.order.id })
+          });
+          const json = await pgRes.json();
+          if (json.success && json.redirectUrl) {
+            window.location.href = json.redirectUrl;
+            return { success: true };
+          }
+          setCartCheckoutError(json.error || json.message || 'Unable to open PhonePe gateway. Order is saved as Pending Payment.');
+        } catch (err: any) {
+          console.error('[PhonePe Gateway Exception]:', err);
+        }
+      }
+
       isSubmittingOrderRef.current = false;
+      setIsConfirmingOrder(false);
+      setCurrentPage('tracking');
+      return { success: true };
+    } catch (err: any) {
+      const msg = err?.message || 'Unexpected error confirming order. Your cart was preserved.';
+      setCartCheckoutError(msg);
+      isSubmittingOrderRef.current = false;
+      setIsConfirmingOrder(false);
+      return { success: false, error: msg };
     }
   };
 
@@ -535,9 +524,7 @@ export default function CartScreen() {
         cartItems={cart}
         restaurantName={restaurantName}
         onBack={() => setCheckoutStep('cart')}
-        onCompletePayment={(method, details) => {
-          handleExecuteOrderWithPayment(method, details);
-        }}
+        onCompletePayment={(method, details) => handleExecuteOrderWithPayment(method, details)}
       />
     );
   }
@@ -902,14 +889,16 @@ export default function CartScreen() {
         <div className="bg-white dark:bg-zinc-900 border border-slate-100 dark:border-zinc-800 rounded-3xl p-4 shadow-sm">
           <div className="flex justify-between items-center mb-3">
             <h4 className="text-xs font-black text-zinc-900 dark:text-zinc-50 tracking-tight flex items-center gap-1.5">
-              <Tag className="w-4.5 h-4.5 text-orange-500" /> Apply Vouchers
+              <Tag className="w-4.5 h-4.5 text-orange-500" /> Apply Offers
             </h4>
-            <button 
-              onClick={() => setShowCouponsDialog(true)}
-              className="text-[10px] text-orange-500 font-bold hover:underline bg-transparent border-none cursor-pointer"
-            >
-              View Coupons List
-            </button>
+            {validMatchingOffers.length > 0 && (
+              <button 
+                onClick={() => setShowCouponsDialog(true)}
+                className="text-[10px] text-orange-500 font-bold hover:underline bg-transparent border-none cursor-pointer"
+              >
+                View Available Offers ({validMatchingOffers.length})
+              </button>
+            )}
           </div>
 
           {appliedCoupon ? (
@@ -919,7 +908,7 @@ export default function CartScreen() {
                   {appliedCoupon.code}
                 </span>
                 <p className="text-[10px] text-emerald-800 dark:text-emerald-400 font-medium mt-1.5 truncate">
-                  Voucher applied successfully! Saved ₹{discount}.
+                  Offer applied! Saved ₹{discount}.
                 </p>
               </div>
               <button 
@@ -936,27 +925,27 @@ export default function CartScreen() {
                 onClick={() => setShowQRScanner(true)}
                 className="w-full bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white py-3 rounded-2xl font-extrabold text-xs transition-all shadow-md shadow-orange-500/10 flex items-center justify-center gap-2 active:scale-98 cursor-pointer border-none"
               >
-                <Camera className="w-4 h-4 text-white animate-pulse" />
-                <span>Scan Physical Voucher QR / Flyer</span>
+                <Camera className="w-4 h-4 text-white" />
+                <span>Scan Offer QR / Flyer</span>
               </button>
 
               <div className="flex items-center gap-2 select-none">
                 <div className="h-[1px] bg-slate-100 dark:bg-zinc-800 flex-1" />
-                <span className="text-[9px] font-black uppercase text-zinc-400 font-mono tracking-widest whitespace-nowrap">Or type manually</span>
-                <div className="h-[1px] bg-slate-105 dark:bg-zinc-800 flex-1" />
+                <span className="text-[9px] font-black uppercase text-zinc-400 font-mono tracking-widest whitespace-nowrap">Or enter offer code</span>
+                <div className="h-[1px] bg-slate-100 dark:bg-zinc-800 flex-1" />
               </div>
 
               <form onSubmit={handleApplyCoupon} className="flex gap-2">
                 <input 
                   type="text"
-                  placeholder="Try NUVVO50, FREEDELIVERY"
+                  placeholder="Enter admin offer code"
                   value={couponInput}
                   onChange={e => setCouponInput(e.target.value.toUpperCase())}
-                  className="flex-1 bg-slate-50 dark:bg-zinc-850 text-zinc-900 dark:text-zinc-100 px-3 py-2.5 rounded-xl border border-slate-150 dark:border-zinc-750 text-xs font-bold"
+                  className="flex-1 bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs font-bold"
                 />
                 <button 
                   type="submit"
-                  className="bg-zinc-900 hover:bg-zinc-855 text-white dark:bg-zinc-800 dark:hover:bg-zinc-700 px-4 rounded-xl text-xs font-extrabold cursor-pointer border-none"
+                  className="bg-zinc-900 hover:bg-zinc-800 text-white dark:bg-zinc-800 dark:hover:bg-zinc-700 px-4 rounded-xl text-xs font-extrabold cursor-pointer border-none"
                 >
                   Apply
                 </button>
@@ -964,7 +953,8 @@ export default function CartScreen() {
             </div>
           )}
 
-          {couponError && <p className="text-[10px] text-rose-500 font-bold mt-1">⚠️ {couponError}</p>}
+          {couponError && <p className="text-[10px] text-rose-500 font-bold mt-1">{couponError}</p>}
+          {couponSuccess && <p className="text-[10px] text-emerald-600 font-bold mt-1">{couponSuccess}</p>}
         </div>
 
         {/* NUVVO LOYALTY REWARDS REDEMPTION */}
@@ -1135,12 +1125,19 @@ export default function CartScreen() {
                 <div className="flex-1 space-y-1.5 text-xs text-left">
                   {currentAddress ? (
                     <>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center flex-wrap gap-1.5">
                         <span className="font-extrabold text-zinc-900 dark:text-zinc-100 uppercase text-[11px] tracking-wider">
                           {currentAddress.type === 'Home' ? '🏠 Home' : currentAddress.type === 'Work' ? '🏢 Work' : '📍 Saved Destination'}
                         </span>
-                        {currentAddress.customerName && (
-                          <span className="text-zinc-400 font-bold">• {currentAddress.customerName}</span>
+                        {(currentAddress.customerName || user?.name) && (
+                          <span className="text-zinc-700 dark:text-zinc-300 font-bold">
+                            • {currentAddress.customerName || user?.name}
+                          </span>
+                        )}
+                        {user?.phone && (
+                          <span className="text-zinc-500 font-mono font-bold">
+                            • {user.phone}
+                          </span>
                         )}
                       </div>
                       
@@ -1342,21 +1339,22 @@ export default function CartScreen() {
           )}
         </div>
 
-        {isOrdersPaused && (
-          <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs font-bold text-rose-700 dark:text-rose-300 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{storeOperationsConfig.pauseReason || 'Ordering is temporarily paused by store operations. Please check back shortly.'}</span>
+        {isUnavailableForOrdering && (
+          <div
+            data-testid="cart-availability-warning"
+            className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs font-bold text-rose-700 dark:text-rose-300 flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <span className="block">{cartAvailability.reason}</span>
+              <span className="block text-[11px] opacity-85">
+                Your cart items have been preserved. Ordering resumes once active hours open.
+              </span>
+            </div>
           </div>
         )}
 
-        {!isOrdersPaused && isCartRestaurantClosed && (
-          <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs font-bold text-rose-700 dark:text-rose-300 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>&ldquo;{cartRestaurant?.name || 'Selected restaurant'}&rdquo; is currently closed and not accepting new orders.</span>
-          </div>
-        )}
-
-        {!isOrdersPaused && !isCartRestaurantClosed && minOrderAmount > 0 && subtotal < minOrderAmount && (
+        {!isUnavailableForOrdering && minOrderAmount > 0 && subtotal < minOrderAmount && (
           <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>Minimum order subtotal is ₹{minOrderAmount}. Add ₹{minOrderAmount - subtotal} more to proceed.</span>
@@ -1364,81 +1362,144 @@ export default function CartScreen() {
         )}
 
         {cartCheckoutError && (
-          <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs font-bold text-rose-700 dark:text-rose-300">
+          <div
+            data-testid="cart-checkout-error"
+            className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs font-bold text-rose-700 dark:text-rose-300"
+          >
             {cartCheckoutError}
           </div>
         )}
 
-        {/* LAUNCH PROCEED TO PAYMENT CALL */}
-        <button
-          id="proceed-to-payment-action-btn"
-          disabled={isOrdersPaused || isCartRestaurantClosed || (minOrderAmount > 0 && subtotal < minOrderAmount)}
-          onClick={() => {
-            setCartCheckoutError('');
-            if (isOrdersPaused) {
-              setCartCheckoutError(storeOperationsConfig.pauseReason || 'Ordering is temporarily paused by store operations.');
-              return;
+        {pushNoticeWarning && (
+          <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs font-bold text-amber-800 dark:text-amber-200">
+            {pushNoticeWarning}
+          </div>
+        )}
+
+        {/* PRIMARY CHECKOUT ACTIONS */}
+        <div className="space-y-2.5 mt-4">
+          {storePaymentSettings?.enableCod !== false && paymentMethod === 'COD' && (
+            <button
+              id="confirm-order-direct-cod-btn"
+              data-testid="cart-confirm-order-btn"
+              type="button"
+              disabled={
+                isConfirmingOrder ||
+                hasMixedRestaurantsInCart ||
+                isUnavailableForOrdering ||
+                (minOrderAmount > 0 && subtotal < minOrderAmount)
+              }
+              onClick={() => {
+                handleExecuteOrderWithPayment('Pay on Delivery', {
+                  category: 'COD',
+                  provider: 'Pay on Delivery',
+                  maskedInfo: 'Pay in Cash or UPI upon doorstep delivery',
+                  amount: finalAmount,
+                  paymentStatus: 'pending',
+                });
+              }}
+              className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-4 rounded-3xl font-black transition-all shadow-xl shadow-emerald-600/20 flex items-center justify-center gap-2 active:scale-[0.98] cursor-pointer"
+            >
+              {isConfirmingOrder ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>Confirming Order...</span>
+                </>
+              ) : (
+                <>
+                  <Check className="w-5 h-5 stroke-[3]" />
+                  <span>Confirm Order (Pay on Delivery) • ₹{finalAmount}</span>
+                </>
+              )}
+            </button>
+          )}
+
+          <button
+            id="proceed-to-payment-action-btn"
+            disabled={
+              isConfirmingOrder ||
+              hasMixedRestaurantsInCart ||
+              isUnavailableForOrdering ||
+              (minOrderAmount > 0 && subtotal < minOrderAmount)
             }
-            if (isCartRestaurantClosed) {
-              setCartCheckoutError(`"${cartRestaurant?.name || 'Selected restaurant'}" is currently closed.`);
-              return;
-            }
-            if (minOrderAmount > 0 && subtotal < minOrderAmount) {
-              setCartCheckoutError(`Minimum order subtotal is ₹${minOrderAmount}.`);
-              return;
-            }
-            if (!currentAddress) {
-              setCartCheckoutError('Kindly configure or select a valid delivery address to continue.');
-              setShowAddrModal(true);
-              return;
-            }
-            if (currentAddress.gpsCoordinates) {
-              const isValid = validateDeliveryLocation(currentAddress.gpsCoordinates.lat, currentAddress.gpsCoordinates.lng);
-              if (!isValid) {
-                setCartCheckoutError('Delivery is currently unavailable for this pin location. Please adjust your delivery pin closer to Chirala.');
+            onClick={() => {
+              setCartCheckoutError('');
+              if (hasMixedRestaurantsInCart) {
+                setCartCheckoutError('Cart contains items from multiple restaurants. Keep one restaurant per order.');
+                return;
+              }
+              if (isUnavailableForOrdering) {
+                setCartCheckoutError(cartAvailability.reason);
+                return;
+              }
+              if (minOrderAmount > 0 && subtotal < minOrderAmount) {
+                setCartCheckoutError(`Minimum order subtotal is ₹${minOrderAmount}.`);
+                return;
+              }
+              if (!currentAddress) {
+                setCartCheckoutError('Kindly configure or select a valid delivery address to continue.');
                 setShowAddrModal(true);
                 return;
               }
-            }
-            const waCheck = validateAndSyncCheckoutWhatsapp();
-            if (!waCheck.valid) return;
-            setCheckoutStep('payment');
-          }}
-          className="w-full bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 disabled:opacity-50 disabled:cursor-not-allowed text-white py-4 rounded-3xl font-extrabold transition-all shadow-xl shadow-orange-500/10 flex items-center justify-center gap-2 active:scale-98 cursor-pointer mt-4 group"
-        >
-          <span>Proceed to Payment • ₹{finalAmount}</span>
-          <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
-        </button>
+              if (currentAddress.gpsCoordinates) {
+                const isValid = validateDeliveryLocation(currentAddress.gpsCoordinates.lat, currentAddress.gpsCoordinates.lng);
+                if (!isValid) {
+                  setCartCheckoutError('Delivery is currently unavailable for this pin location. Please adjust your delivery pin.');
+                  setShowAddrModal(true);
+                  return;
+                }
+              }
+              const waCheck = validateAndSyncCheckoutWhatsapp();
+              if (!waCheck.valid) return;
+              setCheckoutStep('payment');
+            }}
+            className="w-full bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 disabled:opacity-50 disabled:cursor-not-allowed text-white py-4 rounded-3xl font-extrabold transition-all shadow-xl shadow-orange-500/10 flex items-center justify-center gap-2 active:scale-[0.98] cursor-pointer group"
+          >
+            <span>
+              {storePaymentSettings?.enableCod !== false && paymentMethod === 'COD'
+                ? `Choose UPI / Online Payment • ₹${finalAmount}`
+                : `Proceed to Confirm Order • ₹${finalAmount}`}
+            </span>
+            <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
+          </button>
+        </div>
 
       </div>
 
-      {/* DIALOG FOR AVAILABLE SYSTEMIC COUPONS */}
+      {/* DIALOG FOR AVAILABLE ADMIN OFFERS */}
       {showCouponsDialog && (
         <div className="fixed inset-0 bg-zinc-950/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div className="bg-white dark:bg-zinc-900 w-full max-w-sm rounded-3xl p-5 border shadow-xl max-h-[70vh] flex flex-col">
             <div className="flex justify-between items-center mb-3">
-              <h3 className="font-black text-sm text-zinc-900 dark:text-zinc-50">Available Nuvvo Savings</h3>
-              <button onClick={() => setShowCouponsDialog(false)} className="text-zinc-400 hover:text-zinc-800 text-xs font-bold">Close</button>
+              <h3 className="font-black text-sm text-zinc-900 dark:text-zinc-50">Available Offers</h3>
+              <button onClick={() => setShowCouponsDialog(false)} className="text-zinc-400 hover:text-zinc-800 text-xs font-bold cursor-pointer">Close</button>
             </div>
             
             <div className="overflow-y-auto space-y-3 flex-1 py-1 pr-1">
-              {couponsList.map(item => (
-                <div key={item.code} className="bg-slate-50 dark:bg-zinc-800 p-3 rounded-2xl border border-slate-100 dark:border-zinc-700 flex flex-col justify-between">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-black text-xs border border-orange-500 text-orange-500 px-2 py-0.5 rounded bg-white">
-                      {item.code}
-                    </span>
-                    <button 
-                      onClick={() => handleApplyCoupon(undefined, item.code)}
-                      className="text-[10px] bg-orange-500 text-white font-extrabold px-3 py-1 rounded-lg uppercase"
-                    >
-                      Apply
-                    </button>
+              {validMatchingOffers.length === 0 ? (
+                <p className="text-xs text-zinc-500 text-center py-6">No valid active offers match this cart.</p>
+              ) : (
+                validMatchingOffers.map(item => (
+                  <div key={item.code} className="bg-slate-50 dark:bg-zinc-800 p-3 rounded-2xl border border-slate-100 dark:border-zinc-700 flex flex-col justify-between">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-black text-xs border border-orange-500 text-orange-500 px-2 py-0.5 rounded bg-white">
+                        {item.code}
+                      </span>
+                      <button 
+                        onClick={() => handleApplyCoupon(undefined, item.code)}
+                        className="text-[10px] bg-orange-500 text-white font-extrabold px-3 py-1 rounded-lg uppercase cursor-pointer"
+                      >
+                        Apply
+                      </button>
+                    </div>
+                    <p className="text-[11px] font-black text-zinc-900 dark:text-zinc-100 mt-2">{formatOfferBadgeText(item)}</p>
+                    {item.description && (
+                      <p className="text-[10px] text-zinc-600 dark:text-zinc-300 mt-1 font-medium">{item.description}</p>
+                    )}
+                    <p className="text-[9px] text-zinc-400 mt-0.5">Minimum spend: ₹{item.minOrder}</p>
                   </div>
-                  <p className="text-[10px] text-zinc-650 dark:text-zinc-300 mt-2 font-medium">{item.description}</p>
-                  <p className="text-[9px] text-zinc-400 mt-0.5">Minimum spend requirement: ₹{item.minOrder}</p>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </div>
         </div>

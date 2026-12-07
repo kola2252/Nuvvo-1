@@ -56,8 +56,6 @@ export default function AdminReceiptManager() {
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  if (!canManageReceipts) return null;
-
   const activeReceipts = useMemo(
     () => orders.filter(o => !o.receiptArchived),
     [orders]
@@ -114,6 +112,8 @@ export default function AdminReceiptManager() {
     const selectedSet = new Set(selectedIds);
     return paginatedReceipts.every(o => selectedSet.has(o.id));
   }, [paginatedReceipts, selectedIds]);
+
+  if (!canManageReceipts) return null;
 
   const toggleSelectOne = (id: string) => {
     setSelectedIds(prev =>

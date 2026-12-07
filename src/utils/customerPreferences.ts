@@ -1,5 +1,6 @@
 import { Restaurant } from '../types';
 import { getUserScopedItem, setUserScopedItem } from './userScopedStorage';
+import { getRestaurantAvailabilityStatus } from './operatingHours';
 
 export const VEG_MODE_EVENT = 'nuvvo:veg-mode-change';
 export const HIDDEN_RESTAURANTS_EVENT = 'nuvvo:hidden-restaurants-change';
@@ -150,17 +151,12 @@ export function formatTime12h(time24?: string): string {
 
 export function getClosingSoonMinutes(
   restaurant: Restaurant | null | undefined,
-  restStatus: { status: string } | null | undefined
+  restStatus: { status: string; closingSoonMinutes?: number | null } | null | undefined
 ): number | null {
   if (!restaurant || !restStatus || restStatus.status !== 'open') return null;
-  if (restaurant.forceStatus === 'force_open') return null;
-  const closingStr = (restaurant.closingTime || '23:00').trim();
-  const [closeH, closeM] = closingStr.split(':').map(Number);
-  if (Number.isNaN(closeH) || Number.isNaN(closeM)) return null;
-  const now = new Date();
-  const currentMins = now.getHours() * 60 + now.getMinutes();
-  const closeMins = closeH * 60 + closeM;
-  const diff = closeMins - currentMins;
-  if (diff > 0 && diff <= 45) return diff;
-  return null;
+  if (typeof restStatus.closingSoonMinutes === 'number') {
+    return restStatus.closingSoonMinutes > 0 ? restStatus.closingSoonMinutes : null;
+  }
+  const computed = getRestaurantAvailabilityStatus(restaurant);
+  return computed.closingSoonMinutes;
 }

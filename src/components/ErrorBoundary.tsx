@@ -52,9 +52,25 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     const label = this.props.sectionName ? `ErrorBoundary:${this.props.sectionName}` : 'ErrorBoundary';
-    recordDiagnostic(label, error?.message || error, 'error');
+    const msg = String(error?.message || error || '');
+    recordDiagnostic(label, msg, 'error');
     console.error(`[Nuvvo ${label} Caught Exception]:`, error, errorInfo);
     this.setState({ error, errorInfo });
+
+    // Recover automatically from stale dev/lazy chunk mismatches where React and ReactDOM loaded mismatched bundle versions
+    const isHookDispatcherMismatch =
+      /Invalid hook call|Cannot read properties of null \(reading 'use(?:State|Effect|Ref|Memo|Callback|Context)'\)/i.test(
+        msg
+      );
+    if (isHookDispatcherMismatch && typeof window !== 'undefined') {
+      try {
+        const lastReload = Number(sessionStorage.getItem('nuvvo_hook_reload_at') || '0');
+        if (!Number.isFinite(lastReload) || Date.now() - lastReload > 15000) {
+          sessionStorage.setItem('nuvvo_hook_reload_at', String(Date.now()));
+          window.location.reload();
+        }
+      } catch {}
+    }
   }
 
   private handleRetrySection = () => {

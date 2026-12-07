@@ -17,6 +17,7 @@ import { Address, SavedCard, PaymentMethodType, CartItem, PaymentStatusType } fr
 import { useApp } from '../context/AppContext';
 import { fetchWithCache } from '../utils/apiCache';
 import { getUserScopedItem } from '../utils/userScopedStorage';
+import { evaluateOrderAvailability } from '../utils/operatingHours';
 
 interface PaymentMethodScreenProps {
   amountPayable: number;
@@ -33,7 +34,10 @@ interface PaymentMethodScreenProps {
   cartItems?: CartItem[];
   restaurantName?: string;
   onBack: () => void;
-  onCompletePayment: (method: PaymentMethodType, paymentDetails?: any) => void;
+  onCompletePayment: (
+    method: PaymentMethodType,
+    paymentDetails?: any
+  ) => Promise<{ success: boolean; error?: string } | void> | void;
 }
 
 type PaymentCategory = 'UPI' | 'COD' | 'PhonePe' | 'Wallet' | 'Credit Card';
@@ -55,7 +59,18 @@ export default function PaymentMethodScreen({
   onBack,
   onCompletePayment
 }: PaymentMethodScreenProps) {
-  const { storePaymentSettings, user } = useApp();
+  const { storePaymentSettings, storeOperationsConfig, restaurants, user } = useApp();
+  const [, setClockTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setClockTick(t => t + 1), 60_000);
+    return () => clearInterval(id);
+  }, []);
+  const targetCartRestaurantId = cartItems?.[0]?.foodItem?.restaurantId;
+  const targetCartRestaurant = targetCartRestaurantId
+    ? restaurants.find(r => String(r.id) === String(targetCartRestaurantId))
+    : undefined;
+  const orderingAvailability = evaluateOrderAvailability(storeOperationsConfig, targetCartRestaurant);
+  const isOrderingBlocked = !orderingAvailability.canOrder;
 
   // Dynamic Store UPI configuration provided by Admin
   const activeUpiId = (storePaymentSettings?.upiId || 'arjun.gorrepati@axl').trim().toLowerCase();
@@ -105,6 +120,7 @@ export default function PaymentMethodScreen({
 
   // Guard against duplicate orders or duplicate payment submissions
   const [isSubmittingOrder, setIsSubmittingOrder] = useState<boolean>(false);
+  const [submitError, setSubmitError] = useState<string>('');
 
   // UPI payment lifecycle states: 'pending' | 'initiated' | 'awaiting_confirmation'
   const [upiPaymentState, setUpiPaymentState] = useState<'pending' | 'initiated' | 'awaiting_confirmation'>('pending');
@@ -253,6 +269,10 @@ export default function PaymentMethodScreen({
    * Generates native intent chooser showing PhonePe, Google Pay, Paytm, BHIM, etc.
    */
   const handleLaunchUpi = (appType: 'all' | 'phonepe' | 'gpay' | 'paytm' | 'bhim' = 'all') => {
+    if (isOrderingBlocked) {
+      setSubmitError(orderingAvailability.reason);
+      return;
+    }
     let targetUri = upiUri;
 
     // Specific URI schemes if requested, while default 'all' launches the native Android UPI chooser
@@ -292,8 +312,13 @@ export default function PaymentMethodScreen({
    * Complete payment submission
    * Records order with amountPayable, activeUpiId, activeBankName, and customer UTR
    */
-  const handleConfirmUpiOrder = () => {
+  const handleConfirmUpiOrder = async () => {
     if (isSubmittingOrder) return;
+    if (isOrderingBlocked) {
+      setSubmitError(orderingAvailability.reason);
+      return;
+    }
+    setSubmitError('');
     setIsSubmittingOrder(true);
 
     const paymentDetails = {
@@ -320,25 +345,33 @@ export default function PaymentMethodScreen({
 
     setShowUpiConfirmModal(false);
     setShowFallbackQrModal(false);
-    onCompletePayment('UPI', paymentDetails);
+    const result = await onCompletePayment('UPI', paymentDetails);
+    if (result && result.success === false) {
+      setSubmitError(result.error || 'Unable to confirm order.');
+      setIsSubmittingOrder(false);
+    }
   };
 
   // Alternative payment completion (COD, Wallet, Card)
-  const handleNonUpiPayment = (method: PaymentMethodType) => {
+  const handleNonUpiPayment = async (method: PaymentMethodType) => {
     if (isSubmittingOrder) return;
-    setIsSubmittingOrder(true);
+    if (isOrderingBlocked) {
+      setSubmitError(orderingAvailability.reason);
+      return;
+    }
+    setSubmitError('');
 
     let details: any = {
       category: method,
       amount: amountPayable,
       transactionRef: orderRef,
       orderId: `order_${orderRef}`,
-      paymentStatus: method === 'COD' || method === 'Pay on Delivery' ? 'pending' : 'pending'
+      paymentStatus: 'pending'
     };
 
     if (method === 'Wallet') {
       if (nuvvoWalletBalance < amountPayable) {
-        alert(`Insufficient Nuvvo Wallet balance (₹${nuvvoWalletBalance}). Please select UPI or Cash on Delivery.`);
+        setSubmitError(`Insufficient Nuvvo Wallet balance (₹${nuvvoWalletBalance}). Select UPI or Cash on Delivery.`);
         return;
       }
       details.provider = 'Nuvvo Cash Wallet';
@@ -351,12 +384,22 @@ export default function PaymentMethodScreen({
       details.maskedInfo = '•••• •••• •••• 4821';
     }
 
-    onCompletePayment(method, details);
+    setIsSubmittingOrder(true);
+    const result = await onCompletePayment(method, details);
+    if (result && result.success === false) {
+      setSubmitError(result.error || 'Unable to confirm order.');
+      setIsSubmittingOrder(false);
+    }
   };
 
   // Official PhonePe Standard Checkout Gateway initiation
-  const handlePhonePeGatewayPayment = () => {
+  const handlePhonePeGatewayPayment = async () => {
     if (isSubmittingOrder || isInitiatingPhonePe) return;
+    if (isOrderingBlocked) {
+      setSubmitError(orderingAvailability.reason);
+      return;
+    }
+    setSubmitError('');
     setIsInitiatingPhonePe(true);
     setIsSubmittingOrder(true);
 
@@ -371,11 +414,16 @@ export default function PaymentMethodScreen({
       notes: 'Initiated via PhonePe Official Payment Gateway'
     };
 
-    onCompletePayment('PhonePe', details);
+    const result = await onCompletePayment('PhonePe', details);
+    if (result && result.success === false) {
+      setSubmitError(result.error || 'Unable to initiate gateway order.');
+      setIsInitiatingPhonePe(false);
+      setIsSubmittingOrder(false);
+    }
   };
 
   return (
-    <div id="payment-selection-screen" className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-36 text-zinc-900 dark:text-zinc-50 transition-colors duration-200">
+    <div id="payment-selection-screen" className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-[calc(var(--nuvvo-bottom-nav-height,68px)+60px)] text-zinc-900 dark:text-zinc-50 transition-colors duration-200">
       
       {/* TOP HEADER */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border-b border-slate-200 dark:border-zinc-800 px-4 py-3.5 flex items-center justify-between">
@@ -411,6 +459,21 @@ export default function PaymentMethodScreen({
       </header>
 
       <div className="max-w-3xl mx-auto p-4 sm:p-6 space-y-4">
+
+        {isOrderingBlocked && (
+          <div
+            data-testid="payment-availability-warning"
+            className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs font-bold text-rose-700 dark:text-rose-300"
+          >
+            {orderingAvailability.reason} (Your cart is preserved until ordering reopens.)
+          </div>
+        )}
+
+        {submitError && (
+          <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs font-bold text-rose-700 dark:text-rose-300">
+            {submitError}
+          </div>
+        )}
 
         {/* 1. ORDER SUMMARY ACCORDION */}
         <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-4 shadow-xs space-y-3">
@@ -784,8 +847,9 @@ export default function PaymentMethodScreen({
 
                 <button
                   type="button"
+                  disabled={isOrderingBlocked || isSubmittingOrder}
                   onClick={() => setShowUpiConfirmModal(true)}
-                  className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-2xl text-xs uppercase tracking-wider transition cursor-pointer shadow-md shadow-emerald-600/20 active:scale-95 flex items-center justify-center gap-2"
+                  className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black rounded-2xl text-xs uppercase tracking-wider transition cursor-pointer shadow-md shadow-emerald-600/20 active:scale-95 flex items-center justify-center gap-2"
                 >
                   <CheckCheck className="w-4 h-4" />
                   <span>I Have Paid ₹{amountPayable} via PhonePe / QR Scanner</span>
@@ -886,8 +950,9 @@ export default function PaymentMethodScreen({
                   <button
                     id="upi-pay-now-primary-btn"
                     type="button"
+                    disabled={isOrderingBlocked || isSubmittingOrder}
                     onClick={() => handleLaunchUpi('all')}
-                    className="w-full py-4 px-6 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-black rounded-2xl text-base shadow-lg shadow-orange-500/25 flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98]"
+                    className="w-full py-4 px-6 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black rounded-2xl text-base shadow-lg shadow-orange-500/25 flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98]"
                   >
                     <Zap className="w-5 h-5 fill-current" />
                     <span>Pay Now • ₹{amountPayable}</span>
@@ -935,10 +1000,12 @@ export default function PaymentMethodScreen({
 
               <button
                 type="button"
+                data-testid="confirm-order-cod-btn"
+                disabled={isSubmittingOrder || isOrderingBlocked}
                 onClick={() => handleNonUpiPayment('Pay on Delivery')}
-                className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-2xl text-sm transition cursor-pointer active:scale-95 shadow-md shadow-emerald-600/20"
+                className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black rounded-2xl text-sm transition cursor-pointer active:scale-95 shadow-md shadow-emerald-600/20"
               >
-                Place Order via Pay on Delivery (₹{amountPayable})
+                {isSubmittingOrder ? 'Confirming Order...' : `Confirm Order • ₹${amountPayable}`}
               </button>
             </div>
           </motion.div>
@@ -974,8 +1041,9 @@ export default function PaymentMethodScreen({
               ) : (
                 <button
                   type="button"
+                  disabled={isSubmittingOrder || isOrderingBlocked}
                   onClick={() => handleNonUpiPayment('Wallet')}
-                  className="w-full py-3.5 bg-orange-500 hover:bg-orange-600 text-white font-black rounded-2xl text-sm transition cursor-pointer active:scale-95"
+                  className="w-full py-3.5 bg-orange-500 hover:bg-orange-600 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black rounded-2xl text-sm transition cursor-pointer active:scale-95"
                 >
                   Pay ₹{amountPayable} from Wallet
                 </button>
@@ -1052,9 +1120,9 @@ export default function PaymentMethodScreen({
               <button
                 type="button"
                 id="phonepe-gateway-proceed-btn"
-                disabled={isSubmittingOrder || isInitiatingPhonePe}
+                disabled={isSubmittingOrder || isInitiatingPhonePe || isOrderingBlocked}
                 onClick={handlePhonePeGatewayPayment}
-                className="w-full py-4 bg-purple-600 hover:bg-purple-700 active:scale-[0.98] text-white font-black rounded-2xl text-sm transition-all cursor-pointer shadow-lg shadow-purple-600/25 flex items-center justify-center gap-2 disabled:opacity-50"
+                className="w-full py-4 bg-purple-600 hover:bg-purple-700 active:scale-[0.98] text-white font-black rounded-2xl text-sm transition-all cursor-pointer shadow-lg shadow-purple-600/25 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isInitiatingPhonePe ? (
                   <>
@@ -1145,10 +1213,10 @@ export default function PaymentMethodScreen({
               <div className="space-y-2 pt-1">
                 <button
                   type="button"
-                  disabled={isSubmittingOrder}
+                  disabled={isSubmittingOrder || isOrderingBlocked}
                   onClick={handleConfirmUpiOrder}
                   className={`w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-2xl text-xs uppercase tracking-wider transition-all shadow-md shadow-emerald-600/20 flex items-center justify-center gap-1.5 ${
-                    isSubmittingOrder ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer active:scale-95'
+                    isSubmittingOrder || isOrderingBlocked ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer active:scale-95'
                   }`}
                 >
                   {isSubmittingOrder ? (

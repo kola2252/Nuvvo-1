@@ -400,6 +400,43 @@ export function findLocalCustomerAccountByUsername(username: string): StoredLoca
   return null;
 }
 
+export function findLocalCustomerByMobile(mobile: string): StoredCustomerProfileIndex | null {
+  const clean = normalizePhone(mobile);
+  if (clean.length !== 10) return null;
+  for (const rec of fallbackCustomerAccounts.values()) {
+    if (rec && !rec.password_hash && normalizePhone(rec.mobile || rec.phone || '') === clean) {
+      return rec;
+    }
+  }
+  const fileRecords = loadCustomerIndexFile();
+  for (const rec of Object.values(fileRecords)) {
+    if (normalizePhone(rec?.mobile || '') === clean) {
+      return rec;
+    }
+  }
+  return null;
+}
+
+export function findLocalCustomerAccountByMobile(mobile: string): StoredLocalCustomerAccount | null {
+  const clean = normalizePhone(mobile);
+  if (clean.length !== 10) return null;
+  for (const rec of fallbackCustomerAccounts.values()) {
+    if (rec && (rec.passwordHash || rec.password_hash) && normalizePhone(rec.phone || rec.mobile || '') === clean) {
+      return {
+        ...rec,
+        passwordHash: rec.passwordHash || rec.password_hash
+      };
+    }
+  }
+  const fileRecords = loadCustomerAccountsFile();
+  for (const rec of Object.values(fileRecords)) {
+    if (rec && rec.passwordHash && normalizePhone(rec.phone || '') === clean) {
+      return rec;
+    }
+  }
+  return null;
+}
+
 export function findLocalCustomerById(id: string): StoredCustomerProfileIndex | null {
   if (!id) return null;
   const mem = fallbackCustomerAccounts.get(`id:${id}`);

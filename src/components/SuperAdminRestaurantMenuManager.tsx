@@ -4,6 +4,12 @@ import { FoodCategoryConfig, FoodItem, Restaurant, VegIndicator } from '../types
 import { isAdminRole, hasActiveAdminJwtSession } from '../config/authConfig';
 import { compressAndDedupeImageFile } from '../utils/imageUploadSafe';
 import { getDefaultCategoryImage } from '../data/defaultCategoryImages';
+import {
+  ALL_WEEKDAYS,
+  DEFAULT_NUVVO_CLOSING_TIME,
+  DEFAULT_NUVVO_OPENING_TIME,
+  formatTime12hIST
+} from '../utils/operatingHours';
 import LazyImage from './LazyImage';
 import {
   ArrowLeft,
@@ -97,6 +103,8 @@ export default function SuperAdminRestaurantMenuManager() {
     deleteCategoryConfig,
     requestAdminSaveConfirmation,
     getRestaurantOpenStatus,
+    storeOperationsConfig,
+    updateRestaurantForceStatus,
   } = useApp();
 
   const canManage = Boolean(
@@ -136,8 +144,13 @@ export default function SuperAdminRestaurantMenuManager() {
     phone: '',
     deliveryTime: '30',
     costForTwo: '300',
-    openingTime: '09:00',
-    closingTime: '23:00',
+    openingTime: DEFAULT_NUVVO_OPENING_TIME,
+    closingTime: DEFAULT_NUVVO_CLOSING_TIME,
+    weeklySchedule: [...ALL_WEEKDAYS] as string[],
+    holidayScheduleText: '',
+    temporaryClosureReason: '',
+    dayWiseHours: {} as Record<string, { isOpen?: boolean; openingTime?: string; closingTime?: string }>,
+    showDayWiseEditor: false,
     forceStatus: 'auto' as NonNullable<Restaurant['forceStatus']>,
     isActive: true,
     offersText: '',
@@ -272,6 +285,14 @@ export default function SuperAdminRestaurantMenuManager() {
     });
   }, [foodCatalog, selectedRestaurant, dishSearch, dishDietFilter]);
 
+  const sortedCategories = useMemo(
+    () =>
+      [...(Array.isArray(categories) ? categories : [])].sort(
+        (a, b) => Number(a.displayOrder ?? 999) - Number(b.displayOrder ?? 999)
+      ),
+    [categories]
+  );
+
   if (!canManage) {
     return (
       <div className="bg-white dark:bg-zinc-900 border border-rose-200 dark:border-rose-900/50 rounded-3xl p-6 text-center space-y-2">
@@ -288,6 +309,8 @@ export default function SuperAdminRestaurantMenuManager() {
 
   const openCreateRestaurant = () => {
     setEditingRestId(null);
+    const defaultOpen = storeOperationsConfig?.openingTime || DEFAULT_NUVVO_OPENING_TIME;
+    const defaultClose = storeOperationsConfig?.closingTime || DEFAULT_NUVVO_CLOSING_TIME;
     setRestForm({
       name: '',
       image: DEFAULT_RESTAURANT_IMG,
@@ -297,8 +320,13 @@ export default function SuperAdminRestaurantMenuManager() {
       phone: '',
       deliveryTime: '30',
       costForTwo: '300',
-      openingTime: '09:00',
-      closingTime: '23:00',
+      openingTime: defaultOpen,
+      closingTime: defaultClose,
+      weeklySchedule: [...ALL_WEEKDAYS],
+      holidayScheduleText: '',
+      temporaryClosureReason: '',
+      dayWiseHours: {},
+      showDayWiseEditor: false,
       forceStatus: 'auto',
       isActive: true,
       offersText: '',
@@ -318,8 +346,16 @@ export default function SuperAdminRestaurantMenuManager() {
       phone: rest.phone || '',
       deliveryTime: String(rest.deliveryTime || 30),
       costForTwo: String(rest.costForTwo || 300),
-      openingTime: rest.openingTime || '09:00',
-      closingTime: rest.closingTime || '23:00',
+      openingTime: rest.openingTime || storeOperationsConfig?.openingTime || DEFAULT_NUVVO_OPENING_TIME,
+      closingTime: rest.closingTime || storeOperationsConfig?.closingTime || DEFAULT_NUVVO_CLOSING_TIME,
+      weeklySchedule:
+        Array.isArray(rest.weeklySchedule) && rest.weeklySchedule.length > 0
+          ? [...rest.weeklySchedule]
+          : [...ALL_WEEKDAYS],
+      holidayScheduleText: (rest.holidaySchedule || []).join(', '),
+      temporaryClosureReason: rest.temporaryClosureReason || '',
+      dayWiseHours: rest.dayWiseHours ? { ...rest.dayWiseHours } : {},
+      showDayWiseEditor: Boolean(rest.dayWiseHours && Object.keys(rest.dayWiseHours).length > 0),
       forceStatus: rest.forceStatus || 'auto',
       isActive: rest.isActive !== false,
       offersText: (rest.offers || []).join(' | '),
@@ -345,6 +381,10 @@ export default function SuperAdminRestaurantMenuManager() {
       .split('|')
       .map((s) => s.trim())
       .filter(Boolean);
+    const parsedHolidays = restForm.holidayScheduleText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
 
     setIsSaving(true);
     setFeedback(null);
@@ -362,11 +402,15 @@ export default function SuperAdminRestaurantMenuManager() {
           phone: restForm.phone.trim(),
           deliveryTime: Math.max(10, Number(restForm.deliveryTime) || 30),
           costForTwo: Math.max(50, Number(restForm.costForTwo) || 300),
-          openingTime: restForm.openingTime || '09:00',
-          closingTime: restForm.closingTime || '23:00',
+          openingTime: restForm.openingTime || storeOperationsConfig?.openingTime || DEFAULT_NUVVO_OPENING_TIME,
+          closingTime: restForm.closingTime || storeOperationsConfig?.closingTime || DEFAULT_NUVVO_CLOSING_TIME,
+          weeklySchedule: restForm.weeklySchedule,
+          holidaySchedule: parsedHolidays,
+          dayWiseHours: restForm.dayWiseHours,
+          temporaryClosureReason: restForm.temporaryClosureReason.trim(),
           forceStatus: restForm.forceStatus,
           isActive: restForm.isActive,
-          isOpen: restForm.isActive,
+          isOpen: restForm.forceStatus === 'force_close' || restForm.forceStatus === 'temp_closed' || restForm.forceStatus === 'emergency_closed' ? false : restForm.isActive,
           offers: parsedOffers,
         });
         if (!res.success) {
@@ -394,13 +438,16 @@ export default function SuperAdminRestaurantMenuManager() {
           reviewsCount: 0,
           deliveryTime: Math.max(10, Number(restForm.deliveryTime) || 30),
           costForTwo: Math.max(50, Number(restForm.costForTwo) || 300),
-          openingTime: restForm.openingTime || '09:00',
-          closingTime: restForm.closingTime || '23:00',
-          weeklySchedule: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+          openingTime: restForm.openingTime || storeOperationsConfig?.openingTime || DEFAULT_NUVVO_OPENING_TIME,
+          closingTime: restForm.closingTime || storeOperationsConfig?.closingTime || DEFAULT_NUVVO_CLOSING_TIME,
+          weeklySchedule: restForm.weeklySchedule.length > 0 ? restForm.weeklySchedule : [...ALL_WEEKDAYS],
+          holidaySchedule: parsedHolidays,
+          dayWiseHours: restForm.dayWiseHours,
+          temporaryClosureReason: restForm.temporaryClosureReason.trim() || undefined,
           forceStatus: restForm.forceStatus,
           isApproved: true,
           isActive: restForm.isActive,
-          isOpen: restForm.isActive,
+          isOpen: restForm.forceStatus === 'force_close' || restForm.forceStatus === 'temp_closed' || restForm.forceStatus === 'emergency_closed' ? false : restForm.isActive,
           offers: parsedOffers,
         };
         const res = await addRestaurant(newRest);
@@ -708,9 +755,9 @@ export default function SuperAdminRestaurantMenuManager() {
           phone: multiNewRest.phone.trim(),
           deliveryTime: 30,
           costForTwo: 300,
-          openingTime: '09:00',
-          closingTime: '23:00',
-          weeklySchedule: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+          openingTime: storeOperationsConfig?.openingTime || DEFAULT_NUVVO_OPENING_TIME,
+          closingTime: storeOperationsConfig?.closingTime || DEFAULT_NUVVO_CLOSING_TIME,
+          weeklySchedule: [...ALL_WEEKDAYS],
           forceStatus: 'auto',
           isActive: true,
           isOpen: true,
@@ -990,14 +1037,6 @@ export default function SuperAdminRestaurantMenuManager() {
       setIsSaving(false);
     }
   };
-
-  const sortedCategories = useMemo(
-    () =>
-      [...(Array.isArray(categories) ? categories : [])].sort(
-        (a, b) => Number(a.displayOrder ?? 999) - Number(b.displayOrder ?? 999)
-      ),
-    [categories]
-  );
 
   const openCreateCategory = () => {
     setEditingCategoryId(null);
@@ -1373,12 +1412,162 @@ export default function SuperAdminRestaurantMenuManager() {
                     }
                     className="w-full bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-2 text-xs font-bold text-zinc-900 dark:text-zinc-100"
                   >
-                    <option value="auto">Auto (Business Hours)</option>
-                    <option value="force_open">Force Open</option>
-                    <option value="force_close">Closed</option>
+                    <option value="auto">Auto (Configured Hours)</option>
+                    <option value="force_open">Manual Open (Force Open)</option>
+                    <option value="force_close">Manual Closed</option>
                     <option value="temp_closed">Temporarily Closed</option>
                     <option value="emergency_closed">Emergency Closed</option>
                   </select>
+                </div>
+
+                {/* Working Days & Weekly Holidays */}
+                <div className="sm:col-span-2 p-3 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200 dark:border-zinc-700 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-black text-zinc-700 dark:text-zinc-200">
+                      Weekly Schedule &amp; Day-Wise Timings (IST)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRestForm((prev) => ({ ...prev, showDayWiseEditor: !prev.showDayWiseEditor }))
+                      }
+                      className="text-[10.5px] font-extrabold text-orange-600 dark:text-orange-400 hover:underline cursor-pointer"
+                    >
+                      {restForm.showDayWiseEditor ? 'Hide Day-Wise Hours' : 'Customize Day-Wise Hours'}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {ALL_WEEKDAYS.map((day) => {
+                      const active = restForm.weeklySchedule.includes(day);
+                      return (
+                        <button
+                          key={day}
+                          type="button"
+                          onClick={() =>
+                            setRestForm((prev) => ({
+                              ...prev,
+                              weeklySchedule: prev.weeklySchedule.includes(day)
+                                ? prev.weeklySchedule.filter((d) => d !== day)
+                                : [...prev.weeklySchedule, day],
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold border transition cursor-pointer ${
+                            active
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                              : 'bg-white dark:bg-zinc-900 text-zinc-400 border-slate-200 dark:border-zinc-700 line-through'
+                          }`}
+                        >
+                          {day.slice(0, 3)}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {restForm.showDayWiseEditor && (
+                    <div className="space-y-1.5 pt-1 border-t border-slate-200/70 dark:border-zinc-700">
+                      {ALL_WEEKDAYS.map((day) => {
+                        const dayEntry = restForm.dayWiseHours[day] || {};
+                        const isDayEnabled =
+                          dayEntry.isOpen !== undefined
+                            ? dayEntry.isOpen
+                            : restForm.weeklySchedule.includes(day);
+                        return (
+                          <div key={day} className="grid grid-cols-12 items-center gap-2 text-[11px]">
+                            <label className="col-span-4 inline-flex items-center gap-1.5 font-bold text-zinc-700 dark:text-zinc-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={isDayEnabled}
+                                onChange={(e) =>
+                                  setRestForm((prev) => ({
+                                    ...prev,
+                                    dayWiseHours: {
+                                      ...prev.dayWiseHours,
+                                      [day]: {
+                                        ...prev.dayWiseHours[day],
+                                        isOpen: e.target.checked,
+                                      },
+                                    },
+                                  }))
+                                }
+                                className="rounded accent-orange-500"
+                              />
+                              <span>{day.slice(0, 3)}</span>
+                            </label>
+                            <input
+                              type="time"
+                              disabled={!isDayEnabled}
+                              value={dayEntry.openingTime || restForm.openingTime}
+                              onChange={(e) =>
+                                setRestForm((prev) => ({
+                                  ...prev,
+                                  dayWiseHours: {
+                                    ...prev.dayWiseHours,
+                                    [day]: {
+                                      ...prev.dayWiseHours[day],
+                                      isOpen: true,
+                                      openingTime: e.target.value,
+                                    },
+                                  },
+                                }))
+                              }
+                              className="col-span-4 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-lg px-2 py-1 font-mono text-[10.5px] disabled:opacity-40"
+                            />
+                            <input
+                              type="time"
+                              disabled={!isDayEnabled}
+                              value={dayEntry.closingTime || restForm.closingTime}
+                              onChange={(e) =>
+                                setRestForm((prev) => ({
+                                  ...prev,
+                                  dayWiseHours: {
+                                    ...prev.dayWiseHours,
+                                    [day]: {
+                                      ...prev.dayWiseHours[day],
+                                      isOpen: true,
+                                      closingTime: e.target.value,
+                                    },
+                                  },
+                                }))
+                              }
+                              className="col-span-4 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-lg px-2 py-1 font-mono text-[10.5px] disabled:opacity-40"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <label className="block text-[10px] font-bold text-zinc-500 mb-1">
+                        Holiday Closure Dates (YYYY-MM-DD)
+                      </label>
+                      <input
+                        type="text"
+                        value={restForm.holidayScheduleText}
+                        onChange={(e) =>
+                          setRestForm((prev) => ({ ...prev, holidayScheduleText: e.target.value }))
+                        }
+                        placeholder="2026-01-26, 2026-08-15"
+                        className="w-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-[11px] font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-zinc-500 mb-1">
+                        Closure Notice Reason (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={restForm.temporaryClosureReason}
+                        onChange={(e) =>
+                          setRestForm((prev) => ({ ...prev, temporaryClosureReason: e.target.value }))
+                        }
+                        placeholder="e.g. Kitchen maintenance / Festival break"
+                        className="w-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-[11px]"
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 <div className="sm:col-span-2">
@@ -2316,7 +2505,7 @@ export default function SuperAdminRestaurantMenuManager() {
                             </p>
                           </div>
                           <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold shrink-0 ${openInfo.color}`}>
-                            {openInfo.status === 'open' ? 'Open' : 'Closed'}
+                            {openInfo.label}
                           </span>
                         </div>
 
@@ -2327,14 +2516,59 @@ export default function SuperAdminRestaurantMenuManager() {
                         <div className="flex items-center justify-between text-[10.5px] text-zinc-500 dark:text-zinc-400 pt-1">
                           <span className="inline-flex items-center gap-1">
                             <Clock className="w-3 h-3 text-orange-500" />
-                            {rest.openingTime || '09:00'} – {rest.closingTime || '23:00'}
+                            {formatTime12hIST(rest.openingTime || storeOperationsConfig?.openingTime || DEFAULT_NUVVO_OPENING_TIME)} – {formatTime12hIST(rest.closingTime || storeOperationsConfig?.closingTime || DEFAULT_NUVVO_CLOSING_TIME)}
                           </span>
                           <span>{rest.address || 'Chirala'}</span>
                         </div>
+                        {openInfo.nextOpeningText && (
+                          <p className="text-[10px] font-bold text-amber-700 dark:text-amber-300 truncate">
+                            {openInfo.nextOpeningText}
+                          </p>
+                        )}
                       </div>
                     </div>
 
                     <div className="p-3 pt-0 space-y-2">
+                      {/* Quick Manual Open / Close / Auto Controls */}
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`rest-manual-open-${rest.id}`}
+                          onClick={() => updateRestaurantForceStatus(rest.id, 'force_open')}
+                          className={`py-1 px-2 rounded-lg text-[10px] font-black border cursor-pointer transition ${
+                            rest.forceStatus === 'force_open'
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100'
+                          }`}
+                        >
+                          Open Now
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`rest-manual-close-${rest.id}`}
+                          onClick={() => updateRestaurantForceStatus(rest.id, 'force_close')}
+                          className={`py-1 px-2 rounded-lg text-[10px] font-black border cursor-pointer transition ${
+                            rest.forceStatus === 'force_close' || rest.forceStatus === 'temp_closed' || rest.forceStatus === 'emergency_closed'
+                              ? 'bg-rose-600 text-white border-rose-600'
+                              : 'bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100'
+                          }`}
+                        >
+                          Close
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`rest-manual-auto-${rest.id}`}
+                          onClick={() => updateRestaurantForceStatus(rest.id, 'auto')}
+                          className={`py-1 px-2 rounded-lg text-[10px] font-black border cursor-pointer transition ${
+                            !rest.forceStatus || rest.forceStatus === 'auto'
+                              ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 border-zinc-900 dark:border-zinc-100'
+                              : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:border-zinc-400'
+                          }`}
+                        >
+                          Auto Hours
+                        </button>
+                      </div>
+
                       <button
                         type="button"
                         onClick={() => {

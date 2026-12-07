@@ -70,29 +70,6 @@ export default function SuperAdminPanel() {
     requestAdminSaveConfirmation
   } = useApp();
 
-  // Strict Admin Access: role verified securely on server
-  if (!isSuperAdminRole(user?.role)) {
-    return (
-      <div id="super-admin-access-denied" className="min-h-screen bg-slate-50 dark:bg-zinc-950 flex flex-col items-center justify-center p-6 text-center pb-24 duration-300">
-        <div className="w-20 h-20 bg-rose-100 dark:bg-rose-950/30 text-rose-600 rounded-full flex items-center justify-center mb-4 border border-rose-200 dark:border-rose-900/50 shadow-lg">
-          <ShieldAlert className="w-10 h-10" />
-        </div>
-        <h3 className="text-xl font-black text-rose-600 dark:text-rose-400 uppercase tracking-wider">
-          Admin Access Restricted
-        </h3>
-        <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-sm mt-2.5 leading-relaxed">
-          Access is strictly reserved for authorized Administrators. Unauthorized users cannot access this console.
-        </p>
-        <button
-          onClick={() => setCurrentPage('account')}
-          className="mt-6 px-6 py-2.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-black uppercase tracking-wider rounded-2xl shadow-md transition active:scale-95 cursor-pointer"
-        >
-          Return to Settings
-        </button>
-      </div>
-    );
-  }
-
   const [superAdminPhone, setSuperAdminPhone] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [superAdminVerifying, setSuperAdminVerifying] = useState(false);
@@ -358,8 +335,7 @@ export default function SuperAdminPanel() {
     };
   };
 
-  const payoutsSubTab = useState<'rider' | 'restaurant'>('rider')[0]; // kept or initialized
-  const setPayoutsSubTab = useState<'rider' | 'restaurant'>('rider')[1];
+  const [payoutsSubTab, setPayoutsSubTab] = useState<'rider' | 'restaurant'>('rider');
   const [payoutFilterSearch, setPayoutFilterSearch] = useState('');
   const [payoutFilterStatus, setPayoutFilterStatus] = useState<'All' | 'Pending' | 'Paid'>('All');
   const [payoutFilterStartDate, setPayoutFilterStartDate] = useState('');
@@ -465,21 +441,6 @@ export default function SuperAdminPanel() {
     }
     return () => clearInterval(timer);
   }, [trackingTimerActive, selectedRiderForTracking]);
-
-  // Strict role authentication validation
-  if (!isSuperAdminRole(user?.role)) {
-    return (
-      <div id="super-admin-denied" className="min-h-screen bg-rose-50/10 dark:bg-zinc-950 flex flex-col items-center justify-center p-6 text-center pb-24 duration-300">
-        <div className="w-20 h-20 bg-rose-100 dark:bg-rose-950/20 text-rose-500 rounded-full flex items-center justify-center mb-4 border border-rose-200">
-          <ShieldAlert className="w-10 h-10" />
-        </div>
-        <h3 className="text-lg font-black text-rose-600 dark:text-rose-400 uppercase tracking-widest">ACCESS DENIED</h3>
-        <p className="text-xs text-zinc-500 max-w-sm mt-2 leading-relaxed">
-          The Admin module is exclusively restricted to authorized Administrators. Unauthorised terminal access has been logged.
-        </p>
-      </div>
-    );
-  }
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1140,6 +1101,29 @@ export default function SuperAdminPanel() {
       reportQueryEnd
     };
   }, [orders, reportFilter, reportCustomStart, reportCustomEnd, restaurants, deliveryPartners, franchiseApplications]);
+
+  // Strict Admin Access: role verified securely on server (evaluated after all hooks)
+  if (!isSuperAdminRole(user?.role)) {
+    return (
+      <div id="super-admin-access-denied" className="min-h-screen bg-slate-50 dark:bg-zinc-950 flex flex-col items-center justify-center p-6 text-center pb-24 duration-300">
+        <div className="w-20 h-20 bg-rose-100 dark:bg-rose-950/30 text-rose-600 rounded-full flex items-center justify-center mb-4 border border-rose-200 dark:border-rose-900/50 shadow-lg">
+          <ShieldAlert className="w-10 h-10" />
+        </div>
+        <h3 className="text-xl font-black text-rose-600 dark:text-rose-400 uppercase tracking-wider">
+          Admin Access Restricted
+        </h3>
+        <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-sm mt-2.5 leading-relaxed">
+          Access is strictly reserved for authorized Administrators. Unauthorized users cannot access this console.
+        </p>
+        <button
+          onClick={() => setCurrentPage('account')}
+          className="mt-6 px-6 py-2.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-black uppercase tracking-wider rounded-2xl shadow-md transition active:scale-95 cursor-pointer"
+        >
+          Return to Settings
+        </button>
+      </div>
+    );
+  }
 
   const {
     allProcessedOrders,

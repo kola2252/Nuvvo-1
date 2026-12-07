@@ -51,7 +51,19 @@ export function buildSupabaseOrderPayload(order: Order): Record<string, any> {
     hiddenByCustomer: Boolean(order.hiddenByCustomer),
     receiptArchived: Boolean(order.receiptArchived),
     receiptArchivedAt: order.receiptArchivedAt || null,
-    receiptArchivedBy: order.receiptArchivedBy || null
+    receiptArchivedBy: order.receiptArchivedBy || null,
+    reportArchived: Boolean(order.reportArchived),
+    reportArchivedAt: order.reportArchivedAt || null,
+    reportArchivedBy: order.reportArchivedBy || null,
+    territoryArchived: Boolean(order.territoryArchived),
+    territoryArchivedAt: order.territoryArchivedAt || null,
+    territoryArchivedBy: order.territoryArchivedBy || null,
+    completedArchived: Boolean(order.completedArchived),
+    completedArchivedAt: order.completedArchivedAt || null,
+    completedArchivedBy: order.completedArchivedBy || null,
+    cancelledArchived: Boolean(order.cancelledArchived),
+    cancelledArchivedAt: order.cancelledArchivedAt || null,
+    cancelledArchivedBy: order.cancelledArchivedBy || null
   };
 
   return {
@@ -163,7 +175,13 @@ export function mapSupabaseRowToOrder(row: any): Order {
     reportArchivedBy: row.report_archived_by || row.reportArchivedBy || checkoutData.reportArchivedBy || undefined,
     territoryArchived: Boolean(row.territory_archived || row.territoryArchived || checkoutData.territoryArchived),
     territoryArchivedAt: row.territory_archived_at || row.territoryArchivedAt || checkoutData.territoryArchivedAt || undefined,
-    territoryArchivedBy: row.territory_archived_by || row.territoryArchivedBy || checkoutData.territoryArchivedBy || undefined
+    territoryArchivedBy: row.territory_archived_by || row.territoryArchivedBy || checkoutData.territoryArchivedBy || undefined,
+    completedArchived: Boolean(row.completed_archived || row.completedArchived || checkoutData.completedArchived),
+    completedArchivedAt: row.completed_archived_at || row.completedArchivedAt || checkoutData.completedArchivedAt || undefined,
+    completedArchivedBy: row.completed_archived_by || row.completedArchivedBy || checkoutData.completedArchivedBy || undefined,
+    cancelledArchived: Boolean(row.cancelled_archived || row.cancelledArchived || checkoutData.cancelledArchived),
+    cancelledArchivedAt: row.cancelled_archived_at || row.cancelledArchivedAt || checkoutData.cancelledArchivedAt || undefined,
+    cancelledArchivedBy: row.cancelled_archived_by || row.cancelledArchivedBy || checkoutData.cancelledArchivedBy || undefined
   };
 }
 
@@ -333,6 +351,7 @@ export async function saveOrderToSupabase(order: Order): Promise<{ success: bool
 
     // 1. Primary authoritative authenticated backend POST
     let backendResJson: any = null;
+    let backendStatus = 0;
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (token) headers.Authorization = `Bearer ${token}`;
@@ -342,9 +361,19 @@ export async function saveOrderToSupabase(order: Order): Promise<{ success: bool
         headers,
         body: JSON.stringify(backendPayload)
       });
+      backendStatus = resp.status;
       backendResJson = await resp.json().catch(() => null);
     } catch (err) {
       console.warn('Backend order proxy notice:', err);
+    }
+
+    // Respect explicit server validation / business rejections without bypassing via direct upsert
+    if (backendStatus >= 400 && backendStatus < 500) {
+      return {
+        success: false,
+        supabaseSaved: false,
+        error: backendResJson?.error || backendResJson?.message || 'Order validation failed on server.',
+      };
     }
 
     // 2. Direct Supabase database upsert if backend didn't already persist it

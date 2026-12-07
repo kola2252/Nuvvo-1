@@ -21,6 +21,7 @@ import OrderHistory from './OrderHistory';
 import AdminCatalogManager from './AdminCatalogManager';
 import { isAdminRole, isSuperAdminRole, isAuthorizedAdminPhone, hasActiveAdminJwtSession, hasActiveSuperAdminJwtSession } from '../config/authConfig';
 import { getActiveAuthToken } from '../utils/supabase/client';
+import { isCouponCurrentlyValid } from '../utils/offers';
 import { getUserScopedItem, setUserScopedItem } from '../utils/userScopedStorage';
 import {
   getVegMode,
@@ -1953,7 +1954,7 @@ Thank you for dining with Nuvvo Gourmet!`;
         {/* GROUPED ACCOUNT HUB (ZOMATO-INSPIRED CLEAN STRUCTURE) */}
         {(() => {
           const safeCoupons = (Array.isArray(couponsList) ? couponsList : []).filter(
-            (c) => c && c.isActive !== false
+            (c) => isCouponCurrentlyValid(c)
           );
           const safeOrders = Array.isArray(orders) ? orders : [];
           const favCount =
@@ -2632,7 +2633,7 @@ Thank you for dining with Nuvvo Gourmet!`;
             )}
             {(() => {
               const safeCoupons = (Array.isArray(couponsList) ? couponsList : []).filter(
-                (c) => c && c.isActive !== false
+                (c) => isCouponCurrentlyValid(c)
               );
               if (safeCoupons.length === 0) {
                 return (

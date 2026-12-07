@@ -260,6 +260,7 @@ export default function Auth() {
   // ==========================================
   const handleCustomerRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
     setErrorMsg('');
     setSuccessMsg('');
 
@@ -303,8 +304,8 @@ export default function Auth() {
       return;
     }
 
-    if (!regPassword || regPassword.length < 6) {
-      setErrorMsg('Password must be at least 6 characters long.');
+    if (!regPassword || !regPassword.trim() || regPassword.length < 6) {
+      setErrorMsg('Password must be at least 6 non-whitespace characters long.');
       return;
     }
 
@@ -379,6 +380,7 @@ export default function Auth() {
   // ==========================================
   const handleCustomerPasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
     setErrorMsg('');
     setSuccessMsg('');
     setPendingVerifyEmail('');

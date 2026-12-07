@@ -20,9 +20,11 @@ import {
   upsertLocalCustomerProfileIndex,
   findLocalCustomerByUsername,
   findLocalCustomerByEmail,
+  findLocalCustomerByMobile,
   upsertLocalCustomerAccount,
   findLocalCustomerAccountByEmail,
   findLocalCustomerAccountByUsername,
+  findLocalCustomerAccountByMobile,
   getAppRedirectOrigin,
   resolveCustomerEmailFromSupabaseAuth,
   findSupabaseAuthUserByEmail
@@ -137,10 +139,10 @@ export default async function handler(req: any, res: any) {
     }
 
     const cleanPassword = String(password || "");
-    if (!cleanPassword || cleanPassword.length < 6) {
+    if (!cleanPassword || !cleanPassword.trim() || cleanPassword.length < 6) {
       return sendJsonResponse(res, 400, {
         success: false,
-        error: "Password must be at least 6 characters long."
+        error: "Password must be at least 6 non-whitespace characters long."
       });
     }
 
@@ -198,6 +200,20 @@ export default async function handler(req: any, res: any) {
           return sendJsonResponse(res, 409, {
             success: false,
             error: `The username "${rawUsername}" is already taken. Please choose another username.`
+          });
+        }
+
+        const { data: existingMobileRow } = await adminClient
+          .from("customer_profiles")
+          .select("id, email, mobile")
+          .eq("mobile", cleanMobile)
+          .maybeSingle();
+
+        if (existingMobileRow && normalizeEmail(existingMobileRow.email) !== cleanEmail) {
+          return sendJsonResponse(res, 409, {
+            success: false,
+            code: "MOBILE_ALREADY_REGISTERED",
+            error: "An account with this mobile number already exists. Please sign in or use a different mobile number."
           });
         }
       } catch {}
@@ -262,6 +278,15 @@ export default async function handler(req: any, res: any) {
       return sendJsonResponse(res, 409, {
         success: false,
         error: `The username "${rawUsername}" is already taken. Please choose another username.`
+      });
+    }
+
+    const localByMobile = findLocalCustomerAccountByMobile(cleanMobile) || findLocalCustomerByMobile(cleanMobile);
+    if (localByMobile && normalizeEmail(localByMobile.email) !== cleanEmail) {
+      return sendJsonResponse(res, 409, {
+        success: false,
+        code: "MOBILE_ALREADY_REGISTERED",
+        error: "An account with this mobile number already exists. Please sign in or use a different mobile number."
       });
     }
 
@@ -419,7 +444,18 @@ export default async function handler(req: any, res: any) {
           } catch {}
         }
 
-        // If Supabase Auth still cannot finalize (e.g., no service_role + Supabase confirmation mailer limited),
+        // If Supabase Auth already inserted the user before SMTP failed, never create a conflicting local usr_* account
+        if (signUpError && lowerMsg.includes("error sending confirmation") && !(adminClient && isServiceRole)) {
+          return sendJsonResponse(res, 409, {
+            success: false,
+            code: "ACCOUNT_PENDING_VERIFICATION",
+            requiresEmailVerification: true,
+            email: cleanEmail,
+            error: `Your account for ${cleanEmail} was initialized, but the confirmation email could not be sent right now. Please click Resend Verification Email in a moment.`
+          });
+        }
+
+        // If Supabase Auth still cannot finalize (e.g., no service_role + Supabase confirmation mailer rate-limited),
         // persist a PBKDF2-SHA512 hashed Customer account cleanly so account creation never stalls
         if (signUpError) {
           const fallbackUserId = `usr_${Date.now()}_${cleanUsernameLower.replace(/[^a-z0-9]/g, '').slice(0, 12) || 'cust'}`;

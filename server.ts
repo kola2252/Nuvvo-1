@@ -77,6 +77,15 @@ import {
   getApiTelemetrySummary
 } from "./src/middleware/apiMiddleware.js";
 import { getRecentEmailLogs } from "./src/services/supabaseEmailLogs.js";
+import {
+  DEFAULT_NUVVO_CLOSING_TIME,
+  DEFAULT_NUVVO_OPENING_TIME,
+  DEFAULT_NUVVO_TIMEZONE,
+  ALL_WEEKDAYS,
+  evaluateOrderAvailability,
+  formatTime12hIST,
+  normalizeTime24
+} from "./src/utils/operatingHours.js";
 
 dotenv.config();
 
@@ -318,6 +327,12 @@ const DEFAULT_STORE_OPERATIONS = {
   pauseNewOrders: false,
   acceptNewOrders: true,
   pauseReason: '',
+  openingTime: DEFAULT_NUVVO_OPENING_TIME,
+  closingTime: DEFAULT_NUVVO_CLOSING_TIME,
+  timezone: DEFAULT_NUVVO_TIMEZONE,
+  weeklySchedule: [...ALL_WEEKDAYS],
+  holidaySchedule: [] as string[],
+  dayWiseHours: {} as Record<string, { isOpen?: boolean; openingTime?: string; closingTime?: string }>,
   openingHoursLabel: '07:00 AM - 11:00 PM',
   deliveryRadiusKm: 15,
   baseDeliveryDistanceKm: 3,
@@ -328,6 +343,22 @@ const DEFAULT_STORE_OPERATIONS = {
   serviceableAreas: ['Chirala Town Center', 'Perala', 'Kothapet', 'Vodarevu', 'Ramapuram', 'Bypass Road', 'Station Road'],
   lastUpdated: ''
 };
+
+// Shared SSE clients registry for real-time catalog & operating-hours synchronization
+const sseCatalogClients = new Set<express.Response>();
+
+function broadcastCatalogSSE(event: string, payload: any) {
+  const packed = JSON.stringify({ event, payload });
+  const rawPayload = JSON.stringify(payload);
+  for (const client of sseCatalogClients) {
+    try {
+      client.write(`event: ${event}\ndata: ${rawPayload}\n\n`);
+      client.write(`data: ${packed}\n\n`);
+    } catch {
+      sseCatalogClients.delete(client);
+    }
+  }
+}
 
 function loadStoreOperationsSync() {
   try {
@@ -886,6 +917,24 @@ app.put("/api/admin/store-operations", requireAdminAuth, async (req, res) => {
   const body = req.body || {};
   const nextPause = body.acceptNewOrders === false ? true : Boolean(body.pauseNewOrders);
   const nextAccept = body.acceptNewOrders !== undefined ? Boolean(body.acceptNewOrders) : !nextPause;
+  const resolvedOpenTime = normalizeTime24(
+    body.openingTime ?? (serverStoreOperations as any).openingTime,
+    DEFAULT_NUVVO_OPENING_TIME
+  );
+  const resolvedCloseTime = normalizeTime24(
+    body.closingTime ?? (serverStoreOperations as any).closingTime,
+    DEFAULT_NUVVO_CLOSING_TIME
+  );
+  const autoLabel = `${formatTime12hIST(resolvedOpenTime)} - ${formatTime12hIST(resolvedCloseTime)}`;
+  const resolvedLabel =
+    body.openingHoursLabel &&
+    String(body.openingHoursLabel).trim() &&
+    (body.openingTime === undefined && body.closingTime === undefined)
+      ? String(body.openingHoursLabel).trim().slice(0, 80)
+      : (body.openingHoursLabel && String(body.openingHoursLabel).trim() !== serverStoreOperations.openingHoursLabel && body.openingTime === undefined)
+      ? String(body.openingHoursLabel).trim().slice(0, 80)
+      : autoLabel;
+
   const nextConfig = {
     isCustomConfigActive: body.isCustomConfigActive !== undefined ? Boolean(body.isCustomConfigActive) : true,
     deliveryFee: Math.max(0, Number(body.deliveryFee ?? serverStoreOperations.deliveryFee ?? 39)),
@@ -896,7 +945,20 @@ app.put("/api/admin/store-operations", requireAdminAuth, async (req, res) => {
     pauseNewOrders: nextPause,
     acceptNewOrders: nextAccept,
     pauseReason: String(body.pauseReason || '').trim().slice(0, 200),
-    openingHoursLabel: String(body.openingHoursLabel || serverStoreOperations.openingHoursLabel || '07:00 AM - 11:00 PM').trim().slice(0, 80),
+    openingTime: resolvedOpenTime,
+    closingTime: resolvedCloseTime,
+    timezone: DEFAULT_NUVVO_TIMEZONE,
+    weeklySchedule: Array.isArray(body.weeklySchedule)
+      ? body.weeklySchedule.map((d: any) => String(d).trim()).filter(Boolean)
+      : ((serverStoreOperations as any).weeklySchedule || [...ALL_WEEKDAYS]),
+    holidaySchedule: Array.isArray(body.holidaySchedule)
+      ? body.holidaySchedule.map((h: any) => String(h).trim()).filter(Boolean)
+      : ((serverStoreOperations as any).holidaySchedule || []),
+    dayWiseHours:
+      body.dayWiseHours && typeof body.dayWiseHours === 'object'
+        ? body.dayWiseHours
+        : ((serverStoreOperations as any).dayWiseHours || {}),
+    openingHoursLabel: resolvedLabel,
     deliveryRadiusKm: Math.max(1, Math.min(100, Number(body.deliveryRadiusKm ?? serverStoreOperations.deliveryRadiusKm ?? 15))),
     baseDeliveryDistanceKm: Math.max(0, Math.min(50, Number(body.baseDeliveryDistanceKm ?? serverStoreOperations.baseDeliveryDistanceKm ?? 3))),
     perKmDeliveryFee: Math.max(0, Math.min(200, Number(body.perKmDeliveryFee ?? serverStoreOperations.perKmDeliveryFee ?? 0))),
@@ -910,6 +972,7 @@ app.put("/api/admin/store-operations", requireAdminAuth, async (req, res) => {
   };
   const saved = await persistStoreOperations(nextConfig);
   await recordSyncSaveEvent('store_operations', 'Store operations & pricing saved', true);
+  broadcastCatalogSSE('store_operations_updated', saved);
   return res.json({ success: true, config: saved });
 });
 
@@ -2576,9 +2639,12 @@ Current User Query: ${message}`;
       deliveryTime: Number(deliveryTime) || 30,
       costForTwo: Number(costForTwo) || 300,
       ...(typeof distance === 'number' ? { distance } : {}),
-      openingTime: openingTime || '09:00',
-      closingTime: closingTime || '23:00',
+      openingTime: openingTime ? normalizeTime24(openingTime, DEFAULT_NUVVO_OPENING_TIME) : ((serverStoreOperations as any).openingTime || DEFAULT_NUVVO_OPENING_TIME),
+      closingTime: closingTime ? normalizeTime24(closingTime, DEFAULT_NUVVO_CLOSING_TIME) : ((serverStoreOperations as any).closingTime || DEFAULT_NUVVO_CLOSING_TIME),
       weeklySchedule: Array.isArray(weeklySchedule) ? weeklySchedule : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+      ...(Array.isArray(req.body.holidaySchedule) ? { holidaySchedule: req.body.holidaySchedule } : {}),
+      ...(req.body.dayWiseHours && typeof req.body.dayWiseHours === 'object' ? { dayWiseHours: req.body.dayWiseHours } : {}),
+      ...(req.body.temporaryClosureReason ? { temporaryClosureReason: String(req.body.temporaryClosureReason).trim().slice(0, 200) } : {}),
       forceStatus: forceStatus || 'auto',
       offers: Array.isArray(offers) ? offers.filter(Boolean) : [],
       isApproved: isApproved !== false,
@@ -3355,8 +3421,6 @@ Current User Query: ${message}`;
   });
 
   // --- REAL-TIME CATALOG SYNCHRONIZATION VIA SSE (SERVER-SENT EVENTS) ---
-  const sseCatalogClients = new Set<express.Response>();
-
   const handleSseConnection = (req: express.Request, res: express.Response) => {
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -3402,18 +3466,6 @@ Current User Query: ${message}`;
   app.get("/api/catalog/events", handleSseConnection);
   app.get("/api/catalog/live", handleSseConnection);
   app.get("/api/catalog/stream", handleSseConnection);
-
-
-  function broadcastCatalogSSE(event: string, payload: any) {
-    const data = JSON.stringify({ event, payload });
-    for (const client of sseCatalogClients) {
-      try {
-        client.write(`data: ${data}\n\n`);
-      } catch {
-        sseCatalogClients.delete(client);
-      }
-    }
-  }
 
   // --- DISHES MANAGEMENT APIS (PERSISTENT SUPABASE + SAVED STORE, NEVER RESTORES SAMPLE MENUS) ---
   app.get("/api/dishes", async (_req, res) => {
@@ -3578,7 +3630,55 @@ Current User Query: ${message}`;
         if (!error && Array.isArray(data)) {
           for (const row of data) {
             if (caller.isAdmin || (isOrderOwnedByCaller(row, caller) && !isHiddenForNonAdmin(row))) {
-              orderMap.set(String(row.id), row);
+              const prev = orderMap.get(String(row.id));
+              const checkoutData = row?.address?.checkout_data || {};
+              const prevCheckoutData = prev?.address?.checkout_data || {};
+              const resolvedRestId =
+                row.restaurant_id ||
+                row.restaurantId ||
+                checkoutData.restaurantId ||
+                row.items?.[0]?.foodItem?.restaurantId ||
+                prev?.restaurantId;
+              const resolvedRestName =
+                row.restaurant_name ||
+                row.restaurantName ||
+                checkoutData.restaurantName ||
+                row.items?.[0]?.foodItem?.restaurantName ||
+                prev?.restaurantName;
+              const pickArchivalFlag = (key: string) => {
+                if (typeof checkoutData[key] === 'boolean') return checkoutData[key];
+                if (typeof row[key] === 'boolean') return row[key];
+                if (typeof prev?.[key] === 'boolean') return prev[key];
+                if (typeof prevCheckoutData[key] === 'boolean') return prevCheckoutData[key];
+                return false;
+              };
+              const pickArchivalMeta = (key: string) =>
+                checkoutData[key] ?? row[key] ?? prev?.[key] ?? prevCheckoutData[key] ?? undefined;
+              const receiptArchived = pickArchivalFlag('receiptArchived');
+              const reportArchived = pickArchivalFlag('reportArchived');
+              const territoryArchived = pickArchivalFlag('territoryArchived');
+              const completedArchived = pickArchivalFlag('completedArchived');
+              const cancelledArchived = pickArchivalFlag('cancelledArchived');
+              orderMap.set(String(row.id), {
+                ...row,
+                ...(resolvedRestId ? { restaurantId: resolvedRestId, restaurant_id: resolvedRestId } : {}),
+                ...(resolvedRestName ? { restaurantName: resolvedRestName, restaurant_name: resolvedRestName } : {}),
+                receiptArchived,
+                receiptArchivedAt: pickArchivalMeta('receiptArchivedAt'),
+                receiptArchivedBy: pickArchivalMeta('receiptArchivedBy'),
+                reportArchived,
+                reportArchivedAt: pickArchivalMeta('reportArchivedAt'),
+                reportArchivedBy: pickArchivalMeta('reportArchivedBy'),
+                territoryArchived,
+                territoryArchivedAt: pickArchivalMeta('territoryArchivedAt'),
+                territoryArchivedBy: pickArchivalMeta('territoryArchivedBy'),
+                completedArchived,
+                completedArchivedAt: pickArchivalMeta('completedArchivedAt'),
+                completedArchivedBy: pickArchivalMeta('completedArchivedBy'),
+                cancelledArchived,
+                cancelledArchivedAt: pickArchivalMeta('cancelledArchivedAt'),
+                cancelledArchivedBy: pickArchivalMeta('cancelledArchivedBy'),
+              });
             }
           }
         }
@@ -3614,33 +3714,35 @@ Current User Query: ${message}`;
         }
       }
 
-      // Enforce Store Operations accept/pause & radius/restaurant-open checks for non-admin orders
+      // Server-side revalidation of BOTH Nuvvo operating hours (Asia/Kolkata) AND selected restaurant availability
       const storeOps = await getActiveStoreOperations();
-      const isOrdersStopped =
-        storeOps.acceptNewOrders === false ||
-        (storeOps.isCustomConfigActive && storeOps.pauseNewOrders);
-      if (isOrdersStopped && !caller.isAdmin) {
-        return res.status(503).json({
-          success: false,
-          code: 'STORE_PAUSED',
-          error: storeOps.pauseReason || 'New orders are currently paused by the store administrator. Please check back shortly.'
-        });
-      }
+      const isHistoricalAdminArchive =
+        caller.isAdmin && (order.status === 'delivered' || order.status === 'cancelled');
 
       const targetRestId = String(order.restaurantId || order.items?.[0]?.foodItem?.restaurantId || '').trim();
-      if (targetRestId && !caller.isAdmin) {
-        const restRecord = serverRestaurants.find((r: any) => String(r.id) === targetRestId);
-        if (restRecord && (
-          restRecord.isOpen === false ||
-          restRecord.isActive === false ||
-          restRecord.forceStatus === 'force_close' ||
-          restRecord.forceStatus === 'temp_closed' ||
-          restRecord.forceStatus === 'emergency_closed'
-        )) {
+      const activeRestaurants = await getActiveRestaurants();
+      const restRecord = targetRestId
+        ? activeRestaurants.find((r: any) => String(r.id) === targetRestId) ||
+          serverRestaurants.find((r: any) => String(r.id) === targetRestId)
+        : undefined;
+
+      if (!isHistoricalAdminArchive) {
+        if (targetRestId && !restRecord) {
           return res.status(400).json({
             success: false,
             code: 'RESTAURANT_CLOSED',
-            error: `"${restRecord.name || 'Selected restaurant'}" is currently closed and not accepting new orders.`
+            error: 'Selected restaurant is no longer available for new orders.'
+          });
+        }
+
+        const availability = evaluateOrderAvailability(storeOps, restRecord);
+        if (!availability.canOrder) {
+          const httpCode = availability.code === 'STORE_PAUSED' ? 503 : 400;
+          return res.status(httpCode).json({
+            success: false,
+            code: availability.code || 'RESTAURANT_CLOSED',
+            error: availability.reason,
+            nextOpeningText: availability.nextOpeningText
           });
         }
       }
@@ -3737,6 +3839,7 @@ Current User Query: ${message}`;
         }
       } catch {}
 
+      const itemRestaurantIds = new Set<string>();
       for (const item of order.items) {
         const qty = Math.floor(Number(item?.quantity || 0));
         if (!Number.isFinite(qty) || qty <= 0 || qty > 99) {
@@ -3751,6 +3854,14 @@ Current User Query: ${message}`;
             error: `"${catalogDish.name || 'Selected dish'}" is currently out of stock.`
           });
         }
+        const itemRestId = String(
+          catalogDish?.restaurantId ||
+          catalogDish?.restaurant_id ||
+          item?.foodItem?.restaurantId ||
+          ''
+        ).trim();
+        if (itemRestId) itemRestaurantIds.add(itemRestId);
+
         const clientBasePrice = Number(
           item?.foodItem?.discountPrice && item.foodItem.discountPrice < item.foodItem.price
             ? item.foodItem.discountPrice
@@ -3773,6 +3884,14 @@ Current User Query: ${message}`;
         catalogSubtotal += (authoritativeBasePrice + customizationExtra) * qty;
       }
 
+      if (itemRestaurantIds.size > 1 && !caller.isAdmin) {
+        return res.status(400).json({
+          success: false,
+          code: 'MULTI_RESTAURANT_NOT_ALLOWED',
+          error: 'Items from different restaurants cannot be combined in a single order.'
+        });
+      }
+
       if (storeOps.isCustomConfigActive && storeOps.minOrderAmount > 0 && catalogSubtotal < storeOps.minOrderAmount && !caller.isAdmin) {
         return res.status(400).json({
           success: false,
@@ -3781,8 +3900,36 @@ Current User Query: ${message}`;
         });
       }
 
-      const requestedDiscount = Math.max(0, Number(order.discount || 0));
-      const authoritativeDiscount = Math.min(catalogSubtotal, requestedDiscount);
+      const appliedCouponCode = String(order.couponUsed || order.coupon_used || '').trim().toUpperCase();
+      let authoritativeCouponDiscount = 0;
+      if (appliedCouponCode) {
+        const activeCoupons = await getActiveCoupons();
+        const itemFoodIds = order.items
+          .map((it: any) => String(it?.foodItem?.id || it?.id || '').trim())
+          .filter(Boolean);
+        const couponValidation = validateServerOfferCoupon(activeCoupons, appliedCouponCode, {
+          subtotal: catalogSubtotal,
+          restaurantId: targetRestId || Array.from(itemRestaurantIds)[0],
+          foodIds: itemFoodIds,
+          items: order.items,
+          catalogMap,
+        });
+        if (!couponValidation.valid) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_OFFER',
+            error: couponValidation.message || `Offer code ${appliedCouponCode} is invalid or expired.`
+          });
+        }
+        authoritativeCouponDiscount = couponValidation.discountAmount || 0;
+      }
+
+      const pointsDiscountCap = Math.max(0, catalogSubtotal - authoritativeCouponDiscount);
+      const requestedPointsRedeem = Math.max(0, Math.floor(Number(order.pointsRedeemed || 0)));
+      const authoritativePointsDiscount = Math.min(pointsDiscountCap, requestedPointsRedeem);
+      const authoritativeDiscount = caller.isAdmin && !appliedCouponCode
+        ? Math.min(catalogSubtotal, Math.max(0, Number(order.discount || 0)))
+        : Math.min(catalogSubtotal, authoritativeCouponDiscount + authoritativePointsDiscount);
       const subtotalAfterDiscount = Math.max(0, catalogSubtotal - authoritativeDiscount);
 
       const baseDistanceKm = Math.max(0, Number(storeOps.baseDeliveryDistanceKm ?? 3));
@@ -3913,6 +4060,7 @@ Current User Query: ${message}`;
             customerEmail: resolvedCustomerEmail || null,
             customerWhatsappNumber: parsedWa?.valid ? parsedWa.e164 : null,
             whatsappOptIn: explicitOptIn,
+            restaurantId: targetRestId || order.items?.[0]?.foodItem?.restaurantId || null,
             restaurantName: resolvedRestaurantName,
             idempotencyKey: idempotencyKey || null,
             placedAt: normalizedOrder.date || new Date().toISOString()
@@ -4392,37 +4540,99 @@ Current User Query: ${message}`;
     return handleAdminReceiptArchiveToggle(req, res, false);
   });
 
-  // --- REVERSIBLE ORDER ARCHIVAL FOR REPORTS & TERRITORY CONSOLE VIEWS (PRESERVES ORIGINAL FINANCIALS) ---
+  // --- REVERSIBLE ORDER ARCHIVAL FOR REPORTS, TERRITORY, COMPLETED & CANCELLED LIST VIEWS (PRESERVES ORIGINAL FINANCIALS) ---
+  const isCompletedOrderStatus = (status: any) =>
+    String(status || '').trim().toLowerCase() === 'delivered';
+  const isCancelledOrderStatus = (status: any) => {
+    const normalized = String(status || '').trim().toLowerCase();
+    return normalized === 'cancelled' || normalized === 'rejected';
+  };
+
   const handleAdminOrderScopeArchive = async (
     req: express.Request,
     res: express.Response,
-    scope: 'report' | 'territory',
+    scope: 'report' | 'territory' | 'completed' | 'cancelled',
     archiveState: boolean
   ) => {
     try {
+      const clearAll = Boolean(req.body?.clearAll);
       const rawIds = Array.isArray(req.body?.orderIds)
         ? req.body.orderIds
         : req.body?.orderId
         ? [req.body.orderId]
         : [];
-      const orderIds = Array.from(
+      let orderIds = Array.from(
         new Set(rawIds.map((id: any) => String(id || '').trim()).filter(Boolean))
       ) as string[];
 
+      const { client: adminClient } = getAdminSupabaseServerClient();
+
+      // If clearAll is explicitly requested for Completed or Cancelled lists, gather eligible IDs safely from server & Supabase
+      if (orderIds.length === 0 && clearAll && (scope === 'completed' || scope === 'cancelled')) {
+        const candidateMap = new Map<string, any>();
+        for (const [id, ord] of serverOrders.entries()) {
+          candidateMap.set(String(id), ord);
+        }
+        try {
+          if (adminClient) {
+            const { data } = await adminClient.from('orders').select('*');
+            if (Array.isArray(data)) {
+              for (const row of data) {
+                candidateMap.set(String(row.id), row);
+              }
+            }
+          }
+        } catch {}
+
+        const flagKey = scope === 'completed' ? 'completedArchived' : 'cancelledArchived';
+        for (const [id, ord] of candidateMap.entries()) {
+          const st = ord?.status;
+          const matchesTargetStatus =
+            scope === 'completed' ? isCompletedOrderStatus(st) : isCancelledOrderStatus(st);
+          if (!matchesTargetStatus) continue;
+          const currentlyArchived = Boolean(
+            ord?.[flagKey] || ord?.address?.checkout_data?.[flagKey]
+          );
+          if (archiveState ? !currentlyArchived : currentlyArchived) {
+            orderIds.push(id);
+          }
+        }
+      }
+
       if (orderIds.length === 0) {
+        if (clearAll && (scope === 'completed' || scope === 'cancelled')) {
+          return res.json({
+            success: true,
+            scope,
+            archived: archiveState,
+            updatedIds: [],
+            supabaseSyncedCount: 0,
+            reversible: true
+          });
+        }
         return res.status(400).json({ success: false, error: 'At least one order ID is required.' });
       }
 
       const adminActor = String((req as any).user?.phone || 'admin');
       const nowIso = new Date().toISOString();
-      const { client: adminClient } = getAdminSupabaseServerClient();
 
-      const flagField = scope === 'report' ? 'reportArchived' : 'territoryArchived';
-      const atField = scope === 'report' ? 'reportArchivedAt' : 'territoryArchivedAt';
-      const byField = scope === 'report' ? 'reportArchivedBy' : 'territoryArchivedBy';
+      const flagField =
+        scope === 'report'
+          ? 'reportArchived'
+          : scope === 'territory'
+          ? 'territoryArchived'
+          : scope === 'completed'
+          ? 'completedArchived'
+          : 'cancelledArchived';
+      const atField = `${flagField}At`;
+      const byField = `${flagField}By`;
 
-      const updatedIds: string[] = [];
-      let supabaseSyncedCount = 0;
+      // Resolve all target orders first so strict Completed/Cancelled status guards run before any write
+      const resolvedOrders: Array<{
+        orderId: string;
+        baseOrder: any;
+        supabaseExisting: any;
+      }> = [];
 
       for (const orderId of orderIds) {
         const localExisting = serverOrders.get(orderId) || null;
@@ -4437,6 +4647,33 @@ Current User Query: ${message}`;
         const baseOrder = supabaseExisting || localExisting;
         if (!baseOrder) continue;
 
+        if (scope === 'completed') {
+          if (!isCompletedOrderStatus(baseOrder.status)) {
+            return res.status(400).json({
+              success: false,
+              code: 'ONLY_COMPLETED_ORDERS_ALLOWED',
+              error:
+                'Only completed (delivered) orders can be cleared or restored in Completed Orders. Pending, preparing, or active delivery orders cannot be cleared.'
+            });
+          }
+        } else if (scope === 'cancelled') {
+          if (!isCancelledOrderStatus(baseOrder.status)) {
+            return res.status(400).json({
+              success: false,
+              code: 'ONLY_CANCELLED_ORDERS_ALLOWED',
+              error:
+                'Only cancelled or rejected orders can be cleared or restored in Cancelled Orders. Pending, preparing, or active delivery orders cannot be cleared.'
+            });
+          }
+        }
+
+        resolvedOrders.push({ orderId, baseOrder, supabaseExisting });
+      }
+
+      const updatedIds: string[] = [];
+      let supabaseSyncedCount = 0;
+
+      for (const { orderId, baseOrder, supabaseExisting } of resolvedOrders) {
         const baseAddrObj =
           typeof baseOrder.address === 'object' && baseOrder.address !== null
             ? { ...baseOrder.address }
@@ -4469,6 +4706,7 @@ Current User Query: ${message}`;
           address: baseAddrObj,
           [flagField]: archiveState,
           [atField]: archiveState ? nowIso : undefined,
+          [byField]: archiveState ? adminActor : undefined,
           updated_at: nowIso
         };
         serverOrders.set(orderId, updatedLocal);
@@ -4506,6 +4744,18 @@ Current User Query: ${message}`;
   );
   app.post('/api/admin/orders/territory-restore', requireAdminAuth, (req, res) =>
     handleAdminOrderScopeArchive(req, res, 'territory', false)
+  );
+  app.post('/api/admin/orders/completed-archive', requireAdminAuth, (req, res) =>
+    handleAdminOrderScopeArchive(req, res, 'completed', true)
+  );
+  app.post('/api/admin/orders/completed-restore', requireAdminAuth, (req, res) =>
+    handleAdminOrderScopeArchive(req, res, 'completed', false)
+  );
+  app.post('/api/admin/orders/cancelled-archive', requireAdminAuth, (req, res) =>
+    handleAdminOrderScopeArchive(req, res, 'cancelled', true)
+  );
+  app.post('/api/admin/orders/cancelled-restore', requireAdminAuth, (req, res) =>
+    handleAdminOrderScopeArchive(req, res, 'cancelled', false)
   );
 
   // --- PHONEPE PAYMENT GATEWAY APIS (OFFICIAL PG v1 STANDARD CHECKOUT) ---
@@ -5557,6 +5807,23 @@ Current User Query: ${message}`;
       ? Math.floor(maxUsesRaw)
       : undefined;
 
+    const applicableRestaurantIds = Array.isArray(raw?.applicableRestaurantIds)
+      ? raw.applicableRestaurantIds.map((id: any) => String(id).trim()).filter(Boolean)
+      : Array.isArray(existing?.applicableRestaurantIds)
+      ? existing.applicableRestaurantIds
+      : [];
+    const applicableFoodIds = Array.isArray(raw?.applicableFoodIds)
+      ? raw.applicableFoodIds.map((id: any) => String(id).trim()).filter(Boolean)
+      : Array.isArray(existing?.applicableFoodIds)
+      ? existing.applicableFoodIds
+      : [];
+    const rawScope = raw?.offerScope ?? existing?.offerScope;
+    const offerScope = rawScope === 'food' || applicableFoodIds.length > 0
+      ? 'food'
+      : rawScope === 'restaurant' || applicableRestaurantIds.length > 0
+      ? 'restaurant'
+      : 'all';
+
     return {
       code,
       name: String(raw?.name ?? existing?.name ?? code).trim() || code,
@@ -5569,14 +5836,112 @@ Current User Query: ${message}`;
       ...(raw?.expiryDate || existing?.expiryDate ? { expiryDate: String(raw?.expiryDate ?? existing?.expiryDate).trim() } : {}),
       ...(maxUses ? { maxUses } : {}),
       usedCount: Number(raw?.usedCount ?? existing?.usedCount ?? 0),
-      applicableRestaurantIds: Array.isArray(raw?.applicableRestaurantIds)
-        ? raw.applicableRestaurantIds.map((id: any) => String(id).trim()).filter(Boolean)
-        : Array.isArray(existing?.applicableRestaurantIds)
-        ? existing.applicableRestaurantIds
-        : [],
+      offerScope,
+      applicableRestaurantIds,
+      applicableFoodIds,
       isActive: raw?.isActive !== undefined ? Boolean(raw.isActive) : (existing?.isActive !== false),
       updatedAt: new Date().toISOString()
     };
+  }
+
+  function isServerCouponCurrentlyLive(coupon: any, now = Date.now()): boolean {
+    if (!coupon || coupon.isActive === false) return false;
+    if (coupon.startDate) {
+      const startTs = new Date(`${coupon.startDate}T00:00:00`).getTime();
+      if (!isNaN(startTs) && now < startTs) return false;
+    }
+    if (coupon.expiryDate) {
+      const expTs = new Date(`${coupon.expiryDate}T23:59:59`).getTime();
+      if (!isNaN(expTs) && now > expTs) return false;
+    }
+    if (typeof coupon.maxUses === 'number' && coupon.maxUses > 0 && Number(coupon.usedCount || 0) >= coupon.maxUses) {
+      return false;
+    }
+    return true;
+  }
+
+  function validateServerOfferCoupon(
+    coupons: any[],
+    code: string,
+    opts: { subtotal: number; restaurantId?: string; foodIds?: string[]; items?: any[]; catalogMap?: Map<string, any> }
+  ): { valid: boolean; status?: number; message?: string; coupon?: any; discountAmount?: number } {
+    const cleanCode = String(code || '').trim().toUpperCase();
+    if (!cleanCode) return { valid: false, status: 400, message: 'Offer code is required.' };
+    const coupon = (Array.isArray(coupons) ? coupons : []).find(
+      (c: any) => String(c?.code || '').toUpperCase() === cleanCode
+    );
+    if (!coupon) {
+      return { valid: false, status: 404, message: 'Invalid or unavailable offer code.' };
+    }
+    if (coupon.isActive === false) {
+      return { valid: false, status: 400, message: 'This offer is currently inactive.' };
+    }
+    const now = Date.now();
+    if (coupon.startDate) {
+      const startTs = new Date(`${coupon.startDate}T00:00:00`).getTime();
+      if (!isNaN(startTs) && now < startTs) {
+        return { valid: false, status: 400, message: `Offer ${coupon.code} starts on ${coupon.startDate}.` };
+      }
+    }
+    if (coupon.expiryDate) {
+      const expTs = new Date(`${coupon.expiryDate}T23:59:59`).getTime();
+      if (!isNaN(expTs) && now > expTs) {
+        return { valid: false, status: 400, message: `Offer ${coupon.code} expired on ${coupon.expiryDate}.` };
+      }
+    }
+    if (typeof coupon.maxUses === 'number' && coupon.maxUses > 0 && Number(coupon.usedCount || 0) >= coupon.maxUses) {
+      return { valid: false, status: 400, message: `Offer ${coupon.code} has reached its usage limit.` };
+    }
+    if (Array.isArray(coupon.applicableRestaurantIds) && coupon.applicableRestaurantIds.length > 0 && opts.restaurantId) {
+      if (!coupon.applicableRestaurantIds.map(String).includes(String(opts.restaurantId))) {
+        return { valid: false, status: 400, message: `Offer ${coupon.code} is not valid for the selected restaurant.` };
+      }
+    }
+
+    const numericSubtotal = Math.max(0, Number(opts.subtotal) || 0);
+    if (numericSubtotal < Number(coupon.minOrder || 0)) {
+      return { valid: false, status: 400, message: `Minimum order requirement is ₹${coupon.minOrder}.` };
+    }
+
+    const foodScopeIds = Array.isArray(coupon.applicableFoodIds)
+      ? coupon.applicableFoodIds.map(String).filter(Boolean)
+      : [];
+    let discountBasis = numericSubtotal;
+    if (foodScopeIds.length > 0) {
+      const foodScopeSet = new Set(foodScopeIds);
+      const suppliedFoodIds = (opts.foodIds || []).map(String).filter(Boolean);
+      if (suppliedFoodIds.length > 0 && !suppliedFoodIds.some((id) => foodScopeSet.has(id))) {
+        return { valid: false, status: 400, message: `Offer ${coupon.code} applies only to selected dishes.` };
+      }
+      if (Array.isArray(opts.items) && opts.items.length > 0) {
+        let matchedSub = 0;
+        for (const item of opts.items) {
+          const fid = String(item?.foodItem?.id || item?.id || '').trim();
+          if (fid && foodScopeSet.has(fid)) {
+            const dish = opts.catalogMap?.get(fid);
+            const baseP = dish
+              ? (dish.discountPrice && dish.discountPrice < dish.price ? Number(dish.discountPrice) : Number(dish.price))
+              : Number(item?.foodItem?.discountPrice && item.foodItem.discountPrice < item.foodItem.price ? item.foodItem.discountPrice : (item?.foodItem?.price ?? item?.price ?? 0));
+            const qty = Math.max(1, Math.floor(Number(item?.quantity || 1)));
+            matchedSub += baseP * qty;
+          }
+        }
+        if (matchedSub <= 0) {
+          return { valid: false, status: 400, message: `Offer ${coupon.code} applies only to selected dishes.` };
+        }
+        discountBasis = Math.min(numericSubtotal, matchedSub);
+      }
+    }
+
+    let discountAmount = coupon.discountType === 'flat'
+      ? Number(coupon.value || 0)
+      : Math.round(discountBasis * (Number(coupon.value || 0) / 100));
+    if (typeof coupon.maxDiscount === 'number' && coupon.maxDiscount > 0) {
+      discountAmount = Math.min(discountAmount, coupon.maxDiscount);
+    }
+    discountAmount = Math.max(0, Math.min(discountBasis, discountAmount));
+
+    return { valid: true, coupon, discountAmount };
   }
 
   app.get("/api/coupons", async (req, res) => {
@@ -5588,59 +5953,24 @@ Current User Query: ${message}`;
     if (isAdminCaller) {
       return res.json({ success: true, coupons });
     }
-    const visible = coupons.filter((c: any) => c && c.isActive !== false);
+    const visible = coupons.filter((c: any) => isServerCouponCurrentlyLive(c));
     return res.json({ success: true, coupons: visible });
   });
 
   app.post("/api/coupons/validate", async (req, res) => {
-    const { code, subtotal = 0, restaurantId } = req.body || {};
-    const cleanCode = String(code || '').trim().toUpperCase();
-    if (!cleanCode) {
-      return res.status(400).json({ success: false, message: 'Coupon code is required.' });
-    }
+    const { code, subtotal = 0, restaurantId, foodIds, items } = req.body || {};
     const coupons = await getActiveCoupons();
-    const coupon = coupons.find((c: any) => String(c?.code || '').toUpperCase() === cleanCode);
-    if (!coupon) {
-      return res.status(404).json({ success: false, message: 'Invalid or unavailable promotional code.' });
+    const result = validateServerOfferCoupon(coupons, code, {
+      subtotal: Number(subtotal) || 0,
+      restaurantId: restaurantId ? String(restaurantId) : undefined,
+      foodIds: Array.isArray(foodIds) ? foodIds : undefined,
+      items: Array.isArray(items) ? items : undefined,
+      catalogMap: serverDishes,
+    });
+    if (!result.valid) {
+      return res.status(result.status || 400).json({ success: false, message: result.message });
     }
-    if (coupon.isActive === false) {
-      return res.status(400).json({ success: false, message: 'This promotional code is currently paused.' });
-    }
-    const now = Date.now();
-    if (coupon.startDate) {
-      const startTs = new Date(`${coupon.startDate}T00:00:00`).getTime();
-      if (!isNaN(startTs) && now < startTs) {
-        return res.status(400).json({ success: false, message: `Promo code ${coupon.code} starts on ${coupon.startDate}.` });
-      }
-    }
-    if (coupon.expiryDate) {
-      const expTs = new Date(`${coupon.expiryDate}T23:59:59`).getTime();
-      if (!isNaN(expTs) && now > expTs) {
-        return res.status(400).json({ success: false, message: `Promo code ${coupon.code} expired on ${coupon.expiryDate}.` });
-      }
-    }
-    if (typeof coupon.maxUses === 'number' && coupon.maxUses > 0 && Number(coupon.usedCount || 0) >= coupon.maxUses) {
-      return res.status(400).json({ success: false, message: `Promo code ${coupon.code} has reached its usage limit.` });
-    }
-    if (Array.isArray(coupon.applicableRestaurantIds) && coupon.applicableRestaurantIds.length > 0 && restaurantId) {
-      if (!coupon.applicableRestaurantIds.includes(String(restaurantId))) {
-        return res.status(400).json({ success: false, message: `Promo code ${coupon.code} is not valid for the selected restaurant.` });
-      }
-    }
-    const numericSubtotal = Math.max(0, Number(subtotal) || 0);
-    if (numericSubtotal < Number(coupon.minOrder || 0)) {
-      return res.status(400).json({ success: false, message: `Minimum order requirement is ₹${coupon.minOrder}.` });
-    }
-
-    let discountAmount = coupon.discountType === 'flat'
-      ? Number(coupon.value || 0)
-      : Math.round(numericSubtotal * (Number(coupon.value || 0) / 100));
-    if (typeof coupon.maxDiscount === 'number' && coupon.maxDiscount > 0) {
-      discountAmount = Math.min(discountAmount, coupon.maxDiscount);
-    }
-    discountAmount = Math.max(0, Math.min(numericSubtotal, discountAmount));
-
-    return res.json({ success: true, coupon, discountAmount });
+    return res.json({ success: true, coupon: result.coupon, discountAmount: result.discountAmount });
   });
 
   app.post("/api/admin/coupons", requireAdminAuth, async (req, res) => {

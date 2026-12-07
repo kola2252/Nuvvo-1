@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { ChevronLeft, ChevronRight, Play, Pause, ExternalLink, Ticket, Sparkles, MapPin } from 'lucide-react';
+import { ExternalLink, Ticket, Sparkles, MapPin } from 'lucide-react';
 import { Banner } from '../types';
 import { useApp } from '../context/AppContext';
 import { LazyImage } from './LazyImage';
@@ -25,7 +25,6 @@ export function useBannerActions({
   const { addAuditLog, applyCouponCode, restaurants } = useApp();
 
   const handleBannerClick = (banner: Banner) => {
-    // Add audit log for banner click safely
     if (addAuditLog) {
       addAuditLog(
         'Banner Slider Interaction',
@@ -45,7 +44,6 @@ export function useBannerActions({
         if (foundRest) {
           if (setSelectedRestaurant) {
             setSelectedRestaurant(foundRest);
-            // Smooth scroll to restaurant spotlight section
             setTimeout(() => {
               window.scrollTo({ top: 300, behavior: 'smooth' });
             }, 150);
@@ -80,7 +78,7 @@ export function useBannerActions({
         if (banner.actionValue && applyCouponCode) {
           const res = applyCouponCode(banner.actionValue);
           if (setVoiceToast) {
-            setVoiceToast(`${res.success ? '🎉 Promo Activated' : '⚠️ Promo Alert'} - ${res.message}`);
+            setVoiceToast(`${res.success ? 'Promo Activated' : 'Promo Alert'} - ${res.message}`);
             setTimeout(() => setVoiceToast(null), 4000);
           }
         }
@@ -107,14 +105,14 @@ export function useBannerActions({
           if (setLocalSearch) setLocalSearch('free delivery');
           if (setSelectedCategory) setSelectedCategory(null);
           if (setVoiceToast) {
-            setVoiceToast('🚚 Displaying all Free Delivery eligible joints!');
+            setVoiceToast('Displaying all Free Delivery eligible kitchens.');
             setTimeout(() => setVoiceToast(null), 3000);
           }
         } else if (banner.actionValue === 'top_rated') {
           if (setLocalSearch) setLocalSearch('');
           if (setHighRated) setHighRated(true);
           if (setVoiceToast) {
-            setVoiceToast('🏆 Displaying Chirala\'s five-star gourmet partners.');
+            setVoiceToast('Displaying top-rated gourmet partners.');
             setTimeout(() => setVoiceToast(null), 3000);
           }
         }
@@ -129,16 +127,12 @@ export function useBannerActions({
   return { handleBannerClick };
 }
 
-
-// 2. REUSABLE BANNER SLIDER COMPONENT
+// 2. REUSABLE MANUAL SWIPE BANNER SLIDER COMPONENT (No auto-scroll, no arrow buttons, no visible scrollbars)
 interface BannerSliderProps {
   banners: Banner[];
   onBannerClick?: (banner: Banner) => void;
-  autoPlay?: boolean;
-  autoPlayInterval?: number;
   className?: string;
   heightClass?: string;
-  showControls?: boolean;
   showDots?: boolean;
   title?: string;
 }
@@ -146,19 +140,15 @@ interface BannerSliderProps {
 export function BannerSlider({
   banners,
   onBannerClick,
-  autoPlay = true,
-  autoPlayInterval = 6000,
   className = '',
   heightClass = 'h-40 sm:h-44',
-  showControls = true,
   showDots = true,
   title
 }: BannerSliderProps) {
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [isPaused, setIsPaused] = useState(false);
-  const touchStartX = useRef<number | null>(null);
+  const pointerStartX = useRef<number | null>(null);
+  const didDragRef = useRef<boolean>(false);
 
-  // Filter only active & currently scheduled banners
   const liveBanners = useMemo(() => {
     const todayStr = new Date().toISOString().split('T')[0];
     return (banners || []).filter(b => {
@@ -169,50 +159,69 @@ export function BannerSlider({
     });
   }, [banners]);
 
-  // Handle auto-play cycle
   useEffect(() => {
-    if (!autoPlay || isPaused || liveBanners.length <= 1) return;
-
-    const interval = setInterval(() => {
-      setCurrentIndex(prev => (prev + 1) % liveBanners.length);
-    }, autoPlayInterval);
-
-    return () => clearInterval(interval);
-  }, [autoPlay, isPaused, liveBanners.length, autoPlayInterval]);
+    if (currentIndex >= liveBanners.length && liveBanners.length > 0) {
+      setCurrentIndex(0);
+    }
+  }, [currentIndex, liveBanners.length]);
 
   if (liveBanners.length === 0) {
     return null;
   }
 
   const navigatePrev = () => {
+    if (liveBanners.length <= 1) return;
     setCurrentIndex(prev => (prev - 1 + liveBanners.length) % liveBanners.length);
   };
 
   const navigateNext = () => {
+    if (liveBanners.length <= 1) return;
     setCurrentIndex(prev => (prev + 1) % liveBanners.length);
   };
 
-  // Touch Swipe gestures implementation
   const handleTouchStart = (e: React.TouchEvent) => {
-    touchStartX.current = e.touches[0].clientX;
+    pointerStartX.current = e.touches[0].clientX;
+    didDragRef.current = false;
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartX.current === null) return;
+    if (pointerStartX.current === null) return;
     const touchEndX = e.changedTouches[0].clientX;
-    const diff = touchStartX.current - touchEndX;
-
-    if (diff > 50) {
-      // Swiped Left - show next item
-      navigateNext();
-    } else if (diff < -50) {
-      // Swiped Right - show prev item
-      navigatePrev();
+    const diff = pointerStartX.current - touchEndX;
+    if (Math.abs(diff) > 40) {
+      didDragRef.current = true;
+      if (diff > 0) navigateNext();
+      else navigatePrev();
     }
-    touchStartX.current = null;
+    pointerStartX.current = null;
   };
 
-  const activeBanner = liveBanners[currentIndex];
+  const handleMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    pointerStartX.current = e.clientX;
+    didDragRef.current = false;
+  };
+
+  const handleMouseUp = (e: React.MouseEvent) => {
+    if (pointerStartX.current === null) return;
+    const diff = pointerStartX.current - e.clientX;
+    if (Math.abs(diff) > 40) {
+      didDragRef.current = true;
+      if (diff > 0) navigateNext();
+      else navigatePrev();
+    }
+    pointerStartX.current = null;
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      navigateNext();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      navigatePrev();
+    }
+  };
 
   const getActionBadge = (b: Banner) => {
     switch (b.actionType) {
@@ -229,22 +238,28 @@ export function BannerSlider({
   };
 
   return (
-    <div 
+    <div
       className={`relative w-full ${className}`}
-      onMouseEnter={() => setIsPaused(true)}
-      onMouseLeave={() => setIsPaused(false)}
+      onKeyDown={handleKeyDown}
+      tabIndex={0}
+      role="region"
+      aria-label={title || 'Promotional banners'}
     >
       {title && (
         <h4 className="text-xs font-black uppercase tracking-widest text-zinc-400 dark:text-zinc-500 font-mono mb-3 flex items-center gap-1.5">
-          ✨ {title}
+          {title}
         </h4>
       )}
 
-      {/* Main viewport with animations and swipe support */}
-      <div 
-        className={`relative w-full ${heightClass} overflow-hidden rounded-3xl shadow-md border border-slate-100/50 dark:border-zinc-800 transition-all`}
+      <div
+        className={`relative w-full ${heightClass} overflow-hidden rounded-3xl shadow-md border border-slate-100/50 dark:border-zinc-800 transition-all cursor-grab active:cursor-grabbing`}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
+        onMouseDown={handleMouseDown}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={() => {
+          pointerStartX.current = null;
+        }}
       >
         {liveBanners.map((banner, index) => {
           const isActive = index === currentIndex;
@@ -255,12 +270,17 @@ export function BannerSlider({
           return (
             <div
               key={banner.id || index}
-              onClick={() => onBannerClick?.(banner)}
-              className={`absolute inset-0 w-full h-full p-6 text-white flex flex-col justify-between transition-all duration-700 ease-in-out cursor-pointer select-none ${
+              onClick={() => {
+                if (didDragRef.current) {
+                  didDragRef.current = false;
+                  return;
+                }
+                onBannerClick?.(banner);
+              }}
+              className={`absolute inset-0 w-full h-full p-6 text-white flex flex-col justify-between transition-all duration-300 ease-out cursor-pointer select-none ${
                 isActive ? 'opacity-100 translate-x-0 pointer-events-auto' : 'opacity-0 translate-x-8 pointer-events-none'
               } ${banner.color || 'bg-gradient-to-r from-zinc-800 to-zinc-900'}`}
             >
-              {/* Lazy loaded background photo */}
               {hasImage && (
                 <>
                   <LazyImage
@@ -268,14 +288,12 @@ export function BannerSlider({
                     referrerPolicy="no-referrer"
                     alt={banner.title}
                     parentClassName="absolute inset-0 w-full h-full"
-                    className="absolute inset-0 w-full h-full object-cover transition-transform duration-1000 scale-100 hover:scale-105 pointer-events-none opacity-30"
+                    className="absolute inset-0 w-full h-full object-cover transition-transform duration-500 scale-100 hover:scale-105 pointer-events-none opacity-30"
                   />
-                  {/* Subtle dark backdrop overlay to ensure pristine contrast for overlay typography */}
                   <div className="absolute inset-0 bg-black/55 hover:bg-black/50 transition-colors pointer-events-none" />
                 </>
               )}
 
-              {/* Top Row: Type sub-badge and discount state label */}
               <div className="relative z-10 flex justify-between items-start gap-4">
                 <span className={`text-[9px] font-black uppercase tracking-widest px-3 py-1 rounded-full flex items-center gap-1.5 ${badge.style}`}>
                   <BadgeIcon className="w-3 h-3" />
@@ -283,13 +301,12 @@ export function BannerSlider({
                 </span>
 
                 {banner.discount && (
-                  <span className="text-[10px] bg-red-600 text-white font-extrabold px-2.5 py-1 rounded-lg uppercase tracking-wider shadow-sm animate-pulse">
+                  <span className="text-[10px] bg-red-600 text-white font-extrabold px-2.5 py-1 rounded-lg uppercase tracking-wider shadow-sm">
                     {banner.discount}
                   </span>
                 )}
               </div>
 
-              {/* Middle Row: Campaign Details */}
               <div className="relative z-10 flex-1 flex flex-col justify-center mt-3 max-w-sm sm:max-w-md">
                 <h3 className="text-base sm:text-lg font-black tracking-tight leading-snug drop-shadow-sm line-clamp-1">
                   {banner.title}
@@ -299,7 +316,6 @@ export function BannerSlider({
                 </p>
               </div>
 
-              {/* Bottom Row: Call-to-action details */}
               <div className="relative z-10 flex items-center justify-between border-t border-white/10 pt-3 mt-2">
                 <div className="flex items-center gap-2">
                   {banner.couponCode ? (
@@ -308,7 +324,7 @@ export function BannerSlider({
                     </span>
                   ) : (
                     <span className="text-[10px] font-extrabold uppercase tracking-widest text-orange-200 hover:text-white transition flex items-center gap-1">
-                      {banner.actionType === 'restaurant' ? 'Order cuisine menu' : banner.actionType === 'category' ? `Explore ${banner.actionValue}` : 'Collect voucher'} ➔
+                      {banner.actionType === 'restaurant' ? 'Order cuisine menu' : banner.actionType === 'category' ? `Explore ${banner.actionValue}` : 'Collect voucher'}
                     </span>
                   )}
                   {banner.expiryDate && (
@@ -322,9 +338,8 @@ export function BannerSlider({
                   {banner.actionType === 'external' && (
                     <ExternalLink className="w-4 h-4 text-white/70" />
                   )}
-                  
-                  {/* Action prompt button */}
-                  <span className="bg-white text-zinc-950 font-black text-[9px] uppercase px-3.5 py-1.5 rounded-xl transition-all shadow-sm hover:scale-105 active:scale-95">
+
+                  <span className="bg-white text-zinc-950 font-black text-[9px] uppercase px-3.5 py-1.5 rounded-xl transition-all shadow-sm">
                     {banner.actionType === 'coupon' || banner.actionType === 'offer' ? 'Apply Offer' : 'Claim Deal'}
                   </span>
                 </div>
@@ -334,53 +349,8 @@ export function BannerSlider({
         })}
       </div>
 
-      {/* Floating Left/Right navigation triggers */}
-      {showControls && liveBanners.length > 1 && (
-        <>
-          <button
-            type="button"
-            onClick={navigatePrev}
-            className="absolute left-3 top-1/2 -translate-y-1/2 bg-black/40 hover:bg-black/60 text-white p-2.5 rounded-full border border-white/10 backdrop-blur transition hidden md:block cursor-pointer active:scale-90"
-            aria-label="Previous Slide"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={navigateNext}
-            className="absolute right-3 top-1/2 -translate-y-1/2 bg-black/40 hover:bg-black/60 text-white p-2.5 rounded-full border border-white/10 backdrop-blur transition hidden md:block cursor-pointer active:scale-90"
-            aria-label="Next Slide"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
-        </>
-      )}
-
-      {/* Pause/Play controller & Position indicators dot bar */}
-      <div className="flex justify-between items-center mt-3 px-1">
-        {/* Play/Pause state */}
-        {autoPlay && liveBanners.length > 1 && (
-          <button
-            type="button"
-            onClick={() => setIsPaused(!isPaused)}
-            className="p-1 px-2 text-zinc-400 hover:text-zinc-650 dark:hover:text-white transition flex items-center gap-1 cursor-pointer"
-          >
-            {isPaused ? (
-              <>
-                <Play className="w-3 h-3 text-emerald-500 fill-emerald-500" />
-                <span className="text-[9px] font-bold font-mono tracking-wider uppercase">Auto-Paused</span>
-              </>
-            ) : (
-              <>
-                <Pause className="w-3 h-3 text-orange-500 fill-orange-505" />
-                <span className="text-[9px] font-bold font-mono tracking-wider uppercase">Auto-Cycling</span>
-              </>
-            )}
-          </button>
-        )}
-
-        {/* Dynamic Indicator dots */}
-        {showDots && liveBanners.length > 1 && (
+      {showDots && liveBanners.length > 1 && (
+        <div className="flex justify-end items-center mt-3 px-1">
           <div className="flex gap-1.5 ml-auto">
             {liveBanners.map((_, dotIdx) => (
               <button
@@ -388,14 +358,14 @@ export function BannerSlider({
                 type="button"
                 onClick={() => setCurrentIndex(dotIdx)}
                 className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
-                  dotIdx === currentIndex ? 'w-5 bg-orange-500' : 'w-1.5 bg-slate-200 dark:bg-zinc-800 hover:bg-orange-350'
+                  dotIdx === currentIndex ? 'w-5 bg-orange-500' : 'w-1.5 bg-slate-200 dark:bg-zinc-800 hover:bg-orange-300'
                 }`}
                 aria-label={`Go to slide ${dotIdx + 1}`}
               />
             ))}
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }
