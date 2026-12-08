@@ -1,10 +1,11 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { Home as HomeIcon, ShoppingBag, Clock, User, Building } from 'lucide-react';
 import { motion } from 'motion/react';
+import { ESSENTIAL_BOTTOM_NAV_ITEMS, normalizeAppLayoutConfig } from '../utils/appLayoutCustomizer';
 
 export default function BottomNav() {
-  const { currentPage, setCurrentPage, cart, language } = useApp();
+  const { currentPage, setCurrentPage, cart, language, publishedAppLayout } = useApp();
   const navRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -67,45 +68,66 @@ export default function BottomNav() {
     return enMap[key] || key;
   };
 
-  // Active bottom navigation items: Home, Cart, Orders, Settings, Franchise
-  const fullNavItems = [
-    {
-      id: 'home',
-      target: 'home',
-      label: getNavLabel('home'),
-      icon: HomeIcon,
-      title: getNavLabel('home'),
-    },
-    {
-      id: 'cart',
-      target: 'cart',
-      label: getNavLabel('cart'),
-      icon: ShoppingBag,
-      badge: totalCartCount,
-      title: getNavLabel('cart'),
-    },
-    {
-      id: 'orders',
-      target: 'orders',
-      label: getNavLabel('orders'),
-      icon: Clock,
-      title: getNavLabel('orders'),
-    },
-    {
-      id: 'account',
-      target: 'account',
-      label: getNavLabel('settings'),
-      icon: User,
-      title: getNavLabel('settings'),
-    },
-    {
-      id: 'franchise',
-      target: 'franchise',
-      label: getNavLabel('franchise'),
-      icon: Building,
-      title: getNavLabel('franchise'),
-    },
-  ];
+  // Active bottom navigation items ordered & filtered by published App Customizer layout
+  const fullNavItems = useMemo(() => {
+    type NavDef = {
+      id: 'home' | 'cart' | 'orders' | 'account' | 'franchise';
+      target: string;
+      label: string;
+      icon: typeof HomeIcon;
+      badge?: number;
+      title: string;
+    };
+    const itemById: Record<NavDef['id'], NavDef> = {
+      home: {
+        id: 'home',
+        target: 'home',
+        label: getNavLabel('home'),
+        icon: HomeIcon,
+        title: getNavLabel('home'),
+      },
+      cart: {
+        id: 'cart',
+        target: 'cart',
+        label: getNavLabel('cart'),
+        icon: ShoppingBag,
+        badge: totalCartCount,
+        title: getNavLabel('cart'),
+      },
+      orders: {
+        id: 'orders',
+        target: 'orders',
+        label: getNavLabel('orders'),
+        icon: Clock,
+        title: getNavLabel('orders'),
+      },
+      account: {
+        id: 'account',
+        target: 'account',
+        label: getNavLabel('settings'),
+        icon: User,
+        title: getNavLabel('settings'),
+      },
+      franchise: {
+        id: 'franchise',
+        target: 'franchise',
+        label: getNavLabel('franchise'),
+        icon: Building,
+        title: getNavLabel('franchise'),
+      },
+    };
+
+    const normalizedLayout = normalizeAppLayoutConfig(publishedAppLayout);
+    const ordered: NavDef[] = [];
+    for (const navCfg of normalizedLayout.bottomNav) {
+      const def = itemById[navCfg.id];
+      if (!def) continue;
+      const isEssential = ESSENTIAL_BOTTOM_NAV_ITEMS.has(navCfg.id);
+      if (!isEssential && navCfg.visible === false) continue;
+      ordered.push(def);
+    }
+    return ordered.length > 0 ? ordered : [itemById.home, itemById.cart, itemById.orders, itemById.account, itemById.franchise];
+  }, [publishedAppLayout, totalCartCount, language]);
 
   return (
     <nav

@@ -481,10 +481,10 @@ export default function CartScreen() {
   if (cart.length === 0) {
     return (
       <motion.div 
-        initial={{ opacity: 0, x: 35 }}
-        animate={{ opacity: 1, x: 0 }}
-        transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-        className="min-h-screen bg-slate-50 dark:bg-zinc-950 flex flex-col items-center justify-center p-6 text-center pb-24 duration-300"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.25 }}
+        className="nuvvo-checkout-empty bg-slate-50 dark:bg-zinc-950 flex flex-col items-center justify-center p-6 text-center duration-300"
       >
         <div className="w-24 h-24 rounded-full bg-black p-1 border border-amber-500/40 shadow-2xl flex items-center justify-center mb-4">
           <img src="/nuvvo-logo.png" alt="Nuvvo Logo" className="w-full h-full rounded-full object-contain" referrerPolicy="no-referrer" />
@@ -531,15 +531,15 @@ export default function CartScreen() {
 
   return (
     <motion.div 
-      initial={{ opacity: 0, x: 35 }}
-      animate={{ opacity: 1, x: 0 }}
-      transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-      className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-[calc(var(--nuvvo-bottom-nav-height,68px)+44px)] transition-colors duration-300"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.25 }}
+      className="nuvvo-checkout-viewport bg-slate-50 dark:bg-zinc-950 transition-colors duration-300"
     >
       
       {/* Header */}
-      <div className="sticky top-0 bg-white dark:bg-zinc-900 border-b border-slate-100 dark:border-zinc-800 p-4 z-10 flex items-center justify-between">
-        <div className="flex items-center gap-2">
+      <div className="nuvvo-checkout-header bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
             onClick={pageHistory.length > 1 ? goBack : closePage}
             className="p-1.5 bg-slate-150 dark:bg-zinc-800 hover:bg-slate-250 dark:hover:bg-zinc-700 rounded-full text-zinc-700 dark:text-zinc-300 transition-all cursor-pointer active:scale-95 flex items-center justify-center shrink-0"
@@ -559,9 +559,9 @@ export default function CartScreen() {
           <div className="w-8 h-8 rounded-full bg-black p-0.5 border border-amber-500/30 shrink-0 flex items-center justify-center shadow-xs">
             <img src="/nuvvo-logo.png" alt="Nuvvo Logo" className="w-full h-full rounded-full object-contain" referrerPolicy="no-referrer" />
           </div>
-          <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-50 tracking-tight ml-1">Shopping Checkout</h2>
+          <h2 className="text-base sm:text-lg font-bold text-zinc-900 dark:text-zinc-50 tracking-tight ml-0.5 truncate">Shopping Checkout</h2>
         </div>
-        <span className="text-xs font-mono font-bold text-zinc-400">Secure AES Endpoint</span>
+        <span className="text-[10px] sm:text-xs font-mono font-bold text-zinc-400 shrink-0 whitespace-nowrap">Secure AES Endpoint</span>
       </div>
 
       <div className="p-4 sm:p-6 lg:p-8 max-w-4xl mx-auto space-y-4">
@@ -1226,14 +1226,14 @@ export default function CartScreen() {
           <div 
             id="open-payment-screen-card"
             onClick={() => setCheckoutStep('payment')}
-            className="p-3.5 bg-slate-50 dark:bg-zinc-850 hover:bg-slate-100 dark:hover:bg-zinc-800/90 rounded-2xl border border-slate-200/80 dark:border-zinc-750 flex items-center justify-between cursor-pointer transition group"
+            className="p-3.5 bg-slate-50 dark:bg-zinc-850 hover:bg-slate-100 dark:hover:bg-zinc-800/90 rounded-2xl border border-slate-200/80 dark:border-zinc-750 flex items-center justify-between gap-2.5 cursor-pointer transition group"
           >
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-orange-500/10 text-orange-600 dark:text-orange-400 flex items-center justify-center font-black text-lg">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="w-10 h-10 rounded-xl bg-orange-500/10 text-orange-600 dark:text-orange-400 flex items-center justify-center font-black text-lg shrink-0">
                 {paymentMethod === 'Credit Card' ? '💳' : paymentMethod === 'Wallet' ? '👛' : paymentMethod === 'COD' ? '🤝' : '📱'}
               </div>
-              <div className="text-left">
-                <div className="flex items-center gap-1.5">
+              <div className="text-left min-w-0 flex-1">
+                <div className="flex items-center flex-wrap gap-1.5">
                   <h4 className="text-xs font-black text-zinc-900 dark:text-zinc-100">
                     {paymentMethod === 'Credit Card' 
                       ? 'Credit / Debit Card' 
@@ -1243,11 +1243,11 @@ export default function CartScreen() {
                       ? 'Cash / QR on Delivery' 
                       : 'UPI (Google Pay / PhonePe / QR)'}
                   </h4>
-                  <span className="text-[8px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-1.5 py-0.2 rounded font-mono font-bold">
+                  <span className="text-[8px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-1.5 py-0.2 rounded font-mono font-bold shrink-0">
                     Secure
                   </span>
                 </div>
-                <p className="text-[10px] text-zinc-400 mt-0.5">
+                <p className="text-[10px] text-zinc-400 mt-0.5 leading-snug">
                   {lastPaymentDetails?.maskedInfo 
                     ? `Selected: ${lastPaymentDetails.maskedInfo}` 
                     : 'Tap to customize UPI apps, card details, or wallet balance'}
@@ -1255,7 +1255,7 @@ export default function CartScreen() {
               </div>
             </div>
 
-            <ChevronRight className="w-4 h-4 text-zinc-400 group-hover:translate-x-0.5 transition-transform" />
+            <ChevronRight className="w-4 h-4 text-zinc-400 group-hover:translate-x-0.5 transition-transform shrink-0" />
           </div>
         </div>
 
@@ -1377,7 +1377,7 @@ export default function CartScreen() {
         )}
 
         {/* PRIMARY CHECKOUT ACTIONS */}
-        <div className="space-y-2.5 mt-4">
+        <div className="nuvvo-checkout-actions space-y-3 mt-4 pb-2">
           {storePaymentSettings?.enableCod !== false && paymentMethod === 'COD' && (
             <button
               id="confirm-order-direct-cod-btn"
@@ -1398,7 +1398,7 @@ export default function CartScreen() {
                   paymentStatus: 'pending',
                 });
               }}
-              className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-4 rounded-3xl font-black transition-all shadow-xl shadow-emerald-600/20 flex items-center justify-center gap-2 active:scale-[0.98] cursor-pointer"
+              className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-3.5 sm:py-4 px-4 rounded-3xl text-sm sm:text-base font-black transition-all shadow-xl shadow-emerald-600/20 flex items-center justify-center gap-2 active:scale-[0.98] cursor-pointer text-center leading-snug"
             >
               {isConfirmingOrder ? (
                 <>
@@ -1453,14 +1453,14 @@ export default function CartScreen() {
               if (!waCheck.valid) return;
               setCheckoutStep('payment');
             }}
-            className="w-full bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 disabled:opacity-50 disabled:cursor-not-allowed text-white py-4 rounded-3xl font-extrabold transition-all shadow-xl shadow-orange-500/10 flex items-center justify-center gap-2 active:scale-[0.98] cursor-pointer group"
+            className="w-full bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 disabled:opacity-50 disabled:cursor-not-allowed text-white py-3.5 sm:py-4 px-4 rounded-3xl text-sm sm:text-base font-extrabold transition-all shadow-xl shadow-orange-500/10 flex items-center justify-center gap-2 active:scale-[0.98] cursor-pointer group text-center leading-snug"
           >
             <span>
               {storePaymentSettings?.enableCod !== false && paymentMethod === 'COD'
                 ? `Choose UPI / Online Payment • ₹${finalAmount}`
                 : `Proceed to Confirm Order • ₹${finalAmount}`}
             </span>
-            <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
+            <ArrowRight className="w-5 h-5 shrink-0 group-hover:translate-x-1 transition-transform" />
           </button>
         </div>
 
@@ -1468,8 +1468,8 @@ export default function CartScreen() {
 
       {/* DIALOG FOR AVAILABLE ADMIN OFFERS */}
       {showCouponsDialog && (
-        <div className="fixed inset-0 bg-zinc-950/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-zinc-900 w-full max-w-sm rounded-3xl p-5 border shadow-xl max-h-[70vh] flex flex-col">
+        <div className="nuvvo-checkout-modal-backdrop fixed inset-0 bg-zinc-950/60 backdrop-blur-xs z-50 flex items-center justify-center">
+          <div className="nuvvo-checkout-modal-card bg-white dark:bg-zinc-900 w-full max-w-sm rounded-3xl p-5 border shadow-xl flex flex-col">
             <div className="flex justify-between items-center mb-3">
               <h3 className="font-black text-sm text-zinc-900 dark:text-zinc-50">Available Offers</h3>
               <button onClick={() => setShowCouponsDialog(false)} className="text-zinc-400 hover:text-zinc-800 text-xs font-bold cursor-pointer">Close</button>

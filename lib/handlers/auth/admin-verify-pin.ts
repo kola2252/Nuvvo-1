@@ -8,7 +8,7 @@
  */
 
 import {
-  isAuthorizedAdminAccountPhone,
+  isAuthorizedAdminAccountPhoneAsync,
   isMasterAdminPhone,
   maskAdminPhoneDisplay,
   normalizePhone,
@@ -45,10 +45,10 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    if (!isAuthorizedAdminAccountPhone(cleanPhone)) {
+    if (!(await isAuthorizedAdminAccountPhoneAsync(cleanPhone))) {
       return sendJsonResponse(res, 403, {
         success: false,
-        error: "Access Denied: This mobile number is not authorized for administrative access."
+        error: "Access Denied: This mobile number is not authorized or its operator access was revoked."
       });
     }
 

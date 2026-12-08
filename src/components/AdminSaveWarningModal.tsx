@@ -198,6 +198,8 @@ export const AdminSaveAlertBanner: React.FC = () => {
 
   if (!adminSaveAlert) return null;
 
+  const isError = Boolean(adminSaveAlert.isError);
+
   return (
     <AnimatePresence>
       <motion.div
@@ -205,15 +207,23 @@ export const AdminSaveAlertBanner: React.FC = () => {
         animate={{ opacity: 1, y: 0, x: '-50%' }}
         exit={{ opacity: 0, y: -60, x: '-50%' }}
         transition={{ duration: 0.28, ease: 'easeOut' }}
-        className="fixed top-3 left-1/2 z-[9990] w-[92%] max-w-md bg-gradient-to-r from-zinc-900 to-zinc-950 text-white border-2 border-amber-500/80 p-3.5 rounded-2xl shadow-2xl shadow-zinc-950/40 flex items-start gap-3"
+        className={`fixed top-3 left-1/2 z-[9990] w-[92%] max-w-md bg-gradient-to-r from-zinc-900 to-zinc-950 text-white border-2 ${
+          isError ? 'border-rose-500/90' : 'border-amber-500/80'
+        } p-3.5 rounded-2xl shadow-2xl shadow-zinc-950/40 flex items-start gap-3`}
       >
-        <div className="p-2 bg-amber-500/20 text-amber-400 rounded-xl shrink-0 border border-amber-500/30">
-          <ShieldAlert className="w-4 h-4 animate-bounce" />
+        <div className={`p-2 rounded-xl shrink-0 border ${
+          isError
+            ? 'bg-rose-500/20 text-rose-400 border-rose-500/30'
+            : 'bg-amber-500/20 text-amber-400 border-amber-500/30'
+        }`}>
+          <ShieldAlert className={`w-4 h-4 ${isError ? 'animate-pulse' : 'animate-bounce'}`} />
         </div>
         <div className="flex-1 min-w-0 text-left">
           <div className="flex items-center justify-between">
-            <span className="text-[9px] font-black uppercase tracking-wider text-amber-400 flex items-center gap-1 font-mono">
-              ⚠️ {tAdmin('savedLiveBanner', adminLanguage)}
+            <span className={`text-[9px] font-black uppercase tracking-wider flex items-center gap-1 font-mono ${
+              isError ? 'text-rose-400' : 'text-amber-400'
+            }`}>
+              {isError ? '❌ Action Failed — Database / Auth Error' : `⚠️ ${tAdmin('savedLiveBanner', adminLanguage)}`}
             </span>
             <button
               onClick={dismissAdminSaveAlert}
@@ -225,7 +235,7 @@ export const AdminSaveAlertBanner: React.FC = () => {
           <h5 className="text-xs font-black text-white truncate mt-0.5">
             {adminSaveAlert.itemType}: {adminSaveAlert.title}
           </h5>
-          <p className="text-[10px] text-zinc-300 mt-0.5 line-clamp-1">
+          <p className={`text-[10px] mt-0.5 line-clamp-2 ${isError ? 'text-rose-200' : 'text-zinc-300'}`}>
             {adminSaveAlert.summary}
           </p>
           <div className="mt-1.5 flex items-center justify-between text-[8.5px] text-zinc-400 font-mono">

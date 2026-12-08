@@ -42,7 +42,12 @@ import PromotionalCarousel from './PromotionalCarousel';
 import AddressSelectorModal from './AddressSelectorModal';
 import RestaurantMenuView from './RestaurantMenuView';
 import { getDefaultCategoryImage } from '../data/defaultCategoryImages';
-import { FoodItem, Restaurant } from '../types';
+import { FoodItem, HomeSectionId, Restaurant } from '../types';
+import {
+  applySavedOrder,
+  ESSENTIAL_HOME_SECTIONS,
+  normalizeAppLayoutConfig,
+} from '../utils/appLayoutCustomizer';
 import {
   getVegMode,
   setVegMode,
@@ -657,6 +662,7 @@ export default function Home() {
     appliedCoupon,
     darkMode,
     toggleDarkMode,
+    publishedAppLayout,
   } = useApp();
 
   const copy = HOME_COPY[language] || HOME_COPY.en;
@@ -828,8 +834,9 @@ export default function Home() {
 
   const visibleRestaurants = useMemo(() => {
     const hiddenSet = new Set(hiddenRestaurantIds);
-    return approvedRestaurants.filter((r) => !hiddenSet.has(r.id));
-  }, [approvedRestaurants, hiddenRestaurantIds]);
+    const adminHiddenSet = new Set(publishedAppLayout?.hiddenRestaurantIds || []);
+    return approvedRestaurants.filter((r) => !hiddenSet.has(r.id) && !adminHiddenSet.has(r.id));
+  }, [approvedRestaurants, hiddenRestaurantIds, publishedAppLayout]);
 
   // Listen to Home BottomNav tab taps to return to the restaurant listing
   useEffect(() => {
@@ -931,8 +938,25 @@ export default function Home() {
       });
     }
 
-    return result;
-  }, [configuredCategories, safeFoodCatalog]);
+    const adminHiddenCatIds = new Set(
+      (publishedAppLayout?.hiddenCategoryIds || [])
+        .map((id) => String(id || '').trim().toLowerCase())
+        .filter((id) => id && id !== 'cat_all' && id !== 'all')
+    );
+
+    const visibleResult = result.filter(
+      (catRec) =>
+        catRec.id.toLowerCase() === 'cat_all' ||
+        catRec.name.trim().toLowerCase() === 'all' ||
+        (!adminHiddenCatIds.has(catRec.id.toLowerCase()) && !adminHiddenCatIds.has(catRec.name.trim().toLowerCase()))
+    );
+
+    return applySavedOrder(
+      visibleResult,
+      publishedAppLayout?.categoryOrder || [],
+      (c) => c.id
+    );
+  }, [configuredCategories, safeFoodCatalog, publishedAppLayout]);
 
   // Pre-compute dishes grouped strictly by restaurantId
   const dishesByRestaurant = useMemo(() => {
@@ -1075,10 +1099,18 @@ export default function Home() {
         const costB = getRestaurantCostMetric(b, dishesByRestaurant.get(b.id) || []) || 9999;
         return costA - costB;
       }
-      // 'recommended': Open restaurants first, promoted/high rated next
+      // 'recommended': Admin custom restaurant order first when configured, then open/promoted/rating
       const openA = getRestaurantOpenStatus(a).status === 'open' ? 1 : 0;
       const openB = getRestaurantOpenStatus(b).status === 'open' ? 1 : 0;
       if (openA !== openB) return openB - openA;
+      const customOrder = publishedAppLayout?.restaurantOrder || [];
+      if (customOrder.length > 0) {
+        const idxA = customOrder.indexOf(a.id);
+        const idxB = customOrder.indexOf(b.id);
+        const rankA = idxA === -1 ? Number.MAX_SAFE_INTEGER : idxA;
+        const rankB = idxB === -1 ? Number.MAX_SAFE_INTEGER : idxB;
+        if (rankA !== rankB) return rankA - rankB;
+      }
       const promoA = a.isPromoted ? 1 : 0;
       const promoB = b.isPromoted ? 1 : 0;
       if (promoA !== promoB) return promoB - promoA;
@@ -1099,6 +1131,7 @@ export default function Home() {
     sortBy,
     searchQuery,
     getRestaurantOpenStatus,
+    publishedAppLayout,
   ]);
 
   // Recommended Restaurants curated purely from Admin-added restaurants matching active dietary filter
@@ -1189,40 +1222,13 @@ export default function Home() {
   const localizedCategoryName = (cat: string) =>
     CATEGORY_LABELS[language]?.[cat] || (cat === 'All' ? copy.all : cat);
 
-  return (
-    <div
-      data-testid="home-restaurant-first"
-      className={`min-h-screen min-h-[100dvh] w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-3 ${
-        totalCartCount > 0
-          ? 'pb-[calc(var(--nuvvo-bottom-nav-height,68px)+116px)]'
-          : 'pb-[calc(var(--nuvvo-bottom-nav-height,68px)+40px)]'
-      }`}
-    >
-      {/* Hide Toast with Undo */}
-      {hideToast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-zinc-900 text-white px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-3 text-xs font-bold border border-zinc-700">
-          <span className="truncate max-w-[200px]">
-            {hideToast.name}: {copy.restaurantHiddenToast}
-          </span>
-          <button
-            type="button"
-            onClick={handleUndoHide}
-            className="text-orange-400 hover:text-orange-300 font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer shrink-0"
-          >
-            <RotateCcw className="w-3 h-3" />
-            {copy.undo}
-          </button>
-        </div>
-      )}
+  const normalizedHomeLayout = normalizeAppLayoutConfig(publishedAppLayout);
 
-      {offerToast && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 bg-zinc-900 text-white px-4 py-2 rounded-2xl shadow-xl text-xs font-bold border border-orange-500/40 max-w-[90vw] truncate">
-          {offerToast}
-        </div>
-      )}
-
-      {/* Top Bar: Delivery Location Selector, Brand Mark, Full View, Customer Profile Icon */}
-      <header className="flex items-center justify-between gap-2.5 mb-3">
+  const homeSectionBlocks: Record<HomeSectionId, React.ReactNode> = {
+    header: (
+      <>
+        {/* Top Bar: Delivery Location Selector, Brand Mark, Full View, Customer Profile Icon */}
+        <header className="flex items-center justify-between gap-2.5 mb-3">
         <button
           type="button"
           onClick={() => setShowAddressModal(true)}
@@ -1358,8 +1364,11 @@ export default function Home() {
           </button>
         </div>
       )}
+      </>
+    ),
 
-      {/* Search Bar + Optional Voice Search */}
+    search: (
+      /* Search Bar + Optional Voice Search */
       <div className="relative mb-3">
         <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
@@ -1399,9 +1408,11 @@ export default function Home() {
           )}
         </div>
       </div>
+    ),
 
-      {/* Promotional Spotlight Carousel */}
-      {!searchQuery && (
+    banners: (
+      /* Promotional Spotlight Carousel */
+      !searchQuery ? (
         <PromotionalCarousel
           setSelectedRestaurant={(rest: Restaurant | null) => {
             if (rest?.id) openRestaurant(rest.id);
@@ -1411,9 +1422,11 @@ export default function Home() {
           }}
           setCurrentPage={setCurrentPage}
         />
-      )}
+      ) : null
+    ),
 
-      {/* Veg Mode + Horizontal Food Categories + Discovery Filters */}
+    diet_categories: (
+      /* Veg Mode + Horizontal Food Categories + Discovery Filters */
       <section className="mt-5 mb-5 space-y-3.5">
         {/* Veg Mode Bar & Segmented Dietary Controls */}
         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1621,61 +1634,11 @@ export default function Home() {
           </div>
         )}
       </section>
+    ),
 
-      {/* Search Matched Dishes Strip (Clicking opens the dish's dedicated restaurant menu!) */}
-      {searchQuery.trim() && searchMatchedDishes.length > 0 && (
-        <section className="mb-6">
-          <h2 className="text-sm font-black uppercase tracking-wider text-zinc-500 dark:text-zinc-400 mb-3 flex items-center gap-1.5">
-            <Flame className="w-4 h-4 text-orange-500" />
-            {copy.matchingDishes} ({searchMatchedDishes.length})
-          </h2>
-          <div
-            ref={matchedDishesSwipe.ref}
-            {...matchedDishesSwipe.handlers}
-            className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-2 cursor-grab active:cursor-grabbing"
-          >
-            {searchMatchedDishes.map((dish) => {
-              const dishRest = visibleRestaurants.find((r) => r.id === dish.restaurantId);
-              if (!dishRest) return null;
-              const price =
-                dish.discountPrice && dish.discountPrice < dish.price
-                  ? dish.discountPrice
-                  : dish.price;
-              return (
-                <button
-                  key={dish.id}
-                  type="button"
-                  onClick={() => openRestaurant(dishRest.id, dish.name)}
-                  className="shrink-0 w-64 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-2.5 flex items-center gap-3 text-left shadow-2xs hover:border-orange-400 transition-all cursor-pointer"
-                >
-                  <div className="w-16 h-16 rounded-xl overflow-hidden shrink-0 bg-slate-100 dark:bg-zinc-800">
-                    <LazyImage
-                      src={dish.image || dish.image_url || ''}
-                      alt={dish.name}
-                      className="w-full h-full object-cover"
-                      referrerPolicy="no-referrer"
-                    />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-black text-zinc-900 dark:text-zinc-100 truncate">
-                      {dish.name}
-                    </p>
-                    <p className="text-[11px] font-bold text-orange-600 dark:text-orange-400 truncate mt-0.5">
-                      {dishRest.name}
-                    </p>
-                    <p className="text-xs font-extrabold text-zinc-700 dark:text-zinc-300 mt-1 tabular-nums">
-                      ₹{price}
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Admin-Controlled Available Offers Section (Hidden completely when 0 valid active offers exist) */}
-      {!searchQuery.trim() && validActiveOffers.length > 0 && (
+    offers: (
+      /* Admin-Controlled Available Offers Section (Hidden completely when 0 valid active offers exist) */
+      !searchQuery.trim() && validActiveOffers.length > 0 ? (
         <section className="mb-6" data-testid="home-available-offers-section">
           <div className="flex items-center justify-between mb-2.5">
             <h2 className="text-base sm:text-lg font-black text-zinc-950 dark:text-zinc-50 tracking-tight flex items-center gap-2">
@@ -1733,10 +1696,12 @@ export default function Home() {
             })}
           </div>
         </section>
-      )}
+      ) : null
+    ),
 
-      {/* Recommended Restaurants Grid with Large Images */}
-      {recommendedRestaurants.length > 0 && (
+    recommended: (
+      /* Recommended Restaurants Grid with Large Images */
+      recommendedRestaurants.length > 0 ? (
         <section className="mb-7" data-testid="home-recommended-section">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-base sm:text-lg font-black text-zinc-950 dark:text-zinc-50 tracking-tight flex items-center gap-2">
@@ -1790,6 +1755,61 @@ export default function Home() {
                   copy={copy}
                   compact
                 />
+              );
+            })}
+          </div>
+        </section>
+      ) : null
+    ),
+
+    restaurants: (
+      <>
+      {/* Search Matched Dishes Strip (Clicking opens the dish's dedicated restaurant menu!) */}
+      {searchQuery.trim() && searchMatchedDishes.length > 0 && (
+        <section className="mb-6">
+          <h2 className="text-sm font-black uppercase tracking-wider text-zinc-500 dark:text-zinc-400 mb-3 flex items-center gap-1.5">
+            <Flame className="w-4 h-4 text-orange-500" />
+            {copy.matchingDishes} ({searchMatchedDishes.length})
+          </h2>
+          <div
+            ref={matchedDishesSwipe.ref}
+            {...matchedDishesSwipe.handlers}
+            className="flex items-stretch gap-3 overflow-x-auto no-scrollbar pb-2 cursor-grab active:cursor-grabbing"
+          >
+            {searchMatchedDishes.map((dish) => {
+              const dishRest = visibleRestaurants.find((r) => r.id === dish.restaurantId);
+              if (!dishRest) return null;
+              const price =
+                dish.discountPrice && dish.discountPrice < dish.price
+                  ? dish.discountPrice
+                  : dish.price;
+              return (
+                <button
+                  key={dish.id}
+                  type="button"
+                  onClick={() => openRestaurant(dishRest.id, dish.name)}
+                  className="shrink-0 w-64 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl p-2.5 flex items-center gap-3 text-left shadow-2xs hover:border-orange-400 transition-all cursor-pointer"
+                >
+                  <div className="w-16 h-16 rounded-xl overflow-hidden shrink-0 bg-slate-100 dark:bg-zinc-800">
+                    <LazyImage
+                      src={dish.image || dish.image_url || ''}
+                      alt={dish.name}
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-black text-zinc-900 dark:text-zinc-100 truncate">
+                      {dish.name}
+                    </p>
+                    <p className="text-[11px] font-bold text-orange-600 dark:text-orange-400 truncate mt-0.5">
+                      {dishRest.name}
+                    </p>
+                    <p className="text-xs font-extrabold text-zinc-700 dark:text-zinc-300 mt-1 tabular-nums">
+                      ₹{price}
+                    </p>
+                  </div>
+                </button>
               );
             })}
           </div>
@@ -1905,6 +1925,47 @@ export default function Home() {
           </div>
         )}
       </section>
+      </>
+    ),
+  };
+
+  return (
+    <div
+      data-testid="home-restaurant-first"
+      className={`min-h-screen min-h-[100dvh] w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-3 ${
+        totalCartCount > 0
+          ? 'pb-[calc(var(--nuvvo-bottom-nav-height,68px)+116px)]'
+          : 'pb-[calc(var(--nuvvo-bottom-nav-height,68px)+40px)]'
+      }`}
+    >
+      {/* Hide Toast with Undo */}
+      {hideToast && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-zinc-900 text-white px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-3 text-xs font-bold border border-zinc-700">
+          <span className="truncate max-w-[200px]">
+            {hideToast.name}: {copy.restaurantHiddenToast}
+          </span>
+          <button
+            type="button"
+            onClick={handleUndoHide}
+            className="text-orange-400 hover:text-orange-300 font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            <RotateCcw className="w-3 h-3" />
+            {copy.undo}
+          </button>
+        </div>
+      )}
+
+      {offerToast && (
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 bg-zinc-900 text-white px-4 py-2 rounded-2xl shadow-xl text-xs font-bold border border-orange-500/40 max-w-[90vw] truncate">
+          {offerToast}
+        </div>
+      )}
+
+      {normalizedHomeLayout.homeSections.map((sec) => {
+        const isEssential = ESSENTIAL_HOME_SECTIONS.has(sec.id);
+        if (!isEssential && sec.visible === false) return null;
+        return <React.Fragment key={sec.id}>{homeSectionBlocks[sec.id]}</React.Fragment>;
+      })}
 
       {/* Filters Modal Sheet */}
       {showFiltersModal && (

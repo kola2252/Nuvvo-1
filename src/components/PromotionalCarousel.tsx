@@ -8,6 +8,7 @@ import { Banner } from '../types';
 import { useBannerActions } from './BannerSlider';
 import { LazyImage } from './LazyImage';
 import { useHorizontalSwipe } from '../utils/useHorizontalSwipe';
+import { applySavedOrder } from '../utils/appLayoutCustomizer';
 
 interface PromotionalCarouselProps {
   setSelectedRestaurant?: (restaurant: any) => void;
@@ -26,7 +27,7 @@ export default function PromotionalCarousel({
   setHighRated,
   setVoiceToast
 }: PromotionalCarouselProps) {
-  const { banners, applyCouponCode, restaurants } = useApp();
+  const { banners, applyCouponCode, restaurants, publishedAppLayout } = useApp();
   const [currentIndex, setCurrentIndex] = useState(0);
   const [activeTab, setActiveTab] = useState<'all' | 'restaurants' | 'coupons'>('all');
   const pointerStartX = useRef<number | null>(null);
@@ -42,16 +43,19 @@ export default function PromotionalCarousel({
     setVoiceToast
   });
 
-  // Only show Admin-created, active & non-expired banners (never render placeholder when empty)
+  // Only show Admin-created, active & non-expired banners ordered/filtered by published layout
   const liveBanners = useMemo(() => {
     const todayStr = new Date().toISOString().split('T')[0];
-    return (banners || []).filter(b => {
+    const hiddenSet = new Set(publishedAppLayout?.hiddenBannerIds || []);
+    const active = (banners || []).filter(b => {
       if (!b.enabled) return false;
+      if (hiddenSet.has(String(b.id))) return false;
       if (b.startDate && b.startDate > todayStr) return false;
       if (b.endDate && b.endDate < todayStr) return false;
       return true;
     });
-  }, [banners]);
+    return applySavedOrder(active, publishedAppLayout?.bannerOrder || [], (b) => String(b.id));
+  }, [banners, publishedAppLayout]);
 
   const filteredBanners = useMemo(() => {
     if (activeTab === 'restaurants') {

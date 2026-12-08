@@ -1203,7 +1203,122 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   }
 }
 
-// List of authorized administrator accounts (Master Admin + Designated System Admins)
+// Persistent Designated Operators Registry & Access Revocation
+export interface StoredOperatorPermissions {
+  canDeleteRestaurants: boolean;
+  canProcessRefunds: boolean;
+  canEditFoodItems: boolean;
+  canManageCoupons: boolean;
+  canBroadcastCampaigns: boolean;
+  canApproveFranchise: boolean;
+  canOnboardRiders: boolean;
+}
+
+export interface StoredDesignatedOperator {
+  id: string;
+  name: string;
+  phone: string;
+  email: string;
+  role: string;
+  avatar?: string;
+  joinedAt: string;
+  permissions: StoredOperatorPermissions;
+}
+
+export const DEFAULT_DESIGNATED_OPERATORS: StoredDesignatedOperator[] = [
+  {
+    id: 'admin_master',
+    name: 'Master Admin',
+    phone: '9999900000',
+    email: 'admin@nuvvo.cloud',
+    role: 'Master Admin / Owner',
+    avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
+    joinedAt: '2026-01-01T00:00:00Z',
+    permissions: {
+      canDeleteRestaurants: true,
+      canProcessRefunds: true,
+      canEditFoodItems: true,
+      canManageCoupons: true,
+      canBroadcastCampaigns: true,
+      canApproveFranchise: true,
+      canOnboardRiders: true,
+    }
+  },
+  {
+    id: 'admin_rajesh',
+    name: 'Rajesh Kumar',
+    phone: '9848022338',
+    email: 'rajesh.support@chirala.in',
+    role: 'Support Lead',
+    avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
+    joinedAt: '2026-01-10T08:30:00Z',
+    permissions: {
+      canDeleteRestaurants: false,
+      canProcessRefunds: true,
+      canEditFoodItems: true,
+      canManageCoupons: false,
+      canBroadcastCampaigns: true,
+      canApproveFranchise: false,
+      canOnboardRiders: false,
+    }
+  },
+  {
+    id: 'admin_sita',
+    name: 'Sita Mahalakshmi',
+    phone: '9440511220',
+    email: 'sita.audit@chirala.in',
+    role: 'Franchise Auditor',
+    avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150&auto=format&fit=crop&q=80',
+    joinedAt: '2026-02-15T09:45:00Z',
+    permissions: {
+      canDeleteRestaurants: false,
+      canProcessRefunds: false,
+      canEditFoodItems: false,
+      canManageCoupons: true,
+      canBroadcastCampaigns: false,
+      canApproveFranchise: true,
+      canOnboardRiders: false,
+    }
+  },
+  {
+    id: 'admin_ravi',
+    name: 'Ravi Shankar',
+    phone: '8008123456',
+    email: 'ravi.logistics@chirala.in',
+    role: 'Logistics Manager',
+    avatar: 'https://images.unsplash.com/photo-1570295999919-56ceb5ecca61?w=150&auto=format&fit=crop&q=80',
+    joinedAt: '2026-03-20T14:20:00Z',
+    permissions: {
+      canDeleteRestaurants: true,
+      canProcessRefunds: true,
+      canEditFoodItems: false,
+      canManageCoupons: false,
+      canBroadcastCampaigns: false,
+      canApproveFranchise: false,
+      canOnboardRiders: true,
+    }
+  }
+];
+
+const DESIGNATED_OPERATORS_FILE = path.join(process.cwd(), '.server_designated_admins.json');
+const RUNTIME_OPERATORS_CACHE_TTL_MS = 10 * 1000;
+let runtimeOperatorsLoadedAt = 0;
+
+export function isMasterAdminPhone(phone: string): boolean {
+  const clean = normalizePhone(phone);
+  return Boolean(clean && (clean === AUTHORIZED_ADMIN_PHONE || clean === '9063692135'));
+}
+
+export function isProtectedMasterOperator(op?: { id?: string; phone?: string; role?: string } | null): boolean {
+  if (!op) return false;
+  if (String(op.id || '').trim() === 'admin_master') return true;
+  if (op.phone && isMasterAdminPhone(op.phone)) return true;
+  if (op.phone && normalizePhone(op.phone) === '9999900000') return true;
+  if (/master\s*admin|owner/i.test(String(op.role || ''))) return true;
+  return false;
+}
+
+// List of authorized administrator accounts (Master Admin + Active Designated System Operators)
 export const DESIGNATED_ADMIN_PHONES = new Set<string>([
   AUTHORIZED_ADMIN_PHONE,
   '9063692135',
@@ -1213,15 +1328,185 @@ export const DESIGNATED_ADMIN_PHONES = new Set<string>([
   '8008123456'
 ]);
 
+const revokedOperatorPhones = new Set<string>();
+let runtimeDesignatedOperators: StoredDesignatedOperator[] = [...DEFAULT_DESIGNATED_OPERATORS];
+
+function syncOperatorMemorySets(operators: StoredDesignatedOperator[], revoked: string[]) {
+  runtimeDesignatedOperators = Array.isArray(operators) ? operators : [...DEFAULT_DESIGNATED_OPERATORS];
+  revokedOperatorPhones.clear();
+  for (const p of revoked || []) {
+    const clean = normalizePhone(p);
+    if (clean && clean.length === 10 && !isMasterAdminPhone(clean) && clean !== '9999900000') {
+      revokedOperatorPhones.add(clean);
+    }
+  }
+  DESIGNATED_ADMIN_PHONES.clear();
+  DESIGNATED_ADMIN_PHONES.add(AUTHORIZED_ADMIN_PHONE);
+  DESIGNATED_ADMIN_PHONES.add('9063692135');
+  for (const op of runtimeDesignatedOperators) {
+    const clean = normalizePhone(op?.phone || '');
+    if (clean && clean.length === 10 && !revokedOperatorPhones.has(clean)) {
+      DESIGNATED_ADMIN_PHONES.add(clean);
+    }
+  }
+}
+
+(function initLocalDesignatedOperatorsSync() {
+  try {
+    if (!process.env.VERCEL && fs.existsSync(DESIGNATED_OPERATORS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(DESIGNATED_OPERATORS_FILE, 'utf8'));
+      const ops = Array.isArray(parsed?.operators) ? parsed.operators : DEFAULT_DESIGNATED_OPERATORS;
+      const rev = Array.isArray(parsed?.revokedPhones) ? parsed.revokedPhones : [];
+      syncOperatorMemorySets(ops, rev);
+    }
+  } catch {}
+})();
+
+export async function getDesignatedOperatorsState(options?: { bypassCache?: boolean }): Promise<{
+  operators: StoredDesignatedOperator[];
+  revokedPhones: string[];
+}> {
+  const now = Date.now();
+  if (!options?.bypassCache && now - runtimeOperatorsLoadedAt < RUNTIME_OPERATORS_CACHE_TTL_MS) {
+    return {
+      operators: runtimeDesignatedOperators,
+      revokedPhones: Array.from(revokedOperatorPhones)
+    };
+  }
+
+  let ops = runtimeDesignatedOperators;
+  let rev = Array.from(revokedOperatorPhones);
+
+  try {
+    if (!process.env.VERCEL && fs.existsSync(DESIGNATED_OPERATORS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(DESIGNATED_OPERATORS_FILE, 'utf8'));
+      if (Array.isArray(parsed?.operators)) ops = parsed.operators;
+      if (Array.isArray(parsed?.revokedPhones)) rev = parsed.revokedPhones;
+    }
+  } catch {}
+
+  try {
+    const { client } = getAdminSupabaseServerClient();
+    if (client) {
+      const { data: opsRow } = await client
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'designated_operators')
+        .maybeSingle();
+      if (Array.isArray(opsRow?.value)) {
+        ops = opsRow.value as StoredDesignatedOperator[];
+      }
+      const { data: revRow } = await client
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'revoked_operator_phones')
+        .maybeSingle();
+      if (Array.isArray(revRow?.value)) {
+        rev = revRow.value as string[];
+      }
+    }
+  } catch {}
+
+  syncOperatorMemorySets(ops, rev);
+  runtimeOperatorsLoadedAt = Date.now();
+  return {
+    operators: runtimeDesignatedOperators,
+    revokedPhones: Array.from(revokedOperatorPhones)
+  };
+}
+
+export async function persistDesignatedOperatorsState(
+  operators: StoredDesignatedOperator[],
+  revokedPhones: string[]
+): Promise<{
+  operators: StoredDesignatedOperator[];
+  revokedPhones: string[];
+  supabaseSynced: boolean;
+  error?: string;
+}> {
+  const cleanRevoked = Array.from(
+    new Set(
+      (revokedPhones || [])
+        .map(p => normalizePhone(p))
+        .filter(p => p && p.length === 10 && !isMasterAdminPhone(p) && p !== '9999900000')
+    )
+  );
+  syncOperatorMemorySets(operators, cleanRevoked);
+  runtimeOperatorsLoadedAt = Date.now();
+
+  try {
+    if (!process.env.VERCEL) {
+      fs.writeFileSync(
+        DESIGNATED_OPERATORS_FILE,
+        JSON.stringify(
+          { operators: runtimeDesignatedOperators, revokedPhones: cleanRevoked, updatedAt: new Date().toISOString() },
+          null,
+          2
+        ),
+        'utf8'
+      );
+    }
+  } catch {}
+
+  let supabaseSynced = false;
+  let errorMsg: string | undefined;
+  try {
+    const { client } = getAdminSupabaseServerClient();
+    if (client) {
+      const nowIso = new Date().toISOString();
+      const { error: err1 } = await client.from('app_settings').upsert([
+        {
+          key: 'designated_operators',
+          value: runtimeDesignatedOperators,
+          description: 'Authorized Nuvvo designated admin operators & permissions',
+          updated_at: nowIso
+        },
+        {
+          key: 'revoked_operator_phones',
+          value: cleanRevoked,
+          description: 'Revoked operator phone numbers blocked from admin access',
+          updated_at: nowIso
+        }
+      ], { onConflict: 'key' });
+      if (err1) {
+        errorMsg = err1.message;
+      } else {
+        supabaseSynced = true;
+      }
+    }
+  } catch (e: any) {
+    errorMsg = e?.message || 'Failed to sync operators to Supabase.';
+  }
+
+  return {
+    operators: runtimeDesignatedOperators,
+    revokedPhones: cleanRevoked,
+    supabaseSynced,
+    error: errorMsg
+  };
+}
+
+export function isOperatorPhoneRevoked(phone: string): boolean {
+  const clean = normalizePhone(phone);
+  if (!clean || clean.length !== 10) return false;
+  if (isMasterAdminPhone(clean) || clean === '9999900000') return false;
+  return revokedOperatorPhones.has(clean);
+}
+
 export function isAuthorizedAdminAccountPhone(phone: string): boolean {
   const clean = normalizePhone(phone);
   if (!clean || clean.length !== 10) return false;
-  return clean === AUTHORIZED_ADMIN_PHONE || DESIGNATED_ADMIN_PHONES.has(clean);
+  if (isMasterAdminPhone(clean)) return true;
+  if (revokedOperatorPhones.has(clean)) return false;
+  return DESIGNATED_ADMIN_PHONES.has(clean);
 }
 
-export function isMasterAdminPhone(phone: string): boolean {
+export async function isAuthorizedAdminAccountPhoneAsync(phone: string): Promise<boolean> {
   const clean = normalizePhone(phone);
-  return Boolean(clean && (clean === AUTHORIZED_ADMIN_PHONE || clean === '9063692135'));
+  if (!clean || clean.length !== 10) return false;
+  if (isMasterAdminPhone(clean)) return true;
+  await getDesignatedOperatorsState();
+  return isAuthorizedAdminAccountPhone(clean);
 }
 
 // Rate-limiting & temporary lockout stores for Admin Master Code
@@ -1630,6 +1915,7 @@ export function createSignedSessionJwt(
  */
 export function verifySignedSessionJwt(token: string): { 
   valid: boolean; 
+  revoked?: boolean;
   role?: 'normal_user' | 'admin' | 'super_admin'; 
   phone?: string; 
   payload?: SessionPayload; 
@@ -1652,6 +1938,13 @@ export function verifySignedSessionJwt(token: string): {
     const payload: SessionPayload = JSON.parse(Buffer.from(payloadStr, 'base64url').toString('utf8'));
     if (Date.now() > payload.exp) {
       return { valid: false };
+    }
+
+    if (payload.role === 'admin' || payload.role === 'super_admin') {
+      const claimPhone = normalizePhone(payload.phone || payload.sub || '');
+      if (claimPhone && !isMasterAdminPhone(claimPhone) && !isAuthorizedAdminAccountPhone(claimPhone)) {
+        return { valid: false, revoked: true, phone: claimPhone };
+      }
     }
 
     return { 

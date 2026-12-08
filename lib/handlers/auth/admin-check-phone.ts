@@ -8,7 +8,7 @@
  */
 
 import {
-  isAuthorizedAdminAccountPhone,
+  isAuthorizedAdminAccountPhoneAsync,
   maskAdminPhoneDisplay,
   normalizePhone,
   parseRequestBody,
@@ -30,7 +30,7 @@ export default async function handler(req: any, res: any) {
     }
 
     const cleanPhone = normalizePhone(phone);
-    const isAuthorized = isAuthorizedAdminAccountPhone(cleanPhone);
+    const isAuthorized = await isAuthorizedAdminAccountPhoneAsync(cleanPhone);
 
     if (isAuthorized) {
       const cred = await resolveAdminCredentialRecord();

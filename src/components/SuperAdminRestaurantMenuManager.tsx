@@ -481,6 +481,7 @@ export default function SuperAdminRestaurantMenuManager() {
         } else {
           setFeedback({ type: 'error', message: res.error || 'Failed to delete restaurant.' });
         }
+        return res;
       },
     });
   };
@@ -635,6 +636,7 @@ export default function SuperAdminRestaurantMenuManager() {
         } else {
           setFeedback({ type: 'error', message: res.error || 'Failed to delete food item.' });
         }
+        return res;
       },
     });
   };
@@ -1133,6 +1135,7 @@ export default function SuperAdminRestaurantMenuManager() {
         } else {
           setFeedback({ type: 'error', message: res.error || 'Failed to remove category.' });
         }
+        return res;
       },
     });
   };
@@ -1220,15 +1223,15 @@ export default function SuperAdminRestaurantMenuManager() {
       {/* ADD / EDIT RESTAURANT FORM CARD                                       */}
       {/* ===================================================================== */}
       {showRestForm && (
-        <div className="bg-white dark:bg-zinc-900 border-2 border-orange-500/30 rounded-3xl p-5 shadow-md space-y-4">
+        <div className="w-full max-w-full bg-white dark:bg-zinc-900 border-2 border-orange-500/30 rounded-3xl p-4 sm:p-5 lg:p-6 shadow-md space-y-4">
           <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-zinc-800 pb-3">
-            <div>
+            <div className="min-w-0">
               <h3 className="text-sm font-black text-zinc-900 dark:text-zinc-50 flex items-center gap-2">
-                <Store className="w-4 h-4 text-orange-500" />
+                <Store className="w-4 h-4 text-orange-500 shrink-0" />
                 {editingRestId ? 'Edit Restaurant Details' : 'Add New Restaurant'}
               </h3>
               {editingRestId && (
-                <p className="text-[10px] text-zinc-400 font-mono mt-0.5">
+                <p className="text-[10px] text-zinc-400 font-mono mt-0.5 break-all">
                   Permanent Restaurant ID: <span className="text-orange-600 font-bold">{editingRestId}</span> — Renaming preserves all linked food items &amp; order history.
                 </p>
               )}
@@ -1236,16 +1239,16 @@ export default function SuperAdminRestaurantMenuManager() {
             <button
               type="button"
               onClick={() => setShowRestForm(false)}
-              className="p-1.5 rounded-xl bg-slate-100 dark:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
+              className="p-1.5 rounded-xl bg-slate-100 dark:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <form onSubmit={handleSaveRestaurant} className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+          <form onSubmit={handleSaveRestaurant} className="w-full space-y-4">
+            <div className="nuvvo-rest-form-grid">
               {/* Large Clear Restaurant Image Upload Preview */}
-              <div className="md:col-span-4 space-y-2.5">
+              <div className="nuvvo-rest-form-media space-y-2.5">
                 <label className="block text-[11px] font-black text-zinc-500 uppercase tracking-wider">
                   Restaurant Image Preview
                 </label>
@@ -1302,8 +1305,8 @@ export default function SuperAdminRestaurantMenuManager() {
               </div>
 
               {/* Restaurant Fields */}
-              <div className="md:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="sm:col-span-2">
+              <div className="nuvvo-rest-form-fields">
+                <div className="nuvvo-rest-form-full">
                   <label className="block text-[11px] font-bold text-zinc-500 mb-1">
                     Restaurant Name *
                   </label>
@@ -1317,7 +1320,7 @@ export default function SuperAdminRestaurantMenuManager() {
                   />
                 </div>
 
-                <div>
+                <div className="min-w-0">
                   <label className="block text-[11px] font-bold text-zinc-500 mb-1">
                     Categories / Cuisines (comma separated)
                   </label>
@@ -1330,7 +1333,7 @@ export default function SuperAdminRestaurantMenuManager() {
                   />
                 </div>
 
-                <div>
+                <div className="min-w-0">
                   <label className="block text-[11px] font-bold text-zinc-500 mb-1">
                     Business Category
                   </label>
@@ -1349,7 +1352,7 @@ export default function SuperAdminRestaurantMenuManager() {
                   </select>
                 </div>
 
-                <div>
+                <div className="min-w-0">
                   <label className="block text-[11px] font-bold text-zinc-500 mb-1">Address / Area</label>
                   <input
                     type="text"
@@ -1360,7 +1363,7 @@ export default function SuperAdminRestaurantMenuManager() {
                   />
                 </div>
 
-                <div>
+                <div className="min-w-0">
                   <label className="block text-[11px] font-bold text-zinc-500 mb-1">Contact Mobile</label>
                   <input
                     type="tel"
@@ -1371,7 +1374,7 @@ export default function SuperAdminRestaurantMenuManager() {
                   />
                 </div>
 
-                <div>
+                <div className="min-w-0">
                   <label className="block text-[11px] font-bold text-zinc-500 mb-1">Opening Time</label>
                   <input
                     type="time"
@@ -1381,7 +1384,7 @@ export default function SuperAdminRestaurantMenuManager() {
                   />
                 </div>
 
-                <div>
+                <div className="min-w-0">
                   <label className="block text-[11px] font-bold text-zinc-500 mb-1">Closing Time</label>
                   <input
                     type="time"
@@ -1391,7 +1394,7 @@ export default function SuperAdminRestaurantMenuManager() {
                   />
                 </div>
 
-                <div>
+                <div className="min-w-0">
                   <label className="block text-[11px] font-bold text-zinc-500 mb-1">Est. Delivery (mins)</label>
                   <input
                     type="number"
@@ -1403,7 +1406,7 @@ export default function SuperAdminRestaurantMenuManager() {
                   />
                 </div>
 
-                <div>
+                <div className="min-w-0">
                   <label className="block text-[11px] font-bold text-zinc-500 mb-1">Availability Override</label>
                   <select
                     value={restForm.forceStatus}
@@ -1421,8 +1424,8 @@ export default function SuperAdminRestaurantMenuManager() {
                 </div>
 
                 {/* Working Days & Weekly Holidays */}
-                <div className="sm:col-span-2 p-3 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200 dark:border-zinc-700 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
+                <div className="nuvvo-rest-form-full p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200 dark:border-zinc-700 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-black text-zinc-700 dark:text-zinc-200">
                       Weekly Schedule &amp; Day-Wise Timings (IST)
                     </span>
@@ -1473,8 +1476,8 @@ export default function SuperAdminRestaurantMenuManager() {
                             ? dayEntry.isOpen
                             : restForm.weeklySchedule.includes(day);
                         return (
-                          <div key={day} className="grid grid-cols-12 items-center gap-2 text-[11px]">
-                            <label className="col-span-4 inline-flex items-center gap-1.5 font-bold text-zinc-700 dark:text-zinc-300 cursor-pointer">
+                          <div key={day} className="nuvvo-rest-day-row text-[11px]">
+                            <label className="inline-flex items-center gap-1.5 font-bold text-zinc-700 dark:text-zinc-300 cursor-pointer">
                               <input
                                 type="checkbox"
                                 checked={isDayEnabled}
@@ -1511,7 +1514,7 @@ export default function SuperAdminRestaurantMenuManager() {
                                   },
                                 }))
                               }
-                              className="col-span-4 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-lg px-2 py-1 font-mono text-[10.5px] disabled:opacity-40"
+                              className="w-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-lg px-2 py-1 font-mono text-[10.5px] disabled:opacity-40"
                             />
                             <input
                               type="time"
@@ -1530,7 +1533,7 @@ export default function SuperAdminRestaurantMenuManager() {
                                   },
                                 }))
                               }
-                              className="col-span-4 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-lg px-2 py-1 font-mono text-[10.5px] disabled:opacity-40"
+                              className="w-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-lg px-2 py-1 font-mono text-[10.5px] disabled:opacity-40"
                             />
                           </div>
                         );
@@ -1570,7 +1573,7 @@ export default function SuperAdminRestaurantMenuManager() {
                   </div>
                 </div>
 
-                <div className="sm:col-span-2">
+                <div className="nuvvo-rest-form-full">
                   <label className="block text-[11px] font-bold text-zinc-500 mb-1">
                     Offers (Optional, separate multiple with | )
                   </label>
@@ -1583,7 +1586,7 @@ export default function SuperAdminRestaurantMenuManager() {
                   />
                 </div>
 
-                <div className="sm:col-span-2 flex items-center justify-between pt-1">
+                <div className="nuvvo-rest-form-full flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-zinc-800">
                   <label className="inline-flex items-center gap-2 text-xs font-bold cursor-pointer">
                     <input
                       type="checkbox"
@@ -1596,7 +1599,7 @@ export default function SuperAdminRestaurantMenuManager() {
                     </span>
                   </label>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
                     <button
                       type="button"
                       onClick={() => setShowRestForm(false)}

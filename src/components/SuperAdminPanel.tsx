@@ -74,6 +74,7 @@ export default function SuperAdminPanel() {
   const [otpCode, setOtpCode] = useState('');
   const [superAdminVerifying, setSuperAdminVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [operatorFormError, setOperatorFormError] = useState<string | null>(null);
   const [selectedMailToPreview, setSelectedMailToPreview] = useState<any | null>(null);
   const [selectedSuperOrderId, setSelectedSuperOrderId] = useState<string | null>(null);
   const selectedSuperOrder = useMemo(
@@ -541,17 +542,29 @@ export default function SuperAdminPanel() {
   };
 
   const handleSafeWipe = () => {
-    if (window.confirm('CRITICAL ACTION: Wipe all local registers, user caches, logs, and orders? This is irreversible.')) {
-      wipeAllData();
-      alert('Local tables wiped successfully.');
-    }
+    requestAdminSaveConfirmation({
+      title: 'Wipe Local Registers & Orders Cache',
+      itemType: 'System Database Reset',
+      actionVariant: 'delete',
+      confirmLabel: 'Confirm Safe Wipe',
+      description: 'Wipe local browser registers, temporary user caches, and logs? Customer accounts remain protected.',
+      onConfirm: () => {
+        wipeAllData();
+      }
+    });
   };
 
   const handleClearCache = () => {
-    if (window.confirm('WIPE CACHE: Purge all temporary session states, notification indicators, recently viewed cache, and chat channels? Logged-in user and order database will be kept safe.')) {
-      clearSystemCache();
-      alert('System cellular caches cleared successfully.');
-    }
+    requestAdminSaveConfirmation({
+      title: 'Clear System Caches',
+      itemType: 'Cache Maintenance',
+      actionVariant: 'delete',
+      confirmLabel: 'Purge Caches',
+      description: 'Purge temporary session states, notification indicators, recently viewed cache, and chat buffers? Orders and customer accounts remain safe.',
+      onConfirm: () => {
+        clearSystemCache();
+      }
+    });
   };
 
   const handleManualOnboard = (e: React.FormEvent) => {
@@ -4616,9 +4629,14 @@ export default function SuperAdminPanel() {
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          if (window.confirm(`Reject / suspend delivery boy "${rider.name}"?`)) {
-                                            updateRiderStatus(rider.id, false, 'Rejected');
-                                          }
+                                          requestAdminSaveConfirmation({
+                                            title: `Reject Delivery Boy "${rider.name}"`,
+                                            itemType: 'Fleet Status Update',
+                                            actionVariant: 'delete',
+                                            confirmLabel: 'Reject Rider',
+                                            description: `Reject / suspend delivery boy "${rider.name}" (+91 ${rider.phone})? They will be removed from active courier dispatch.`,
+                                            onConfirm: async () => await updateRiderStatus(rider.id, false, 'Rejected')
+                                          });
                                         }}
                                         className="bg-rose-500/10 hover:bg-rose-500 hover:text-white text-rose-600 font-black text-[9px] px-2 py-1.5 rounded-lg uppercase cursor-pointer"
                                       >
@@ -4663,10 +4681,20 @@ export default function SuperAdminPanel() {
                                     <button 
                                       type="button"
                                       onClick={() => {
-                                        if (window.confirm(`Remove delivery boy "${rider.name}" from roster?`)) {
-                                          removeDeliveryPartner(rider.id);
-                                          if (selectedRiderForTracking === rider.id) setSelectedRiderForTracking(null);
-                                        }
+                                        requestAdminSaveConfirmation({
+                                          title: `Remove Delivery Boy "${rider.name}"`,
+                                          itemType: 'Delivery Fleet Removal',
+                                          actionVariant: 'delete',
+                                          confirmLabel: 'Remove Rider',
+                                          description: `Remove delivery boy "${rider.name}" (+91 ${rider.phone}) from the delivery fleet roster?`,
+                                          onConfirm: async () => {
+                                            const res = await removeDeliveryPartner(rider.id);
+                                            if (res.success && selectedRiderForTracking === rider.id) {
+                                              setSelectedRiderForTracking(null);
+                                            }
+                                            return res;
+                                          }
+                                        });
                                       }}
                                       className="p-1.5 bg-zinc-200 hover:bg-rose-500 hover:text-white dark:bg-zinc-800 text-zinc-500 rounded-lg cursor-pointer transition text-[9px]"
                                       title="Delete profile"
@@ -6477,9 +6505,14 @@ export default function SuperAdminPanel() {
                               <button
                                 type="button"
                                 onClick={() => {
-                                  if (window.confirm(`Delete promotion Campaign: "${b.title}"? This is completely irreversible.`)) {
-                                    deleteBanner(b.id);
-                                  }
+                                  requestAdminSaveConfirmation({
+                                    title: `Delete Banner "${b.title}"`,
+                                    itemType: 'Promotional Banner',
+                                    actionVariant: 'delete',
+                                    confirmLabel: 'Delete Banner',
+                                    description: `Permanently delete promotional campaign "${b.title}"? This updates the customer home screen live.`,
+                                    onConfirm: async () => await deleteBanner(b.id)
+                                  });
                                 }}
                                 className="p-2 bg-red-50 hover:bg-red-100 dark:bg-red-950/20 text-red-500 border border-red-100 dark:border-red-900/30 rounded-xl cursor-pointer"
                                 title="Delete campaign permanently"
@@ -6773,9 +6806,14 @@ export default function SuperAdminPanel() {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    if (window.confirm("Permanently delete this review from system nodes? This makes the customer's feed review entries completely void.")) {
-                                      deleteRestaurantReview(review.id);
-                                    }
+                                    requestAdminSaveConfirmation({
+                                      title: `Delete Review by ${review.customerName}`,
+                                      itemType: 'Customer Review Moderation',
+                                      actionVariant: 'delete',
+                                      confirmLabel: 'Delete Review',
+                                      description: `Permanently delete this review from ${restaurantInst?.name || 'restaurant'}?`,
+                                      onConfirm: async () => await deleteRestaurantReview(review.id)
+                                    });
                                   }}
                                   className="p-2 bg-red-50 hover:bg-red-100 dark:bg-red-950/20 text-red-500 border border-red-100 dark:border-red-900/30 rounded-xl cursor-pointer"
                                   title="Permanently Delete Review"
@@ -7068,9 +7106,22 @@ export default function SuperAdminPanel() {
                                 </div>
                                 
                                 <button
+                                  type="button"
                                   onClick={() => {
-                                    deleteScheduledNotification(sn.id);
-                                    addAuditLog('Campaign Aborted', `Super admin aborted campaign scheduler ID: ${sn.id}`);
+                                    requestAdminSaveConfirmation({
+                                      title: `Cancel Campaign "${sn.title}"`,
+                                      itemType: 'Scheduled Notification',
+                                      actionVariant: 'delete',
+                                      confirmLabel: 'Cancel Campaign',
+                                      description: `Cancel and delete scheduled notification "${sn.title}" for ${sn.targetAudience.toUpperCase()}?`,
+                                      onConfirm: async () => {
+                                        const res = await deleteScheduledNotification(sn.id);
+                                        if (res.success) {
+                                          addAuditLog('Campaign Aborted', `Super admin aborted campaign scheduler ID: ${sn.id}`);
+                                        }
+                                        return res;
+                                      }
+                                    });
                                   }}
                                   className="text-zinc-400 hover:text-red-500 p-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-lg cursor-pointer transition-colors"
                                   title="Cancel scheduled campaign"
@@ -7194,7 +7245,9 @@ export default function SuperAdminPanel() {
                             requestAdminSaveConfirmation({
                               title: 'Remove All Audit Logs',
                               itemType: 'System Audit Trail',
-                              description: 'Are you sure you want to remove all recent system audit logs? This clears audit history without affecting orders or customer accounts.',
+                              actionVariant: 'delete',
+                              confirmLabel: 'Remove Recent Logs',
+                              description: 'Are you sure you want to remove all recent non-essential audit logs? Financial and security audit records remain protected.',
                               onConfirm: () => {
                                 clearLogs();
                               }
@@ -7426,21 +7479,36 @@ export default function SuperAdminPanel() {
                             </div>
                           </div>
                           
+                          {operatorFormError && (
+                            <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] font-bold text-rose-700 dark:text-rose-300">
+                              {operatorFormError}
+                            </div>
+                          )}
+
                           <div className="flex justify-end gap-2 pt-2 border-t border-slate-200/40">
                             <button
-                              onClick={() => setShowOnboardForm(false)}
+                              type="button"
+                              onClick={() => {
+                                setOperatorFormError(null);
+                                setShowOnboardForm(false);
+                              }}
                               className="text-[10px] font-bold text-zinc-550 hover:underline px-3 py-1 cursor-pointer"
                             >
                               Cancel
                             </button>
                             <button
-                              onClick={() => {
+                              type="button"
+                              onClick={async () => {
+                                setOperatorFormError(null);
                                 if (!onboardAdminName.trim() || !onboardAdminPhone.trim() || !onboardAdminEmail.trim()) {
-                                  alert('Please fill out all administrative onboarding fields.');
+                                  setOperatorFormError('Please fill out Name, 10-digit Phone Number, and Email Address.');
                                   return;
                                 }
-                                addDesignatedAdmin(onboardAdminName, onboardAdminPhone, onboardAdminEmail, onboardAdminRole);
-                                // Reset form
+                                const res = await addDesignatedAdmin(onboardAdminName, onboardAdminPhone, onboardAdminEmail, onboardAdminRole);
+                                if (!res?.success) {
+                                  setOperatorFormError(res?.error || 'Failed to onboard operator.');
+                                  return;
+                                }
                                 setOnboardAdminName('');
                                 setOnboardAdminPhone('');
                                 setOnboardAdminEmail('');
@@ -7464,10 +7532,29 @@ export default function SuperAdminPanel() {
                           designatedAdmins.map(admin => {
                             const isSelected = selectedAdminToManage === admin.id;
                             const activePermsCount = Object.values(admin.permissions).filter(Boolean).length;
+                            const isMasterOperator =
+                              admin.id === 'admin_master' ||
+                              /master\s*admin|owner/i.test(String(admin.role || '')) ||
+                              normalizeAdminPhoneDigits(admin.phone) === '9999900000';
+                            const isCurrentSelf = Boolean(
+                              user?.phone &&
+                              normalizeAdminPhoneDigits(user.phone) &&
+                              normalizeAdminPhoneDigits(user.phone) === normalizeAdminPhoneDigits(admin.phone)
+                            );
+                            const isLastOperator = designatedAdmins.length <= 1;
+                            const isProtectedOperator = isMasterOperator || isCurrentSelf || isLastOperator;
+                            const protectionReason = isMasterOperator
+                              ? 'Protected: Master Admin / Owner cannot be removed'
+                              : isCurrentSelf
+                              ? 'Protected: Cannot remove your active admin account'
+                              : isLastOperator
+                              ? 'Protected: Last authorized administrator cannot be removed'
+                              : 'Revoke Terminal Privileges & Delete Operator';
                             
                             return (
                               <div 
                                 key={admin.id} 
+                                data-testid={`designated-operator-row-${admin.id}`}
                                 className={`p-4 rounded-2xl border transition-all ${
                                   isSelected 
                                     ? 'bg-red-50/20 border-red-500 dark:bg-red-950/10' 
@@ -7485,7 +7572,14 @@ export default function SuperAdminPanel() {
                                       }}
                                     />
                                     <div className="text-left">
-                                      <h5 className="font-extrabold text-[13px] text-zinc-900 dark:text-zinc-50">{admin.name}</h5>
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <h5 className="font-extrabold text-[13px] text-zinc-900 dark:text-zinc-50">{admin.name}</h5>
+                                        {isMasterOperator && (
+                                          <span className="text-[8.5px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                            Protected Owner
+                                          </span>
+                                        )}
+                                      </div>
                                       <p className="text-[10px] text-zinc-450 font-bold">{admin.role}</p>
                                       <div className="flex items-center gap-2 mt-1 text-[9px] text-zinc-450 font-mono">
                                         <span>📞 +91 {admin.phone}</span>
@@ -7497,6 +7591,7 @@ export default function SuperAdminPanel() {
 
                                   <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
                                     <button
+                                      type="button"
                                       onClick={() => {
                                         setSelectedAdminToManage(admin.id);
                                         setShowOnboardForm(false);
@@ -7510,16 +7605,34 @@ export default function SuperAdminPanel() {
                                       {isSelected ? 'Configuring' : 'Clearance Grid'}
                                     </button>
                                     <button
+                                      type="button"
+                                      data-testid={`delete-operator-btn-${admin.id}`}
+                                      disabled={isProtectedOperator}
                                       onClick={() => {
-                                        if (window.confirm(`Are you absolutely sure you want to revoke system privileges for admin ${admin.name}?`)) {
-                                          deleteDesignatedAdmin(admin.id);
-                                          if (isSelected) setSelectedAdminToManage(null);
-                                        }
+                                        if (isProtectedOperator) return;
+                                        requestAdminSaveConfirmation({
+                                          title: `Revoke & Remove Operator: ${admin.name}`,
+                                          itemType: 'Designated Operator Access Revocation',
+                                          actionVariant: 'delete',
+                                          confirmLabel: 'Revoke & Delete Operator',
+                                          description: `Permanently remove "${admin.name}" (+91 ${admin.phone}) from Designated Operators and immediately revoke all Admin/Super Admin login & API access?`,
+                                          onConfirm: async () => {
+                                            const res = await deleteDesignatedAdmin(admin.id);
+                                            if (res.success && isSelected) {
+                                              setSelectedAdminToManage(null);
+                                            }
+                                            return res;
+                                          }
+                                        });
                                       }}
-                                      className="p-1.5 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/25 transition cursor-pointer border border-transparent hover:border-rose-100"
-                                      title="Revoke Terminal Privileges"
+                                      className={`p-1.5 rounded-xl transition border ${
+                                        isProtectedOperator
+                                          ? 'text-zinc-400 bg-zinc-100 dark:bg-zinc-800/60 border-zinc-200 dark:border-zinc-700 cursor-not-allowed opacity-60'
+                                          : 'text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/25 cursor-pointer border-transparent hover:border-rose-100'
+                                      }`}
+                                      title={protectionReason}
                                     >
-                                      <Trash className="w-4 h-4" />
+                                      {isProtectedOperator ? <Lock className="w-4 h-4" /> : <Trash className="w-4 h-4" />}
                                     </button>
                                   </div>
                                 </div>

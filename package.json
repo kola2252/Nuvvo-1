@@ -9,7 +9,7 @@
   "homepage": "https://github.com/kola2252/Nuvvo#readme",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
+    "dev": "node --import tsx server.ts",
     "generate:icons": "node scripts/generate-icons.js && node scripts/sync-android-icons.js",
     "build": "npm run generate:icons && vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --sourcemap --outfile=server.js",
     "start": "node server.ts",

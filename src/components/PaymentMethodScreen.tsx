@@ -423,15 +423,15 @@ export default function PaymentMethodScreen({
   };
 
   return (
-    <div id="payment-selection-screen" className="min-h-screen bg-slate-50 dark:bg-zinc-950 pb-[calc(var(--nuvvo-bottom-nav-height,68px)+60px)] text-zinc-900 dark:text-zinc-50 transition-colors duration-200">
+    <div id="payment-selection-screen" className="nuvvo-checkout-viewport bg-slate-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-50 transition-colors duration-200">
       
       {/* TOP HEADER */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border-b border-slate-200 dark:border-zinc-800 px-4 py-3.5 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
+      <header className="nuvvo-checkout-header bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
           <button
             id="back-to-cart-review-btn"
             onClick={onBack}
-            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 transition cursor-pointer active:scale-95 flex items-center justify-center"
+            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 transition cursor-pointer active:scale-95 flex items-center justify-center shrink-0"
             title="Back to Cart Review"
           >
             <ChevronLeft className="w-5 h-5" />
@@ -439,18 +439,18 @@ export default function PaymentMethodScreen({
           <div className="w-8 h-8 rounded-full bg-black p-0.5 border border-amber-500/30 shrink-0 flex items-center justify-center shadow-xs">
             <img src="/nuvvo-logo.png" alt="Nuvvo Logo" className="w-full h-full rounded-full object-contain" referrerPolicy="no-referrer" />
           </div>
-          <div>
-            <h1 className="text-sm font-black tracking-tight text-zinc-900 dark:text-zinc-50 uppercase flex items-center gap-1.5">
+          <div className="min-w-0 flex-1">
+            <h1 className="text-xs sm:text-sm font-black tracking-tight text-zinc-900 dark:text-zinc-50 uppercase truncate">
               Payment & Checkout
             </h1>
-            <p className="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono">
+            <p className="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono truncate">
               Ref: #{orderRef} • {itemCount} {itemCount === 1 ? 'item' : 'items'}
             </p>
           </div>
         </div>
 
         {/* Amount Pill */}
-        <div className="text-right">
+        <div className="text-right shrink-0">
           <span className="text-[9px] font-bold text-zinc-400 uppercase tracking-widest block">Payable</span>
           <span className="text-sm font-black font-mono text-emerald-600 dark:text-emerald-400">
             ₹{amountPayable}
@@ -579,18 +579,18 @@ export default function PaymentMethodScreen({
         )}
 
         {/* 2. PAYMENT METHOD SELECTOR TABS */}
-        <div className="flex bg-slate-200/70 dark:bg-zinc-850 p-1 rounded-2xl gap-1">
+        <div className="grid grid-cols-2 sm:flex bg-slate-200/70 dark:bg-zinc-850 p-1.5 rounded-2xl gap-1.5">
           {isUpiEnabled && (
             <button
               type="button"
               onClick={() => setSelectedCategory('UPI')}
-              className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+              className={`flex-1 py-2.5 px-2.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5 text-center leading-tight ${
                 selectedCategory === 'UPI'
                   ? 'bg-orange-500 text-white shadow-sm'
                   : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
               }`}
             >
-              <Smartphone className="w-3.5 h-3.5" /> Direct UPI
+              <Smartphone className="w-3.5 h-3.5 shrink-0" /> Direct UPI
             </button>
           )}
 
@@ -598,38 +598,38 @@ export default function PaymentMethodScreen({
             <button
               type="button"
               onClick={() => setSelectedCategory('COD')}
-              className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+              className={`flex-1 py-2.5 px-2.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5 text-center leading-tight ${
                 selectedCategory === 'COD'
                   ? 'bg-orange-500 text-white shadow-sm'
                   : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
               }`}
             >
-              <IndianRupee className="w-3.5 h-3.5" /> Cash on Delivery (COD)
+              <IndianRupee className="w-3.5 h-3.5 shrink-0" /> Cash on Delivery (COD)
             </button>
           )}
 
           <button
             type="button"
             onClick={() => setSelectedCategory('PhonePe')}
-            className={`flex-1 py-2.5 px-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+            className={`flex-1 py-2.5 px-2.5 rounded-xl text-[11px] sm:text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5 text-center leading-tight ${
               selectedCategory === 'PhonePe'
                 ? 'bg-purple-600 text-white shadow-sm'
                 : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
             }`}
           >
-            <Zap className="w-3.5 h-3.5" /> PhonePe PG
+            <Zap className="w-3.5 h-3.5 shrink-0" /> PhonePe PG
           </button>
 
           <button
             type="button"
             onClick={() => setSelectedCategory('Wallet')}
-            className={`py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+            className={`py-2.5 px-2.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5 text-center leading-tight ${
               selectedCategory === 'Wallet'
                 ? 'bg-orange-500 text-white shadow-sm'
                 : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
             }`}
           >
-            <Wallet className="w-3.5 h-3.5" /> Wallet
+            <Wallet className="w-3.5 h-3.5 shrink-0" /> Wallet
           </button>
         </div>
 
@@ -721,29 +721,29 @@ export default function PaymentMethodScreen({
             </div>
 
             {/* UPI Sub-Mode Switcher: Scan & Pay QR vs Direct Apps */}
-            <div className="flex bg-slate-200/80 dark:bg-zinc-800 p-1 rounded-2xl gap-1">
+            <div className="grid grid-cols-2 sm:flex bg-slate-200/80 dark:bg-zinc-800 p-1 rounded-2xl gap-1">
               <button
                 type="button"
                 onClick={() => setUpiSubMode('qr')}
-                className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                className={`flex-1 py-2.5 px-2 sm:px-3 rounded-xl text-[10.5px] sm:text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer text-center leading-tight ${
                   upiSubMode === 'qr'
                     ? 'bg-orange-500 text-white shadow-sm'
                     : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                 }`}
               >
-                <QrCode className="w-3.5 h-3.5" />
+                <QrCode className="w-3.5 h-3.5 shrink-0" />
                 <span>Scan & Pay QR (PhonePe QR)</span>
               </button>
               <button
                 type="button"
                 onClick={() => setUpiSubMode('apps')}
-                className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                className={`flex-1 py-2.5 px-2 sm:px-3 rounded-xl text-[10.5px] sm:text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer text-center leading-tight ${
                   upiSubMode === 'apps'
                     ? 'bg-orange-500 text-white shadow-sm'
                     : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                 }`}
               >
-                <Smartphone className="w-3.5 h-3.5" />
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
                 <span>Direct UPI Apps</span>
               </button>
             </div>
@@ -1151,12 +1151,12 @@ export default function PaymentMethodScreen({
       {/* MODAL 1: RETURN CONFIRMATION MODAL (CUSTOMER RETURN FROM UPI APP) */}
       <AnimatePresence>
         {showUpiConfirmModal && (
-          <div className="fixed inset-0 z-50 bg-zinc-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-4">
+          <div className="nuvvo-checkout-modal-backdrop fixed inset-0 z-50 bg-zinc-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center">
             <motion.div
               initial={{ opacity: 0, y: 40 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 40 }}
-              className="bg-white dark:bg-zinc-900 rounded-3xl p-6 max-w-sm w-full border border-slate-200 dark:border-zinc-800 shadow-2xl text-left space-y-4"
+              className="nuvvo-checkout-modal-card bg-white dark:bg-zinc-900 rounded-3xl p-5 sm:p-6 max-w-sm w-full border border-slate-200 dark:border-zinc-800 shadow-2xl text-left space-y-4"
             >
               <div className="flex justify-between items-start">
                 <div className="flex items-center gap-2.5">
@@ -1260,12 +1260,12 @@ export default function PaymentMethodScreen({
       {/* MODAL 2: DYNAMIC FALLBACK QR CODE MODAL (Requirement #9 & #10) */}
       <AnimatePresence>
         {showFallbackQrModal && (
-          <div className="fixed inset-0 z-50 bg-zinc-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="nuvvo-checkout-modal-backdrop fixed inset-0 z-50 bg-zinc-950/80 backdrop-blur-sm flex items-center justify-center">
             <motion.div
               initial={{ scale: 0.92, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.92, opacity: 0 }}
-              className="bg-white dark:bg-zinc-900 rounded-3xl p-6 max-w-sm w-full border border-slate-200 dark:border-zinc-800 shadow-2xl text-center space-y-4"
+              className="nuvvo-checkout-modal-card bg-white dark:bg-zinc-900 rounded-3xl p-5 sm:p-6 max-w-sm w-full border border-slate-200 dark:border-zinc-800 shadow-2xl text-center space-y-4"
             >
               {/* Header */}
               <div className="flex justify-between items-center border-b border-slate-100 dark:border-zinc-800 pb-3">

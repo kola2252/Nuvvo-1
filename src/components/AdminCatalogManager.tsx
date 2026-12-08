@@ -67,8 +67,11 @@ function AdminCatalogManager() {
           } else {
             setFeedback({ type: 'error', message: res.error || 'Failed to remove dish' });
           }
+          return res;
         } catch (e: any) {
-          setFeedback({ type: 'error', message: e?.message || 'Error deleting dish' });
+          const errMsg = e?.message || 'Error deleting dish';
+          setFeedback({ type: 'error', message: errMsg });
+          return { success: false, error: errMsg };
         }
       }
     });
@@ -93,6 +96,7 @@ function AdminCatalogManager() {
         } else {
           setFeedback({ type: 'error', message: res?.error || 'Failed to remove restaurant' });
         }
+        return res;
       }
     });
   };

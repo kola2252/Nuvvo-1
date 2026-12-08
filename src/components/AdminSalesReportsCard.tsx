@@ -281,6 +281,7 @@ export default function AdminSalesReportsCard() {
         } else {
           setExportNotice(res.error || 'Could not update report visibility.');
         }
+        return res;
       },
     });
   };

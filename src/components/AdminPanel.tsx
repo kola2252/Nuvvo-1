@@ -2447,10 +2447,15 @@ export default function AdminPanel({
                                     actionVariant: 'delete',
                                     confirmLabel: 'Remove Rider',
                                     description: `Are you sure you want to remove delivery partner "${rider.name}" (+91 ${rider.phone}) from the active fleet?`,
-                                    onConfirm: () => {
-                                      removeDeliveryPartner(rider.id);
-                                      setRiderControlNotice(`Removed rider "${rider.name}" from fleet.`);
-                                      setTimeout(() => setRiderControlNotice(null), 3500);
+                                    onConfirm: async () => {
+                                      const res = await removeDeliveryPartner(rider.id);
+                                      if (res.success) {
+                                        setRiderControlNotice(`Removed rider "${rider.name}" from fleet.`);
+                                        setTimeout(() => setRiderControlNotice(null), 3500);
+                                      } else {
+                                        setRiderControlNotice(res.error || `Failed to remove rider "${rider.name}".`);
+                                      }
+                                      return res;
                                     }
                                   });
                                 }}
@@ -3196,6 +3201,7 @@ export default function AdminPanel({
                                 res.error || `Could not update ${label}.`
                               );
                             }
+                            return res;
                           }
                         });
                       };
@@ -3474,6 +3480,7 @@ export default function AdminPanel({
                             } else {
                               setTerritoryNotice(res.error || 'Could not update console records.');
                             }
+                            return res;
                           },
                         });
                       };
@@ -3516,6 +3523,7 @@ export default function AdminPanel({
                             } else {
                               setTerritoryNotice(errMsg);
                             }
+                            return { success: ok, error: errMsg || undefined };
                           }
                         });
                       };
@@ -4216,7 +4224,7 @@ export default function AdminPanel({
                         <p className="text-[10px] text-orange-500 font-extrabold uppercase mt-0.5 tracking-wide">
                           Define New Local Restaurant Details
                         </p>
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           <div>
                             <label className="block text-[8.5px] text-zinc-400 mb-0.5 font-bold uppercase">Restaurant Name</label>
                             <input 
@@ -4245,7 +4253,7 @@ export default function AdminPanel({
                             </select>
                           </div>
                         </div>
-                        <div className="grid grid-cols-3 gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                           <div>
                             <label className="block text-[8.5px] text-zinc-400 mb-0.5 font-bold uppercase">Cuisines (comma sep)</label>
                             <input 
@@ -5470,9 +5478,7 @@ export default function AdminPanel({
                         actionVariant: 'delete',
                         confirmLabel: tAdmin('clearAllPromoCodesBtn', adminLanguage),
                         description: tAdmin('deleteWarningBody', adminLanguage),
-                        onConfirm: () => {
-                          clearAllCoupons();
-                        }
+                        onConfirm: async () => await clearAllCoupons()
                       });
                     }}
                     className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
@@ -5894,9 +5900,12 @@ export default function AdminPanel({
                                 actionVariant: 'delete',
                                 confirmLabel: 'Delete Coupon',
                                 description: `Are you sure you want to permanently remove promo code "${item.code}"?`,
-                                onConfirm: () => {
-                                  removeCoupon(item.code);
-                                  if (editingCouponCode === item.code) resetCouponForm();
+                                onConfirm: async () => {
+                                  const res = await removeCoupon(item.code);
+                                  if (res.success && editingCouponCode === item.code) {
+                                    resetCouponForm();
+                                  }
+                                  return res;
                                 }
                               });
                             }}
@@ -5964,9 +5973,7 @@ export default function AdminPanel({
                           actionVariant: 'delete',
                           confirmLabel: 'Clear Banners',
                           description: 'Are you sure you want to clear all promotional carousel banners? The home screen will have no banner carousel.',
-                          onConfirm: () => {
-                            clearAllBanners();
-                          }
+                          onConfirm: async () => await clearAllBanners()
                         });
                       }}
                       className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
@@ -6237,9 +6244,7 @@ export default function AdminPanel({
                               actionVariant: 'delete',
                               confirmLabel: 'Delete Banner',
                               description: `Are you sure you want to remove banner "${b.title}" from the home carousel?`,
-                              onConfirm: () => {
-                                deleteBanner(b.id);
-                              }
+                              onConfirm: async () => await deleteBanner(b.id)
                             });
                           }}
                           className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
@@ -6641,12 +6646,15 @@ export default function AdminPanel({
                                               type: 'success'
                                             });
                                             setTimeout(() => setFranchiseNotice(null), 5000);
+                                            return { success: true };
                                           } catch (err: any) {
+                                            const errMsg = `Failed to reject application: ${err?.message || 'Error'}`;
                                             setFranchiseNotice({
                                               id: app.id,
-                                              msg: `Failed to reject application: ${err?.message || 'Error'}`,
+                                              msg: errMsg,
                                               type: 'error'
                                             });
+                                            return { success: false, error: errMsg };
                                           } finally {
                                             setFranchiseProcessingId(null);
                                           }

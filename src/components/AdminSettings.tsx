@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { isSuperAdminRole, hasActiveSuperAdminJwtSession } from '../config/authConfig';
 import LazyImage from './LazyImage';
+import NuvvoSmartCustomizer from './NuvvoSmartCustomizer';
 import { FoodItem, Restaurant } from '../types';
 import { tAdmin } from '../utils/translations';
 
@@ -91,6 +92,7 @@ function AdminSettings() {
             message: res?.error || `Failed to delete dish "${dish.name}".`
           });
         }
+        return res;
       }
     });
   };
@@ -123,11 +125,14 @@ function AdminSettings() {
             message: res?.error || `Failed to delete restaurant "${restaurant.name}".`
           });
         }
+        return res;
       }
     });
   };
 
   return (
+    <div className="space-y-6">
+    <NuvvoSmartCustomizer />
     <section
       id="admin-settings-governance"
       className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4"
@@ -329,6 +334,7 @@ function AdminSettings() {
         </div>
       )}
     </section>
+    </div>
   );
 }
 

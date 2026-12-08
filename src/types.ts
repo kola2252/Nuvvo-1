@@ -636,6 +636,46 @@ export interface CatalogSyncStatus {
   supabaseSynced?: boolean;
 }
 
+export type HomeSectionId =
+  | 'header'
+  | 'search'
+  | 'banners'
+  | 'diet_categories'
+  | 'offers'
+  | 'recommended'
+  | 'restaurants';
+
+export type BottomNavItemId = 'home' | 'cart' | 'orders' | 'account' | 'franchise';
+
+export interface HomeSectionLayoutItem {
+  id: HomeSectionId;
+  label: string;
+  visible: boolean;
+  essential?: boolean;
+}
+
+export interface BottomNavLayoutItem {
+  id: BottomNavItemId;
+  label: string;
+  visible: boolean;
+  essential?: boolean;
+}
+
+export interface AppLayoutConfig {
+  version: number;
+  revision: number;
+  updatedAt: string;
+  updatedBy?: string;
+  homeSections: HomeSectionLayoutItem[];
+  categoryOrder: string[];
+  hiddenCategoryIds: string[];
+  restaurantOrder: string[];
+  hiddenRestaurantIds: string[];
+  bannerOrder: string[];
+  hiddenBannerIds: string[];
+  bottomNav: BottomNavLayoutItem[];
+}
+
 
 
 

@@ -40,7 +40,12 @@ import {
   verifyAdminPin, 
   verifyAdminMasterCode,
   isAuthorizedAdminAccountPhone,
+  isAuthorizedAdminAccountPhoneAsync,
   isMasterAdminPhone,
+  isProtectedMasterOperator,
+  isOperatorPhoneRevoked,
+  getDesignatedOperatorsState,
+  persistDesignatedOperatorsState,
   maskAdminPhoneDisplay,
   normalizePhone,
   resolveCallerIdentity,
@@ -86,6 +91,11 @@ import {
   formatTime12hIST,
   normalizeTime24
 } from "./src/utils/operatingHours.js";
+import {
+  createDefaultAppLayout,
+  normalizeAppLayoutConfig,
+  areLayoutsEquivalent
+} from "./src/utils/appLayoutCustomizer.js";
 
 dotenv.config();
 
@@ -227,10 +237,13 @@ export function createSignedSessionToken(phone: string, role: 'normal_user' | 'a
   return token;
 }
 
-export function verifySignedSessionToken(token: string): { valid: boolean; phone?: string; role?: 'normal_user' | 'admin' | 'super_admin' } {
+export function verifySignedSessionToken(token: string): { valid: boolean; revoked?: boolean; phone?: string; role?: 'normal_user' | 'admin' | 'super_admin' } {
   if (!token) return { valid: false };
 
   const jwtCheck = verifySignedSessionJwt(token);
+  if (jwtCheck.revoked) {
+    return { valid: false, revoked: true, phone: jwtCheck.phone };
+  }
   if (jwtCheck.valid && jwtCheck.role) {
     return {
       valid: true,
@@ -242,14 +255,32 @@ export function verifySignedSessionToken(token: string): { valid: boolean; phone
   // Legacy in-memory session token fallback (non-JWT tokens only)
   if (!token.startsWith('nuvvo_jwt_') && serverSessions.has(token)) {
     const s = serverSessions.get(token)!;
+    if ((s.role === 'admin' || s.role === 'super_admin') && !isMasterAdminPhone(s.phone) && !isAuthorizedAdminAccountPhone(s.phone)) {
+      serverSessions.delete(token);
+      persistSessions(serverSessions);
+      return { valid: false, revoked: true, phone: s.phone };
+    }
     return { valid: true, phone: s.phone, role: s.role };
   }
 
   return { valid: false };
 }
 
+function purgeSessionsForPhone(phone: string) {
+  const clean = normalizePhone(phone);
+  if (!clean) return;
+  let changed = false;
+  for (const [tok, sess] of Array.from(serverSessions.entries())) {
+    if (normalizePhone(sess.phone) === clean && (sess.role === 'admin' || sess.role === 'super_admin')) {
+      serverSessions.delete(tok);
+      changed = true;
+    }
+  }
+  if (changed) persistSessions(serverSessions);
+}
+
 // Middleware to strictly enforce administrator privileges on server endpoints
-function requireAdminAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
+async function requireAdminAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
   const authHeader = req.headers.authorization;
   const token = authHeader && authHeader.startsWith('Bearer ')
     ? authHeader.substring(7).trim()
@@ -261,11 +292,26 @@ function requireAdminAuth(req: express.Request, res: express.Response, next: exp
 
   const verified = verifySignedSessionToken(token);
   if (!verified.valid) {
-    return res.status(401).json({ success: false, error: "Unauthorized: Invalid or expired administrator session." });
+    return res.status(401).json({
+      success: false,
+      revoked: Boolean(verified.revoked),
+      error: verified.revoked
+        ? "Access Revoked: This operator account has been removed from authorized administrators."
+        : "Unauthorized: Invalid or expired administrator session."
+    });
   }
 
   if (verified.role !== 'admin' && verified.role !== 'super_admin') {
     return res.status(403).json({ success: false, error: "Forbidden: Only an Admin or Super Admin can access or modify these settings." });
+  }
+
+  if (!isMasterAdminPhone(verified.phone || '') && !(await isAuthorizedAdminAccountPhoneAsync(verified.phone || ''))) {
+    purgeSessionsForPhone(verified.phone || '');
+    return res.status(401).json({
+      success: false,
+      revoked: true,
+      error: "Access Revoked: This operator account has been removed from authorized administrators."
+    });
   }
 
   (req as any).user = { phone: verified.phone, role: verified.role };
@@ -273,7 +319,7 @@ function requireAdminAuth(req: express.Request, res: express.Response, next: exp
 }
 
 // Middleware to strictly enforce unified Admin privileges on protected catalog/config endpoints
-function requireSuperAdminAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
+async function requireSuperAdminAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
   const authHeader = req.headers.authorization;
   const token = authHeader && authHeader.startsWith('Bearer ')
     ? authHeader.substring(7).trim()
@@ -285,11 +331,26 @@ function requireSuperAdminAuth(req: express.Request, res: express.Response, next
 
   const verified = verifySignedSessionToken(token);
   if (!verified.valid) {
-    return res.status(401).json({ success: false, error: "Unauthorized: Invalid or expired administrator session." });
+    return res.status(401).json({
+      success: false,
+      revoked: Boolean(verified.revoked),
+      error: verified.revoked
+        ? "Access Revoked: This operator account has been removed from authorized administrators."
+        : "Unauthorized: Invalid or expired administrator session."
+    });
   }
 
   if (verified.role !== 'super_admin' && verified.role !== 'admin') {
     return res.status(403).json({ success: false, error: "Forbidden: Only an authorized Admin is permitted to perform this action." });
+  }
+
+  if (!isMasterAdminPhone(verified.phone || '') && !(await isAuthorizedAdminAccountPhoneAsync(verified.phone || ''))) {
+    purgeSessionsForPhone(verified.phone || '');
+    return res.status(401).json({
+      success: false,
+      revoked: true,
+      error: "Access Revoked: This operator account has been removed from authorized administrators."
+    });
   }
 
   (req as any).user = { phone: verified.phone, role: verified.role };
@@ -469,7 +530,7 @@ function loadDeliveryPartnersSync(): any[] {
   return [];
 }
 
-async function persistDeliveryPartners(partners: any[]) {
+async function persistDeliveryPartners(partners: any[]): Promise<{ supabaseSynced: boolean; error?: string }> {
   try {
     if (!process.env.VERCEL) {
       fs.writeFileSync(DELIVERY_PARTNERS_FILE, JSON.stringify(partners, null, 2), 'utf8');
@@ -478,14 +539,19 @@ async function persistDeliveryPartners(partners: any[]) {
   try {
     const { client } = getAdminSupabaseServerClient();
     if (client) {
-      await client.from('app_settings').upsert([{
+      const { error } = await client.from('app_settings').upsert([{
         key: 'delivery_partners',
         value: partners,
         description: 'Registered Nuvvo delivery partners fleet',
         updated_at: new Date().toISOString()
       }], { onConflict: 'key' });
+      if (error) return { supabaseSynced: false, error: error.message };
+      return { supabaseSynced: true };
     }
-  } catch {}
+  } catch (e: any) {
+    return { supabaseSynced: false, error: e?.message };
+  }
+  return { supabaseSynced: false };
 }
 
 interface HotelRecord {
@@ -815,7 +881,144 @@ async function persistServerCategories(list: any[]): Promise<{ categories: any[]
   return { categories: serverCategories, supabaseSynced, error: errorMsg };
 }
 
-let serverHotels: HotelRecord[] = [...INITIAL_HOTELS];
+const HOTELS_FILE = path.join(process.cwd(), '.server_hotels.json');
+function loadServerHotelsSync(): HotelRecord[] {
+  try {
+    if (!process.env.VERCEL && fs.existsSync(HOTELS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(HOTELS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [...INITIAL_HOTELS];
+}
+let serverHotels: HotelRecord[] = loadServerHotelsSync();
+
+async function getActiveHotels(): Promise<HotelRecord[]> {
+  try {
+    const { client } = getAdminSupabaseServerClient();
+    if (client) {
+      const { data } = await client.from('app_settings').select('value').eq('key', 'hotels_catalog').maybeSingle();
+      if (Array.isArray(data?.value)) {
+        serverHotels = data.value as HotelRecord[];
+      }
+    }
+  } catch {}
+  return serverHotels;
+}
+
+async function persistServerHotels(list: HotelRecord[]): Promise<{ hotels: HotelRecord[]; supabaseSynced: boolean; error?: string }> {
+  serverHotels = list;
+  try {
+    if (!process.env.VERCEL) {
+      fs.writeFileSync(HOTELS_FILE, JSON.stringify(serverHotels, null, 2), 'utf8');
+    }
+  } catch {}
+  let supabaseSynced = false;
+  let errorMsg: string | undefined;
+  try {
+    const { client } = getAdminSupabaseServerClient();
+    if (client) {
+      const { error } = await client.from('app_settings').upsert([{
+        key: 'hotels_catalog',
+        value: serverHotels,
+        description: 'Managed hotel partners directory',
+        updated_at: new Date().toISOString()
+      }], { onConflict: 'key' });
+      if (error) errorMsg = error.message;
+      else supabaseSynced = true;
+    }
+  } catch (e: any) {
+    errorMsg = e?.message;
+  }
+  return { hotels: serverHotels, supabaseSynced, error: errorMsg };
+}
+
+const BANNERS_FILE = path.join(process.cwd(), '.server_banners.json');
+function loadServerBannersSync(): any[] | null {
+  try {
+    if (!process.env.VERCEL && fs.existsSync(BANNERS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(BANNERS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return null;
+}
+let serverBanners: any[] | null = loadServerBannersSync();
+
+async function getActiveBanners(): Promise<any[] | null> {
+  try {
+    const { client } = getAdminSupabaseServerClient();
+    if (client) {
+      const { data } = await client.from('app_settings').select('value').eq('key', 'banners').maybeSingle();
+      if (Array.isArray(data?.value)) {
+        serverBanners = data.value;
+      }
+    }
+  } catch {}
+  return serverBanners;
+}
+
+async function persistServerBanners(list: any[]): Promise<{ banners: any[]; supabaseSynced: boolean; error?: string }> {
+  serverBanners = Array.isArray(list) ? list : [];
+  try {
+    if (!process.env.VERCEL) {
+      fs.writeFileSync(BANNERS_FILE, JSON.stringify(serverBanners, null, 2), 'utf8');
+    }
+  } catch {}
+  let supabaseSynced = false;
+  let errorMsg: string | undefined;
+  try {
+    const { client } = getAdminSupabaseServerClient();
+    if (client) {
+      const nowIso = new Date().toISOString();
+      const { error } = await client.from('app_settings').upsert([
+        { key: 'banners', value: serverBanners, description: 'Promotional carousel banners', updated_at: nowIso },
+        { key: 'home_banners', value: serverBanners, description: 'Home screen promotional carousel banners', updated_at: nowIso }
+      ], { onConflict: 'key' });
+      if (error) errorMsg = error.message;
+      else supabaseSynced = true;
+    }
+  } catch (e: any) {
+    errorMsg = e?.message;
+  }
+  await recordSyncSaveEvent('banners', `Saved ${serverBanners.length} banners`, supabaseSynced);
+  return { banners: serverBanners, supabaseSynced, error: errorMsg };
+}
+
+const REVIEWS_FILE = path.join(process.cwd(), '.server_reviews.json');
+function loadServerReviewsSync(): any[] {
+  try {
+    if (!process.env.VERCEL && fs.existsSync(REVIEWS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(REVIEWS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
+}
+let serverReviews: any[] = loadServerReviewsSync();
+const DELETED_REVIEWS_FILE = path.join(process.cwd(), '.server_deleted_reviews.json');
+function loadDeletedReviewIdsSync(): string[] {
+  try {
+    if (!process.env.VERCEL && fs.existsSync(DELETED_REVIEWS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(DELETED_REVIEWS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed.map(String);
+    }
+  } catch {}
+  return [];
+}
+let serverDeletedReviewIds: string[] = loadDeletedReviewIdsSync();
+
+const SCHEDULED_NOTIFS_FILE = path.join(process.cwd(), '.server_scheduled_notifications.json');
+function loadScheduledNotifsSync(): any[] {
+  try {
+    if (!process.env.VERCEL && fs.existsSync(SCHEDULED_NOTIFS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SCHEDULED_NOTIFS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {}
+  return [];
+}
+let serverScheduledNotifs: any[] = loadScheduledNotifsSync();
 
 // Server-side rate-limit circuit breaker for Gemini API calls
 let geminiCooldownUntil = 0;
@@ -2398,7 +2601,7 @@ Current User Query: ${message}`;
       let isExpired = false;
 
       // Check Master Code ONLY for explicit Admin Master Code verification without an OTP challenge token
-      if (requestedRole === 'Admin' && !challengeToken && isAuthorizedAdminAccountPhone(cleanPhone)) {
+      if (requestedRole === 'Admin' && !challengeToken && (await isAuthorizedAdminAccountPhoneAsync(cleanPhone))) {
         const pinCheck = await verifyAdminMasterCode(cleanPhone, inputCode);
         if (pinCheck.locked) {
           return res.status(429).json({
@@ -2546,7 +2749,7 @@ Current User Query: ${message}`;
     });
   });
 
-  app.post(["/api/auth/verify-role", "/auth/verify-role"], (req, res) => {
+  app.post(["/api/auth/verify-role", "/auth/verify-role"], async (req, res) => {
     const authHeader = req.headers.authorization;
     const token = authHeader?.startsWith('Bearer ') ? authHeader.substring(7).trim() : req.body?.token;
     if (!token) {
@@ -2554,14 +2757,25 @@ Current User Query: ${message}`;
     }
     const verified = verifySignedSessionToken(token);
     if (!verified.valid) {
-      return res.json({ role: 'normal_user', isAuthorizedAdmin: false });
+      return res.json({
+        role: 'normal_user',
+        isAuthorizedAdmin: false,
+        ...(verified.revoked ? { revoked: true } : {})
+      });
     }
-    const isAuthAdmin = verified.role === 'admin' || verified.role === 'super_admin';
+    const isAuthAdminRole = verified.role === 'admin' || verified.role === 'super_admin';
+    if (isAuthAdminRole) {
+      const stillAuthorized = await isAuthorizedAdminAccountPhoneAsync(verified.phone || '');
+      if (!stillAuthorized) {
+        if (verified.phone) purgeSessionsForPhone(verified.phone);
+        return res.json({ role: 'normal_user', isAuthorizedAdmin: false, revoked: true });
+      }
+    }
     res.json({
       role: verified.role,
-      phone: isAuthAdmin ? maskAdminPhoneDisplay(verified.phone) : verified.phone,
-      maskedPhone: isAuthAdmin ? maskAdminPhoneDisplay(verified.phone) : undefined,
-      isAuthorizedAdmin: isAuthAdmin
+      phone: isAuthAdminRole ? maskAdminPhoneDisplay(verified.phone) : verified.phone,
+      maskedPhone: isAuthAdminRole ? maskAdminPhoneDisplay(verified.phone) : undefined,
+      isAuthorizedAdmin: isAuthAdminRole
     });
   });
 
@@ -3339,13 +3553,15 @@ Current User Query: ${message}`;
   });
 
   // --- HOTELS MANAGEMENT APIS ---
-  app.get("/api/hotels", (_req, res) => {
-    res.json(serverHotels);
+  app.get("/api/hotels", async (_req, res) => {
+    const hotels = await getActiveHotels();
+    res.json(hotels);
   });
 
-  app.post("/api/admin/hotels", requireAdminAuth, (req, res) => {
+  app.post("/api/admin/hotels", requireAdminAuth, async (req, res) => {
     const { name, description, address, phone, image, status, rating } = req.body;
     if (!name) return res.status(400).json({ error: "Hotel name is required." });
+    const current = await getActiveHotels();
     const newHotel: HotelRecord = {
       id: `hotel_${Date.now()}`,
       name: String(name).trim(),
@@ -3356,30 +3572,273 @@ Current User Query: ${message}`;
       status: status || 'Active',
       rating: Number(rating) || 4.7
     };
-    serverHotels = [newHotel, ...serverHotels];
+    const nextList = [newHotel, ...current];
+    const persisted = await persistServerHotels(nextList);
     broadcastCatalogSSE('hotel_created', newHotel);
-    res.status(201).json({ success: true, hotel: newHotel });
+    res.status(201).json({ success: true, hotel: newHotel, hotels: persisted.hotels, supabaseSynced: persisted.supabaseSynced });
   });
 
-  app.put("/api/admin/hotels/:id", requireAdminAuth, (req, res) => {
+  app.put("/api/admin/hotels/:id", requireAdminAuth, async (req, res) => {
     const { id } = req.params;
-    const index = serverHotels.findIndex((h) => String(h.id) === String(id));
+    const current = await getActiveHotels();
+    const index = current.findIndex((h) => String(h.id) === String(id));
     if (index === -1) return res.status(404).json({ error: "Hotel not found." });
 
-    serverHotels[index] = {
-      ...serverHotels[index],
+    const updated = {
+      ...current[index],
       ...req.body,
-      id: serverHotels[index].id
+      id: current[index].id
     };
-    broadcastCatalogSSE('hotel_updated', serverHotels[index]);
-    res.json({ success: true, hotel: serverHotels[index] });
+    const nextList = current.map((h, i) => (i === index ? updated : h));
+    const persisted = await persistServerHotels(nextList);
+    broadcastCatalogSSE('hotel_updated', updated);
+    res.json({ success: true, hotel: updated, hotels: persisted.hotels, supabaseSynced: persisted.supabaseSynced });
   });
 
-  app.delete("/api/admin/hotels/:id", requireSuperAdminAuth, (req, res) => {
+  app.delete("/api/admin/hotels/:id", requireSuperAdminAuth, async (req, res) => {
     const { id } = req.params;
-    serverHotels = serverHotels.filter((h) => String(h.id) !== String(id));
+    const current = await getActiveHotels();
+    const nextList = current.filter((h) => String(h.id) !== String(id));
+    const persisted = await persistServerHotels(nextList);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({
+        success: false,
+        error: persisted.error || 'Failed to delete hotel in Supabase.'
+      });
+    }
     broadcastCatalogSSE('hotel_deleted', { id });
-    res.json({ success: true, message: "Hotel removed successfully." });
+    res.json({ success: true, message: "Hotel removed successfully.", hotels: persisted.hotels, supabaseSynced: persisted.supabaseSynced });
+  });
+
+  // --- PROMOTIONAL BANNERS MANAGEMENT APIS ---
+  app.get("/api/banners", async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+    const list = await getActiveBanners();
+    res.json({ success: true, banners: list });
+  });
+
+  app.put("/api/admin/banners", requireAdminAuth, async (req, res) => {
+    const { banners } = req.body || {};
+    if (!Array.isArray(banners)) {
+      return res.status(400).json({ success: false, error: 'Banners array is required.' });
+    }
+    const persisted = await persistServerBanners(banners);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({ success: false, error: persisted.error || 'Failed to save banners to Supabase.' });
+    }
+    broadcastCatalogSSE('banners_updated', { banners: persisted.banners });
+    return res.json({ success: true, banners: persisted.banners, supabaseSynced: persisted.supabaseSynced });
+  });
+
+  app.delete("/api/admin/banners/:id", requireAdminAuth, async (req, res) => {
+    const targetId = String(req.params.id || '').trim();
+    const current = (await getActiveBanners()) || [];
+    const nextList = current.filter((b: any) => String(b?.id) !== targetId);
+    const persisted = await persistServerBanners(nextList);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({ success: false, error: persisted.error || 'Failed to delete banner in Supabase.' });
+    }
+    broadcastCatalogSSE('banners_updated', { banners: persisted.banners });
+    return res.json({ success: true, deletedId: targetId, banners: persisted.banners, supabaseSynced: persisted.supabaseSynced });
+  });
+
+  app.delete("/api/admin/banners", requireAdminAuth, async (_req, res) => {
+    const persisted = await persistServerBanners([]);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({ success: false, error: persisted.error || 'Failed to clear banners in Supabase.' });
+    }
+    broadcastCatalogSSE('banners_updated', { banners: [] });
+    return res.json({ success: true, banners: [], supabaseSynced: persisted.supabaseSynced });
+  });
+
+  // --- DESIGNATED OPERATORS & ACCESS REVOCATION APIS ---
+  app.get("/api/admin/operators", requireSuperAdminAuth, async (_req, res) => {
+    const state = await getDesignatedOperatorsState({ bypassCache: true });
+    res.json({ success: true, operators: state.operators, revokedPhones: state.revokedPhones });
+  });
+
+  app.post("/api/admin/operators", requireSuperAdminAuth, async (req, res) => {
+    const { name, phone, email, role } = req.body || {};
+    const cleanName = String(name || '').trim();
+    const cleanPhone = normalizePhone(phone || '');
+    const cleanEmail = String(email || '').trim();
+    const cleanRole = String(role || 'Operations Officer').trim();
+
+    if (!cleanName || !cleanPhone || cleanPhone.length !== 10 || !cleanEmail) {
+      return res.status(400).json({ success: false, error: 'Valid name, 10-digit mobile number, and email are required.' });
+    }
+
+    const state = await getDesignatedOperatorsState({ bypassCache: true });
+    if (state.operators.some(op => normalizePhone(op.phone) === cleanPhone)) {
+      return res.status(409).json({ success: false, error: `Operator with mobile ${cleanPhone} is already registered.` });
+    }
+
+    const newOp = {
+      id: `admin_${Date.now()}`,
+      name: cleanName,
+      phone: cleanPhone,
+      email: cleanEmail,
+      role: cleanRole,
+      avatar: `https://images.unsplash.com/photo-${1500000000000 + Math.floor(Math.random() * 100000)}?w=150&auto=format&fit=crop&q=80`,
+      joinedAt: new Date().toISOString(),
+      permissions: {
+        canDeleteRestaurants: false,
+        canProcessRefunds: false,
+        canEditFoodItems: false,
+        canManageCoupons: false,
+        canBroadcastCampaigns: false,
+        canApproveFranchise: false,
+        canOnboardRiders: false
+      }
+    };
+
+    const nextOps = [...state.operators, newOp];
+    const nextRevoked = state.revokedPhones.filter(p => normalizePhone(p) !== cleanPhone);
+    const persisted = await persistDesignatedOperatorsState(nextOps, nextRevoked);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({ success: false, error: persisted.error || 'Failed to save designated operator to Supabase.' });
+    }
+    broadcastCatalogSSE('operators_updated', { operators: persisted.operators, revokedPhones: persisted.revokedPhones });
+    return res.status(201).json({ success: true, operator: newOp, operators: persisted.operators, supabaseSynced: persisted.supabaseSynced });
+  });
+
+  app.patch("/api/admin/operators/:id/permissions", requireSuperAdminAuth, async (req, res) => {
+    const { id } = req.params;
+    const { permissionKey, value, permissions } = req.body || {};
+    const state = await getDesignatedOperatorsState({ bypassCache: true });
+    const targetIdx = state.operators.findIndex(op => String(op.id) === String(id));
+    if (targetIdx === -1) {
+      return res.status(404).json({ success: false, error: 'Designated operator not found.' });
+    }
+    const target = state.operators[targetIdx];
+    const updatedPerms = permissions
+      ? { ...target.permissions, ...permissions }
+      : permissionKey
+      ? { ...target.permissions, [permissionKey]: value !== undefined ? Boolean(value) : !Boolean((target.permissions as any)?.[permissionKey]) }
+      : target.permissions;
+
+    const updatedOp = { ...target, permissions: updatedPerms };
+    const nextOps = state.operators.map((op, i) => (i === targetIdx ? updatedOp : op));
+    const persisted = await persistDesignatedOperatorsState(nextOps, state.revokedPhones);
+    broadcastCatalogSSE('operators_updated', { operators: persisted.operators, revokedPhones: persisted.revokedPhones });
+    return res.json({ success: true, operator: updatedOp, operators: persisted.operators, supabaseSynced: persisted.supabaseSynced });
+  });
+
+  app.delete("/api/admin/operators/:id", requireSuperAdminAuth, async (req, res) => {
+    const { id } = req.params;
+    const callerPhone = normalizePhone((req as any).user?.phone || '');
+    const state = await getDesignatedOperatorsState({ bypassCache: true });
+    const target = state.operators.find(op => String(op.id) === String(id));
+
+    if (!target) {
+      return res.status(404).json({ success: false, error: 'Designated operator not found or already removed.' });
+    }
+
+    if (isProtectedMasterOperator(target)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Protected Account: The Master Admin / Owner operator cannot be deleted or revoked.'
+      });
+    }
+
+    const targetPhone = normalizePhone(target.phone);
+    if (callerPhone && targetPhone && callerPhone === targetPhone) {
+      return res.status(403).json({
+        success: false,
+        error: 'Safety Lock: You cannot delete your own currently active administrator account.'
+      });
+    }
+
+    const nextOps = state.operators.filter(op => String(op.id) !== String(id));
+    if (nextOps.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Safety Lock: Cannot remove the last authorized administrator account.'
+      });
+    }
+
+    const nextRevoked = targetPhone ? Array.from(new Set([...state.revokedPhones, targetPhone])) : state.revokedPhones;
+    if (targetPhone) {
+      purgeSessionsForPhone(targetPhone);
+    }
+
+    const persisted = await persistDesignatedOperatorsState(nextOps, nextRevoked);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({
+        success: false,
+        error: persisted.error || 'Failed to revoke operator in Supabase.'
+      });
+    }
+
+    broadcastCatalogSSE('operators_updated', {
+      deletedId: id,
+      revokedPhone: targetPhone,
+      operators: persisted.operators,
+      revokedPhones: persisted.revokedPhones
+    });
+
+    return res.json({
+      success: true,
+      deletedId: id,
+      revokedPhone: targetPhone,
+      operators: persisted.operators,
+      revokedPhones: persisted.revokedPhones,
+      supabaseSynced: persisted.supabaseSynced,
+      message: `Operator "${target.name}" removed and server access permanently revoked.`
+    });
+  });
+
+  // --- REVIEWS & SCHEDULED CAMPAIGNS DELETION APIS ---
+  app.delete("/api/admin/reviews/:id", requireSuperAdminAuth, async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!id) return res.status(400).json({ success: false, error: 'Review ID required.' });
+    serverReviews = serverReviews.filter((r: any) => String(r?.id) !== id);
+    if (!serverDeletedReviewIds.includes(id)) serverDeletedReviewIds.push(id);
+    try {
+      if (!process.env.VERCEL) {
+        fs.writeFileSync(REVIEWS_FILE, JSON.stringify(serverReviews, null, 2), 'utf8');
+        fs.writeFileSync(DELETED_REVIEWS_FILE, JSON.stringify(serverDeletedReviewIds, null, 2), 'utf8');
+      }
+    } catch {}
+    let supabaseSynced = false;
+    try {
+      const { client } = getAdminSupabaseServerClient();
+      if (client) {
+        const { error } = await client.from('app_settings').upsert([{
+          key: 'deleted_review_ids',
+          value: serverDeletedReviewIds,
+          description: 'Super Admin deleted review IDs',
+          updated_at: new Date().toISOString()
+        }], { onConflict: 'key' });
+        if (!error) supabaseSynced = true;
+      }
+    } catch {}
+    return res.json({ success: true, deletedId: id, supabaseSynced });
+  });
+
+  app.delete("/api/admin/scheduled-notifications/:id", requireSuperAdminAuth, async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!id) return res.status(400).json({ success: false, error: 'Scheduled notification ID required.' });
+    serverScheduledNotifs = serverScheduledNotifs.filter((n: any) => String(n?.id) !== id);
+    try {
+      if (!process.env.VERCEL) {
+        fs.writeFileSync(SCHEDULED_NOTIFS_FILE, JSON.stringify(serverScheduledNotifs, null, 2), 'utf8');
+      }
+    } catch {}
+    let supabaseSynced = false;
+    try {
+      const { client } = getAdminSupabaseServerClient();
+      if (client) {
+        const { error } = await client.from('app_settings').upsert([{
+          key: 'scheduled_notifications',
+          value: serverScheduledNotifs,
+          description: 'Scheduled push campaigns',
+          updated_at: new Date().toISOString()
+        }], { onConflict: 'key' });
+        if (!error) supabaseSynced = true;
+      }
+    } catch {}
+    return res.json({ success: true, deletedId: id, supabaseSynced });
   });
 
   // Comprehensive catalog snapshot for instant Play Store / mobile sync
@@ -5589,6 +6048,8 @@ Current User Query: ${message}`;
       lower.includes('smtp') ||
       lower.includes('secret') ||
       lower.includes('password') ||
+      lower.includes('layout_draft') ||
+      lower.includes('customizer_draft') ||
       lower === 'customer_usernames'
     );
   };
@@ -5716,6 +6177,303 @@ Current User Query: ${message}`;
 
     const localSavedAt = await recordSyncSaveEvent('settings', String(key), false);
     return res.json({ success: true, supabaseSynced: false, setting: payload, lastSavedAt: localSavedAt });
+  });
+
+  // --- NUVVO SMART APP CUSTOMIZER APIS (Private Draft + Protected Publish + Live SSE Sync) ---
+  const APP_LAYOUT_PUBLISHED_KEY = 'nuvvo_app_layout_published';
+  const APP_LAYOUT_DRAFT_KEY = 'nuvvo_app_layout_draft';
+  const APP_LAYOUT_PREVIOUS_KEY = 'nuvvo_app_layout_previous';
+
+  async function readLayoutSetting(key: string): Promise<{ value: any; found: boolean; supabaseSynced: boolean }> {
+    try {
+      const { client } = getAdminSupabaseServerClient();
+      if (client) {
+        const { data, error } = await client
+          .from('app_settings')
+          .select('value')
+          .eq('key', key)
+          .maybeSingle();
+        if (!error && data && data.value !== undefined && data.value !== null) {
+          return { value: data.value, found: true, supabaseSynced: true };
+        }
+      }
+    } catch {}
+
+    if (serverSettings.has(key)) {
+      const cached = serverSettings.get(key);
+      if (cached?.value !== undefined && cached?.value !== null) {
+        return { value: cached.value, found: true, supabaseSynced: false };
+      }
+    }
+    return { value: null, found: false, supabaseSynced: false };
+  }
+
+  async function writeLayoutSetting(
+    key: string,
+    value: any,
+    description: string,
+    updatedBy: string
+  ): Promise<{ supabaseSynced: boolean; missingTable: boolean; error?: string; lastSavedAt?: string | null }> {
+    const payload = {
+      key,
+      value,
+      description,
+      updated_at: new Date().toISOString(),
+      updated_by: updatedBy
+    };
+
+    serverSettings.set(key, payload);
+    persistServerSettingsMap(serverSettings);
+
+    let supabaseSynced = false;
+    let missingTable = false;
+    let supaErr: string | undefined;
+
+    try {
+      const { client } = getAdminSupabaseServerClient();
+      if (client) {
+        const { error } = await client
+          .from('app_settings')
+          .upsert([payload], { onConflict: 'key' });
+        if (!error) {
+          supabaseSynced = true;
+        } else {
+          missingTable = error.code === 'PGRST205';
+          supaErr = error.message;
+        }
+      }
+    } catch (e: any) {
+      supaErr = e?.message;
+    }
+
+    const lastSavedAt = await recordSyncSaveEvent('app_layout', key, supabaseSynced);
+    return { supabaseSynced, missingTable, error: supaErr, lastSavedAt };
+  }
+
+  // Public customer/web/APK endpoint — returns ONLY published layout (NEVER drafts)
+  app.get("/api/app-layout", async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+    const pub = await readLayoutSetting(APP_LAYOUT_PUBLISHED_KEY);
+    const layout = pub.found ? normalizeAppLayoutConfig(pub.value) : createDefaultAppLayout(0);
+    return res.json({
+      success: true,
+      layout,
+      revision: layout.revision,
+      isDefault: !pub.found
+    });
+  });
+
+  // Admin & Super Admin only — loads published, private draft, and previous published snapshot
+  app.get("/api/admin/app-customizer", requireAdminAuth, async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+    const [pub, draftRes, prevRes] = await Promise.all([
+      readLayoutSetting(APP_LAYOUT_PUBLISHED_KEY),
+      readLayoutSetting(APP_LAYOUT_DRAFT_KEY),
+      readLayoutSetting(APP_LAYOUT_PREVIOUS_KEY)
+    ]);
+
+    const published = pub.found ? normalizeAppLayoutConfig(pub.value) : createDefaultAppLayout(0);
+    const draft = draftRes.found ? normalizeAppLayoutConfig(draftRes.value) : null;
+    const previous = prevRes.found ? normalizeAppLayoutConfig(prevRes.value) : null;
+    const hasDraft = Boolean(draft && !areLayoutsEquivalent(draft, published));
+
+    return res.json({
+      success: true,
+      published,
+      draft: draft || published,
+      previous,
+      hasDraft,
+      hasPrevious: Boolean(previous),
+      revision: published.revision,
+      draftRevision: draft?.revision ?? published.revision,
+      supabaseSynced: pub.supabaseSynced || draftRes.supabaseSynced
+    });
+  });
+
+  // Admin & Super Admin only — saves private draft without affecting live Customer App
+  app.put("/api/admin/app-customizer/draft", requireAdminAuth, async (req, res) => {
+    const { layout, expectedDraftRevision, expectedPublishedRevision } = req.body || {};
+    if (!layout || typeof layout !== 'object') {
+      return res.status(400).json({ success: false, error: 'Valid layout configuration is required.' });
+    }
+
+    const [pubRes, existingDraftRes] = await Promise.all([
+      readLayoutSetting(APP_LAYOUT_PUBLISHED_KEY),
+      readLayoutSetting(APP_LAYOUT_DRAFT_KEY)
+    ]);
+
+    const currentPublished = pubRes.found ? normalizeAppLayoutConfig(pubRes.value) : createDefaultAppLayout(0);
+    const currentDraft = existingDraftRes.found ? normalizeAppLayoutConfig(existingDraftRes.value) : null;
+
+    if (
+      expectedPublishedRevision !== undefined &&
+      Number(expectedPublishedRevision) !== currentPublished.revision
+    ) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'Another administrator published layout changes. Reload the latest layout before saving your draft.'
+      });
+    }
+
+    if (
+      expectedDraftRevision !== undefined &&
+      currentDraft &&
+      Number(expectedDraftRevision) !== currentDraft.revision
+    ) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'Another administrator updated the layout draft. Reload the latest draft before saving.'
+      });
+    }
+
+    const actor = normalizePhone((req as any).user?.phone || '') || 'admin';
+    const nextRevision = Math.max(currentPublished.revision, currentDraft?.revision || 0) + 1;
+    const normalizedDraft = {
+      ...normalizeAppLayoutConfig(layout),
+      revision: nextRevision,
+      updatedAt: new Date().toISOString(),
+      updatedBy: actor
+    };
+
+    const persisted = await writeLayoutSetting(
+      APP_LAYOUT_DRAFT_KEY,
+      normalizedDraft,
+      'Nuvvo Smart App Customizer private draft layout',
+      actor
+    );
+
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({
+        success: false,
+        supabaseSynced: false,
+        error: persisted.error || 'Failed to persist layout draft in Supabase.'
+      });
+    }
+
+    return res.json({
+      success: true,
+      draft: normalizedDraft,
+      draftRevision: normalizedDraft.revision,
+      supabaseSynced: persisted.supabaseSynced,
+      missingTable: persisted.missingTable,
+      lastSavedAt: persisted.lastSavedAt,
+      message: persisted.supabaseSynced
+        ? 'Private layout draft saved to Supabase.'
+        : 'Private layout draft saved to server store (Customer App unaffected).'
+    });
+  });
+
+  // Admin & Super Admin only — discards unsaved/server draft back to live published layout
+  app.delete("/api/admin/app-customizer/draft", requireAdminAuth, async (req, res) => {
+    const pubRes = await readLayoutSetting(APP_LAYOUT_PUBLISHED_KEY);
+    const currentPublished = pubRes.found ? normalizeAppLayoutConfig(pubRes.value) : createDefaultAppLayout(0);
+    const actor = normalizePhone((req as any).user?.phone || '') || 'admin';
+
+    const persisted = await writeLayoutSetting(
+      APP_LAYOUT_DRAFT_KEY,
+      currentPublished,
+      'Nuvvo Smart App Customizer private draft reset to published',
+      actor
+    );
+
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({
+        success: false,
+        supabaseSynced: false,
+        error: persisted.error || 'Failed to reset draft in Supabase.'
+      });
+    }
+
+    return res.json({
+      success: true,
+      draft: currentPublished,
+      draftRevision: currentPublished.revision,
+      supabaseSynced: persisted.supabaseSynced
+    });
+  });
+
+  // Admin & Super Admin only — publishes layout live with snapshot history + SSE broadcast
+  app.post("/api/admin/app-customizer/publish", requireAdminAuth, async (req, res) => {
+    const { layout, expectedPublishedRevision } = req.body || {};
+    if (!layout || typeof layout !== 'object') {
+      return res.status(400).json({ success: false, error: 'Valid layout configuration is required to publish.' });
+    }
+
+    const pubRes = await readLayoutSetting(APP_LAYOUT_PUBLISHED_KEY);
+    const currentPublished = pubRes.found ? normalizeAppLayoutConfig(pubRes.value) : createDefaultAppLayout(0);
+
+    if (
+      expectedPublishedRevision !== undefined &&
+      Number(expectedPublishedRevision) !== currentPublished.revision
+    ) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'Publish conflict detected: another administrator published newer layout changes. Reload before publishing.'
+      });
+    }
+
+    const actor = normalizePhone((req as any).user?.phone || '') || 'admin';
+    const nextRevision = currentPublished.revision + 1;
+    const nextPublished = {
+      ...normalizeAppLayoutConfig(layout),
+      revision: nextRevision,
+      updatedAt: new Date().toISOString(),
+      updatedBy: actor
+    };
+
+    // Preserve previous published layout snapshot before replacing live layout
+    if (pubRes.found || !areLayoutsEquivalent(currentPublished, nextPublished)) {
+      await writeLayoutSetting(
+        APP_LAYOUT_PREVIOUS_KEY,
+        currentPublished,
+        'Nuvvo Smart App Customizer previous published layout snapshot',
+        actor
+      );
+    }
+
+    const persisted = await writeLayoutSetting(
+      APP_LAYOUT_PUBLISHED_KEY,
+      nextPublished,
+      'Nuvvo Smart App Customizer published customer app layout',
+      actor
+    );
+
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({
+        success: false,
+        supabaseSynced: false,
+        error: persisted.error || 'Failed to publish layout to Supabase. Live Customer App remains unchanged.'
+      });
+    }
+
+    // Keep server draft aligned with newly published layout
+    await writeLayoutSetting(
+      APP_LAYOUT_DRAFT_KEY,
+      nextPublished,
+      'Nuvvo Smart App Customizer private draft layout',
+      actor
+    );
+
+    broadcastCatalogSSE('app_layout_updated', {
+      layout: nextPublished,
+      revision: nextPublished.revision
+    });
+
+    return res.json({
+      success: true,
+      published: nextPublished,
+      previous: currentPublished,
+      revision: nextPublished.revision,
+      supabaseSynced: persisted.supabaseSynced,
+      missingTable: persisted.missingTable,
+      lastSavedAt: persisted.lastSavedAt,
+      message: persisted.supabaseSynced
+        ? 'Layout saved to Supabase and published live across Web & Android.'
+        : 'Layout saved to server store and published live (Customer App synced).'
+    });
   });
 
   // --- PERSISTENT PROMO COUPONS MANAGEMENT & SERVER-SIDE VALIDATION ---
@@ -5983,6 +6741,7 @@ Current User Query: ${message}`;
     const merged = existing ? sanitizeCouponInput(req.body, existing) : sanitized;
     const nextList = [merged, ...current.filter((c: any) => String(c?.code || '').toUpperCase() !== sanitized.code)];
     const persisted = await persistActiveCoupons(nextList);
+    broadcastCatalogSSE('coupons_updated', { coupons: nextList });
     return res.status(201).json({ success: true, coupon: merged, coupons: nextList, supabaseSynced: persisted.supabaseSynced });
   });
 
@@ -5998,6 +6757,7 @@ Current User Query: ${message}`;
     const nextList = current.filter((c: any, idx: number) => idx !== existingIdx && String(c?.code || '').toUpperCase() !== updated.code);
     nextList.splice(existingIdx, 0, updated);
     const persisted = await persistActiveCoupons(nextList);
+    broadcastCatalogSSE('coupons_updated', { coupons: nextList });
     return res.json({ success: true, coupon: updated, coupons: nextList, supabaseSynced: persisted.supabaseSynced });
   });
 
@@ -6006,7 +6766,20 @@ Current User Query: ${message}`;
     const current = await getActiveCoupons();
     const nextList = current.filter((c: any) => String(c?.code || '').toUpperCase() !== targetCode);
     const persisted = await persistActiveCoupons(nextList);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({ success: false, error: persisted.error || 'Failed to delete coupon in Supabase.' });
+    }
+    broadcastCatalogSSE('coupons_updated', { coupons: nextList });
     return res.json({ success: true, deletedCode: targetCode, coupons: nextList, supabaseSynced: persisted.supabaseSynced });
+  });
+
+  app.delete("/api/admin/coupons", requireAdminAuth, async (_req, res) => {
+    const persisted = await persistActiveCoupons([]);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({ success: false, error: persisted.error || 'Failed to clear coupons in Supabase.' });
+    }
+    broadcastCatalogSSE('coupons_updated', { coupons: [] });
+    return res.json({ success: true, coupons: [], supabaseSynced: persisted.supabaseSynced });
   });
 
   app.post("/api/admin/dishes", requireSuperAdminAuth, async (req, res) => {
@@ -6631,15 +7404,23 @@ Current User Query: ${message}`;
       ...req.body,
       id: serverDeliveryPartners[index].id
     };
-    await persistDeliveryPartners(serverDeliveryPartners);
-    res.json({ success: true, partner: serverDeliveryPartners[index] });
+    const persisted = await persistDeliveryPartners(serverDeliveryPartners);
+    broadcastCatalogSSE('delivery_partners_updated', { partners: serverDeliveryPartners });
+    res.json({ success: true, partner: serverDeliveryPartners[index], partners: serverDeliveryPartners, supabaseSynced: persisted.supabaseSynced });
   });
 
   app.delete("/api/admin/delivery-partners/:id", requireAdminAuth, async (req, res) => {
     const { id } = req.params;
     serverDeliveryPartners = serverDeliveryPartners.filter((p: any) => String(p.id) !== String(id));
-    await persistDeliveryPartners(serverDeliveryPartners);
-    res.json({ success: true, message: "Delivery partner deleted successfully." });
+    const persisted = await persistDeliveryPartners(serverDeliveryPartners);
+    if (process.env.VERCEL && !persisted.supabaseSynced) {
+      return res.status(503).json({
+        success: false,
+        error: persisted.error || 'Failed to delete delivery partner in Supabase.'
+      });
+    }
+    broadcastCatalogSSE('delivery_partners_updated', { deletedId: id, partners: serverDeliveryPartners });
+    res.json({ success: true, deletedId: id, partners: serverDeliveryPartners, supabaseSynced: persisted.supabaseSynced, message: "Delivery partner deleted successfully." });
   });
 
   // --- ADMIN / SUPER ADMIN FULL CONTROLLED DATA RESET ---
@@ -6696,13 +7477,13 @@ Current User Query: ${message}`;
 
   // Vite middleware setup (dev mode) + Pre-bundled static asset serving (prevents 60+ module request bursts through proxy)
   export async function startServer() {
-    const PORT = Number(process.env.PORT) || 3000;
+    const PORT = 3000;
     const distPath = path.join(process.cwd(), 'dist');
     const hasDistBuild = fs.existsSync(path.join(distPath, 'index.html'));
     const isDev = process.env.NODE_ENV === "development" || process.env.npm_lifecycle_event === 'dev' || !hasDistBuild;
 
-    if (hasDistBuild) {
-      // Serve pre-bundled dist assets first, while ensuring index.html is never stale-cached across rebuilds
+    if (hasDistBuild && !isDev) {
+      // Serve pre-bundled dist assets in production mode, while ensuring index.html is never stale-cached across rebuilds
       app.use(express.static(distPath, {
         index: 'index.html',
         maxAge: '5m',
@@ -6714,23 +7495,50 @@ Current User Query: ${message}`;
       }));
     }
 
+    let viteInstance: { middlewares: any; close: () => Promise<void> } | null = null;
+
     if (isDev) {
       const vitePkg = "vite";
       const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkg);
-      const vite = await createViteServer({
-        server: { middlewareMode: true },
+      const disableHmr = process.env.DISABLE_HMR === 'true' || Boolean(process.env.CONTROL_PLANE_PORT);
+      viteInstance = await createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: disableHmr ? false : undefined,
+        },
         appType: "spa",
       });
-      app.use(vite.middlewares);
+      app.use(viteInstance.middlewares);
     } else {
       app.get('*', (_req, res) => {
         res.sendFile(path.join(distPath, 'index.html'));
       });
     }
 
-    app.listen(PORT, "0.0.0.0", () => {
+    const httpServer = app.listen(PORT, "0.0.0.0", () => {
       console.log(`Server running on port ${PORT}`);
     });
+
+    httpServer.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE') {
+        console.error(`[Server] Port ${PORT} is already in use. Exiting cleanly so the process manager can recover.`);
+        process.exit(1);
+      }
+      console.error('[Server] HTTP server error:', err);
+    });
+
+    const shutdown = async () => {
+      try {
+        await viteInstance?.close();
+      } catch {}
+      httpServer.close(() => {
+        process.exit(0);
+      });
+      setTimeout(() => process.exit(0), 1000).unref();
+    };
+
+    process.once('SIGTERM', shutdown);
+    process.once('SIGINT', shutdown);
   }
 
   // Determine whether this script is being executed directly as the main process

@@ -11,8 +11,9 @@ import {
   RiderEarningRecord, RiderPayout, SimulatedEmail, MerchantPayout, AppTheme,
   DesignatedAdmin, AdminPermissions, PaymentMethodType, VegIndicator, AppLanguage, ReferralSettings,
   PaymentStatusType, StorePaymentSettings, StaffSalaryPayment, StoreOperationsConfig, SupportTicket,
-  FoodCategoryConfig, CatalogSyncStatus
+  FoodCategoryConfig, CatalogSyncStatus, AppLayoutConfig
 } from '../types';
+import { createDefaultAppLayout, normalizeAppLayoutConfig } from '../utils/appLayoutCustomizer';
 import { FOOD_CATALOG, RESTAURANTS, MOCK_COUPONS } from '../data/catalog';
 import { generatePreloadedChiralaRestaurants } from '../data/chiralaPartners';
 import { APP_THEMES } from '../data/themes';
@@ -116,7 +117,7 @@ export interface AdminSaveConfirmationRequest {
   details?: Record<string, any> | string;
   actionVariant?: 'save' | 'delete';
   confirmLabel?: string;
-  onConfirm: () => void | Promise<void>;
+  onConfirm: () => any | Promise<any>;
   onCancel?: () => void;
 }
 
@@ -127,6 +128,7 @@ export interface AdminSaveNotification {
   timestamp: string;
   adminName: string;
   summary: string;
+  isError?: boolean;
 }
 
 interface AppContextProps {
@@ -358,9 +360,9 @@ interface AppContextProps {
     serviceArea?: string,
     joiningDate?: string
   ) => void;
-  removeDeliveryPartner: (id: string) => void;
+  removeDeliveryPartner: (id: string) => Promise<{ success: boolean; error?: string }>;
   toggleDeliveryPartnerAvailability: (id: string) => void;
-  updateRiderStatus: (id: string, isApproved: boolean, status: DeliveryPartnerProfile['status']) => void;
+  updateRiderStatus: (id: string, isApproved: boolean, status: DeliveryPartnerProfile['status']) => Promise<{ success: boolean; error?: string }>;
   adminUpdateDeliveryPartner: (id: string, updates: Partial<DeliveryPartnerProfile>) => Promise<{ success: boolean; error?: string }>;
   assignOrderToDeliveryPartner: (orderId: string, partnerId: string) => boolean;
   updateOrderDeliveryPartner: (orderId: string, partnerId: string) => Promise<boolean>;
@@ -404,19 +406,19 @@ interface AppContextProps {
   couponsList: Coupon[];
   addNewCoupon: (coupon: Coupon) => void;
   updateCoupon: (originalCode: string, coupon: Coupon) => Promise<{ success: boolean; error?: string }>;
-  deleteCoupon: (code: string) => void;
+  deleteCoupon: (code: string) => Promise<{ success: boolean; error?: string }>;
   toggleCouponActive: (code: string) => void;
-  clearAllCoupons: () => void;
+  clearAllCoupons: () => Promise<{ success: boolean; error?: string }>;
   resetDefaultCoupons: () => void;
-  clearAllBanners: () => void;
+  clearAllBanners: () => Promise<{ success: boolean; error?: string }>;
   resetDefaultBanners: () => void;
   logs: AuditLog[];
   addAuditLog: (action: string, details: string) => void;
   clearLogs: () => void;
   designatedAdmins: DesignatedAdmin[];
-  toggleAdminPermission: (adminId: string, permissionKey: keyof AdminPermissions) => void;
-  addDesignatedAdmin: (name: string, phone: string, email: string, role: string) => void;
-  deleteDesignatedAdmin: (id: string) => void;
+  toggleAdminPermission: (adminId: string, permissionKey: keyof AdminPermissions) => Promise<{ success: boolean; error?: string }>;
+  addDesignatedAdmin: (name: string, phone: string, email: string, role: string) => Promise<{ success: boolean; error?: string }>;
+  deleteDesignatedAdmin: (id: string) => Promise<{ success: boolean; error?: string }>;
   
   // Administrative & Onboarding Updates
   toggleRestaurantActiveStatus: (id: string) => void;
@@ -440,7 +442,7 @@ interface AppContextProps {
   banners: Banner[];
   addBanner: (banner: Omit<Banner, 'id'>) => void;
   updateBanner: (id: string, updatedFields: Partial<Banner>) => void;
-  deleteBanner: (id: string) => void;
+  deleteBanner: (id: string) => Promise<{ success: boolean; error?: string }>;
   enableBanner: (id: string, enabled: boolean) => void;
   reorderBanners: (reordered: Banner[]) => void;
 
@@ -471,7 +473,7 @@ interface AppContextProps {
   deleteNotification: (id: string) => void;
   scheduledNotifications: ScheduledNotification[];
   addScheduledNotification: (sched: Omit<ScheduledNotification, 'id' | 'status'>) => void;
-  deleteScheduledNotification: (id: string) => void;
+  deleteScheduledNotification: (id: string) => Promise<{ success: boolean; error?: string }>;
   triggerPushNotification: (
     orderId: string, 
     status: OrderStatus | string, 
@@ -501,7 +503,7 @@ interface AppContextProps {
   restaurantReviews: RestaurantReview[];
   submitRestaurantReview: (review: Omit<RestaurantReview, 'id' | 'date'>) => void;
   hideRestaurantReview: (reviewId: string) => void;
-  deleteRestaurantReview: (reviewId: string) => void;
+  deleteRestaurantReview: (reviewId: string) => Promise<{ success: boolean; error?: string }>;
   
   // Restaurant Open/Closed Operating Schedules and manual override
   getRestaurantOpenStatus: (restaurant: Restaurant) => {
@@ -583,6 +585,11 @@ interface AppContextProps {
   testAdminOrderSound: () => Promise<{ played: boolean; blocked: boolean; reason?: string }>;
   lastConfirmedPlacementOrderId: string | null;
   clearConfirmedPlacementOrderId: () => void;
+
+  // Nuvvo Smart App Customizer (Published Layout State)
+  publishedAppLayout: AppLayoutConfig;
+  setPublishedAppLayout: (layout: AppLayoutConfig) => void;
+  refreshPublishedAppLayout: () => Promise<AppLayoutConfig | null>;
 }
 
 const AppContext = createContext<AppContextProps | undefined>(undefined);
@@ -670,6 +677,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const alertedAdminOrderIdsRef = useRef<Set<string>>(new Set(loadPersistedAlertedOrderIds()));
   const hasInitializedAdminBaselineRef = useRef<boolean>(false);
   const lastOrderCreationRef = useRef<{ fingerprint: string; order: Order; createdAt: number } | null>(null);
+  const deletingKeysRef = useRef<Set<string>>(new Set());
+  const hasHydratedDeliveryPartnersRef = useRef<boolean>(false);
+
+  const [publishedAppLayout, setPublishedAppLayoutState] = useState<AppLayoutConfig>(() => {
+    try {
+      const saved = localStorage.getItem('nuvvo_published_app_layout');
+      if (saved) {
+        return normalizeAppLayoutConfig(JSON.parse(saved));
+      }
+    } catch {}
+    return createDefaultAppLayout(0);
+  });
+
+  const setPublishedAppLayout = (nextLayout: AppLayoutConfig) => {
+    const normalized = normalizeAppLayoutConfig(nextLayout);
+    setPublishedAppLayoutState(normalized);
+    try {
+      localStorage.setItem('nuvvo_published_app_layout', JSON.stringify(normalized));
+    } catch {}
+  };
+
+  const refreshPublishedAppLayout = async (): Promise<AppLayoutConfig | null> => {
+    try {
+      const resp = await fetch('/api/app-layout', { cache: 'no-store' });
+      if (!resp.ok) return null;
+      const json = await resp.json().catch(() => null);
+      if (json?.success && json?.layout) {
+        const normalized = normalizeAppLayoutConfig(json.layout);
+        setPublishedAppLayoutState(prev => {
+          // Never overwrite a newer published layout with an uninitialized default if server wasn't configured yet
+          if (json.isDefault && prev.revision > 0) return prev;
+          try {
+            localStorage.setItem('nuvvo_published_app_layout', JSON.stringify(normalized));
+          } catch {}
+          return normalized;
+        });
+        return normalized;
+      }
+    } catch {}
+    return null;
+  };
 
   const setAdminOrderSoundEnabled = (enabled: boolean) => {
     setAdminOrderSoundEnabledState(enabled);
@@ -788,7 +836,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const checkSuperAdminPermission = (actionName: string): boolean => {
     if (!isSuperAdminRole(user?.role)) {
-      alert(`Access Denied: Only Super Admin has authority to perform: "${actionName}".`);
+      setAdminSaveAlert({
+        id: `perm_err_${Date.now()}`,
+        title: actionName,
+        itemType: 'Authorization',
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        adminName: user?.name || 'Unauthorized User',
+        summary: `Access Denied: Only Super Admin has authority to perform "${actionName}".`,
+        isError: true
+      });
       return false;
     }
     return true;
@@ -1404,22 +1460,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Hydrate & sync delivery partners with authenticated backend store for Admin/Super Admin
   useEffect(() => {
-    if (!(user && isAuthorizedAdminPhone(user.phone) && isAdminRole(user.role))) return;
+    if (!(user && isAuthorizedAdminPhone(user.phone) && isAdminRole(user.role))) {
+      hasHydratedDeliveryPartnersRef.current = false;
+      return;
+    }
     const tok =
       (typeof window !== 'undefined' && (window.localStorage.getItem('nuvvo_auth_token') || window.sessionStorage.getItem('nuvvo_auth_token'))) ||
       '';
     if (!tok) return;
-    fetch('/api/delivery-partners', { headers: { Authorization: `Bearer ${tok}` } })
+    fetch('/api/delivery-partners', { headers: { Authorization: `Bearer ${tok}` }, cache: 'no-store' })
       .then(res => (res.ok ? res.json() : null))
       .then(rows => {
-        if (Array.isArray(rows) && rows.length > 0) {
-          setDeliveryPartners(prev => (prev.length === 0 ? rows : prev));
+        if (Array.isArray(rows)) {
+          setDeliveryPartners(rows);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        hasHydratedDeliveryPartnersRef.current = true;
+      });
   }, [user?.phone, user?.role]);
 
   useEffect(() => {
+    if (!hasHydratedDeliveryPartnersRef.current) return;
     if (!(user && isAuthorizedAdminPhone(user.phone) && isAdminRole(user.role))) return;
     const tok =
       (typeof window !== 'undefined' && (window.localStorage.getItem('nuvvo_auth_token') || window.sessionStorage.getItem('nuvvo_auth_token'))) ||
@@ -1544,13 +1607,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isSuperAdmin = isSuperAdminRole(user?.role) && isAuthorizedPhone;
   const isAdmin = (isAdminRole(user?.role) && isAuthorizedPhone) || isSuperAdmin;
 
+  // Hydrate designated operators from authoritative backend store
+  useEffect(() => {
+    if (!isSuperAdmin) return;
+    const tok = getStoredAuthToken();
+    if (!tok || !tok.startsWith('nuvvo_jwt_')) return;
+    fetch('/api/admin/operators', {
+      headers: { Authorization: `Bearer ${tok}` },
+      cache: 'no-store'
+    })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (data?.success && Array.isArray(data.operators)) {
+          setDesignatedAdmins(data.operators);
+          try {
+            localStorage.setItem('nuvvo_designated_admins', JSON.stringify(data.operators));
+          } catch {}
+        }
+      })
+      .catch(() => {});
+  }, [isSuperAdmin]);
+
   // Verify server session role on startup and hydrate Customer session from Supabase Auth
   useEffect(() => {
     const token = getStoredAuthToken();
     if (token && token.startsWith('nuvvo_jwt_')) {
-      queryClient.fetchQuery<{ isAuthorizedAdmin?: boolean; role?: string; phone?: string; maskedPhone?: string }>({
+      queryClient.fetchQuery<{ isAuthorizedAdmin?: boolean; role?: string; phone?: string; maskedPhone?: string; revoked?: boolean }>({
         queryKey: ['verify_role', token],
-        staleTime: 300_000, // 5 minutes
+        staleTime: 60_000,
         queryFn: async () => {
           const res = await fetch('/api/auth/verify-role', {
             method: 'POST',
@@ -1560,6 +1644,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             },
             body: JSON.stringify({ token })
           });
+          if (res.status === 401) {
+            return { isAuthorizedAdmin: false, role: 'normal_user', revoked: true };
+          }
           if (!res.ok) throw new Error('Role verification failed');
           return res.json();
         }
@@ -1591,8 +1678,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             });
             setSuperAdminAuthenticated(true);
           } else if (data && !data.isAuthorizedAdmin) {
-            setUser(prev => (prev && isAdminRole(prev.role) ? { ...prev, role: 'Customer' } : prev));
-            setSuperAdminAuthenticated(false);
+            if (data.revoked) {
+              try {
+                localStorage.removeItem('nuvvo_auth_token');
+                localStorage.removeItem('nuvvo_user');
+                window.sessionStorage.removeItem('nuvvo_auth_token');
+                window.sessionStorage.removeItem('nuvvo_user');
+              } catch {}
+              setUser(null);
+              setSuperAdminAuthenticated(false);
+              setAdminSaveAlert({
+                id: `revoked_${Date.now()}`,
+                title: 'Access Revoked',
+                itemType: 'Security',
+                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+                adminName: 'System Security',
+                summary: 'Your administrator operator access has been revoked.',
+                isError: true
+              });
+            } else {
+              setUser(prev => (prev && isAdminRole(prev.role) ? { ...prev, role: 'Customer' } : prev));
+              setSuperAdminAuthenticated(false);
+            }
           }
         })
         .catch(err => {
@@ -2175,48 +2282,81 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return safeParse<Banner[]>('nuvvo_banners', []);
   });
 
-  // Sync banners with Supabase app_settings
+  // Sync banners with authoritative backend endpoint & Supabase app_settings
   useEffect(() => {
-    getAppSettingFromSupabase<Banner[]>('banners').then(data => {
-      if (Array.isArray(data)) {
-        setBanners(data);
-      }
-    }).catch(err => {
-      console.warn('[Banners] Initial fetch notice:', err?.message);
-    });
+    let active = true;
+    fetch('/api/banners', { cache: 'no-store' })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (active && data?.success && Array.isArray(data.banners)) {
+          setBanners(data.banners);
+          try {
+            localStorage.setItem('nuvvo_banners', JSON.stringify(data.banners));
+          } catch {}
+          return;
+        }
+        return getAppSettingFromSupabase<Banner[]>('banners').then(sbData => {
+          if (active && Array.isArray(sbData)) {
+            setBanners(sbData);
+          }
+        });
+      })
+      .catch(err => {
+        console.warn('[Banners] Initial fetch notice:', err?.message);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
     localStorage.setItem('nuvvo_banners', JSON.stringify(banners));
   }, [banners]);
 
+  const syncBannersToServer = async (nextBanners: Banner[]): Promise<{ success: boolean; banners?: Banner[]; error?: string }> => {
+    const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+    if (!token) {
+      return { success: false, error: 'Missing active Admin session token.' };
+    }
+    try {
+      const resp = await fetch('/api/admin/banners', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ banners: nextBanners })
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || json?.success === false) {
+        return { success: false, error: json?.error || `Failed to persist banners (HTTP ${resp.status}).` };
+      }
+      saveAppSettingToSupabase('banners', nextBanners, 'Promotional carousel banners').catch(() => {});
+      return { success: true, banners: Array.isArray(json?.banners) ? json.banners : nextBanners };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error while saving banners.' };
+    }
+  };
+
   const addBanner = (newB: Omit<Banner, 'id'>) => {
     const bannerWithId: Banner = {
       ...newB,
       id: `banner_${Date.now()}`
     };
-    setBanners(prev => {
-      const updated = [...prev, bannerWithId];
-      const sorted = updated.sort((a, b) => a.order - b.order);
-      try {
-        localStorage.setItem('nuvvo_banners', JSON.stringify(sorted));
-      } catch {}
-      saveAppSettingToSupabase('banners', sorted, 'Promotional carousel banners').catch(() => {});
-      return sorted;
-    });
+    const nextSorted = [...banners, bannerWithId].sort((a, b) => a.order - b.order);
+    setBanners(nextSorted);
+    try { localStorage.setItem('nuvvo_banners', JSON.stringify(nextSorted)); } catch {}
+    syncBannersToServer(nextSorted).catch(() => {});
     addAuditLog('Banner Operation', `Added banner: "${newB.title}" with action: ${newB.actionType}`);
   };
 
   const updateBanner = (id: string, updatedFields: Partial<Banner>) => {
-    setBanners(prev => {
-      const updated = prev.map(b => b.id === id ? { ...b, ...updatedFields } : b);
-      const sorted = updated.sort((a, b) => a.order - b.order);
-      try {
-        localStorage.setItem('nuvvo_banners', JSON.stringify(sorted));
-      } catch {}
-      saveAppSettingToSupabase('banners', sorted, 'Promotional carousel banners').catch(() => {});
-      return sorted;
-    });
+    const nextSorted = banners
+      .map(b => (b.id === id ? { ...b, ...updatedFields } : b))
+      .sort((a, b) => a.order - b.order);
+    setBanners(nextSorted);
+    try { localStorage.setItem('nuvvo_banners', JSON.stringify(nextSorted)); } catch {}
+    syncBannersToServer(nextSorted).catch(() => {});
     addAuditLog('Banner Operation', `Updated banner ID: ${id}`);
   };
 
@@ -2224,33 +2364,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return (isAdmin && isAdminRole(user?.role)) || (isSuperAdmin && isSuperAdminRole(user?.role)) || hasActiveAdminJwtSession();
   };
 
-  const deleteBanner = (id: string) => {
+  const deleteBanner = async (id: string): Promise<{ success: boolean; error?: string }> => {
     if (!isStrictAdminSession()) {
-      console.warn('Access Denied: Only authorized Admin can delete banners.');
-      return;
+      const err = 'Access Denied: Only authorized Admin can delete banners.';
+      console.warn(err);
+      return { success: false, error: err };
     }
-    setBanners(prev => {
-      const filtered = prev.filter(b => b.id !== id);
-      try {
-        localStorage.setItem('nuvvo_banners', JSON.stringify(filtered));
-      } catch {}
-      saveAppSettingToSupabase('banners', filtered, 'Promotional carousel banners').catch(() => {});
-      return filtered;
-    });
-    addAuditLog('Banner Operation', `Deleted banner ID: ${id}`);
+    const opKey = `banner:${id}`;
+    if (deletingKeysRef.current.has(opKey)) {
+      return { success: false, error: 'Deletion already in progress for this banner.' };
+    }
+    deletingKeysRef.current.add(opKey);
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const resp = await fetch(`/api/admin/banners/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || json?.success === false) {
+        return { success: false, error: json?.error || `Failed to delete banner (HTTP ${resp.status}).` };
+      }
+      const nextList: Banner[] = Array.isArray(json?.banners)
+        ? json.banners
+        : banners.filter(b => b.id !== id);
+      setBanners(nextList);
+      try { localStorage.setItem('nuvvo_banners', JSON.stringify(nextList)); } catch {}
+      saveAppSettingToSupabase('banners', nextList, 'Promotional carousel banners').catch(() => {});
+      addAuditLog('Banner Operation', `Deleted banner ID: ${id}`);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error while deleting banner.' };
+    } finally {
+      deletingKeysRef.current.delete(opKey);
+    }
   };
 
-  const clearAllBanners = () => {
+  const clearAllBanners = async (): Promise<{ success: boolean; error?: string }> => {
     if (!isStrictAdminSession()) {
-      console.warn('Access Denied: Only authorized Admin can clear all banners.');
-      return;
+      const err = 'Access Denied: Only authorized Admin can clear all banners.';
+      console.warn(err);
+      return { success: false, error: err };
     }
-    setBanners([]);
+    const opKey = 'banners:clear_all';
+    if (deletingKeysRef.current.has(opKey)) {
+      return { success: false, error: 'Banner clear operation is already in progress.' };
+    }
+    deletingKeysRef.current.add(opKey);
     try {
-      localStorage.setItem('nuvvo_banners', JSON.stringify([]));
-    } catch {}
-    saveAppSettingToSupabase('banners', [], 'Promotional carousel banners').catch(() => {});
-    addAuditLog('Banner Operation', 'Admin cleared all promotional banners');
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const resp = await fetch('/api/admin/banners', {
+        method: 'DELETE',
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || json?.success === false) {
+        return { success: false, error: json?.error || `Failed to clear all banners (HTTP ${resp.status}).` };
+      }
+      setBanners([]);
+      try { localStorage.setItem('nuvvo_banners', JSON.stringify([])); } catch {}
+      saveAppSettingToSupabase('banners', [], 'Promotional carousel banners').catch(() => {});
+      addAuditLog('Banner Operation', 'Admin cleared all promotional banners');
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error while clearing banners.' };
+    } finally {
+      deletingKeysRef.current.delete(opKey);
+    }
   };
 
   const resetDefaultBanners = () => {
@@ -2259,15 +2439,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     setBanners(INITIAL_BANNERS);
-    try {
-      localStorage.setItem('nuvvo_banners', JSON.stringify(INITIAL_BANNERS));
-    } catch {}
-    saveAppSettingToSupabase('banners', INITIAL_BANNERS, 'Promotional carousel banners').catch(() => {});
+    try { localStorage.setItem('nuvvo_banners', JSON.stringify(INITIAL_BANNERS)); } catch {}
+    syncBannersToServer(INITIAL_BANNERS).catch(() => {});
     addAuditLog('Banner Operation', 'Admin restored default promotional banners');
   };
 
   const enableBanner = (id: string, enabled: boolean) => {
-    setBanners(prev => prev.map(b => b.id === id ? { ...b, enabled } : b));
+    const nextList = banners.map(b => (b.id === id ? { ...b, enabled } : b));
+    setBanners(nextList);
+    try { localStorage.setItem('nuvvo_banners', JSON.stringify(nextList)); } catch {}
+    syncBannersToServer(nextList).catch(() => {});
     addAuditLog('Banner Operation', `${enabled ? 'Enabled' : 'Disabled'} banner ID: ${id}`);
   };
 
@@ -2277,6 +2458,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       order: idx + 1
     }));
     setBanners(sequentiallyOrdered);
+    try { localStorage.setItem('nuvvo_banners', JSON.stringify(sequentiallyOrdered)); } catch {}
+    syncBannersToServer(sequentiallyOrdered).catch(() => {});
     addAuditLog('Banner Operation', `Reordered banners sequence`);
   };
 
@@ -2440,10 +2623,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLog('FCM Scheduled Created', `Approved queue for dynamic push "${newSched.title}" for audience "${newSched.targetAudience}"`);
   };
 
-  const deleteScheduledNotification = (id: string) => {
-    if (!checkSuperAdminPermission('Delete Scheduled Notification')) return;
-    setScheduledNotifications(prev => prev.filter(item => item.id !== id));
-    addAuditLog('FCM Schedule Purged', `Deleted scheduled notification reference: "${id}"`);
+  const deleteScheduledNotification = async (id: string): Promise<{ success: boolean; error?: string }> => {
+    if (!checkSuperAdminPermission('Delete Scheduled Notification')) {
+      return { success: false, error: 'Access Denied: Only Super Admin can cancel scheduled notifications.' };
+    }
+    const opKey = `sched_notif:${id}`;
+    if (deletingKeysRef.current.has(opKey)) {
+      return { success: false, error: 'Cancellation already in progress for this campaign.' };
+    }
+    deletingKeysRef.current.add(opKey);
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const resp = await fetch(`/api/admin/scheduled-notifications/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || json?.success === false) {
+        return { success: false, error: json?.error || `Failed to cancel scheduled notification (HTTP ${resp.status}).` };
+      }
+      setScheduledNotifications(prev => prev.filter(item => item.id !== id));
+      addAuditLog('FCM Schedule Purged', `Deleted scheduled notification reference: "${id}"`);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error while cancelling scheduled notification.' };
+    } finally {
+      deletingKeysRef.current.delete(opKey);
+    }
   };
 
   const deleteNotification = (id: string) => {
@@ -2723,8 +2929,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           console.warn('Could not sync /api/restaurants:', restErr);
         }
 
-        // 4. Refresh categories configuration
-        await fetchCategories();
+        // 4. Refresh categories configuration & published app layout
+        await Promise.all([
+          fetchCategories(),
+          refreshPublishedAppLayout()
+        ]);
       } catch (err: any) {
         console.warn('Supabase catalog fetch exception:', err);
         setSupabaseConnected(false);
@@ -3029,6 +3238,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         catalogSse.addEventListener('backup_restored', () => {
           fetchSupabaseCatalog(false);
         });
+        catalogSse.addEventListener('app_layout_updated', (evt: MessageEvent) => {
+          try {
+            const parsed = JSON.parse(evt.data);
+            if (parsed?.layout) {
+              setPublishedAppLayout(parsed.layout);
+            }
+          } catch {}
+        });
         catalogSse.addEventListener('dish_created', (evt: MessageEvent) => {
           try {
             const dish = JSON.parse(evt.data);
@@ -3063,6 +3280,72 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               } catch {}
               return next;
             });
+          } catch {}
+        });
+        catalogSse.addEventListener('banners_updated', (evt: MessageEvent) => {
+          try {
+            const parsed = JSON.parse(evt.data);
+            if (Array.isArray(parsed?.banners)) {
+              setBanners(parsed.banners);
+              try {
+                localStorage.setItem('nuvvo_banners', JSON.stringify(parsed.banners));
+              } catch {}
+            }
+          } catch {}
+        });
+        catalogSse.addEventListener('coupons_updated', (evt: MessageEvent) => {
+          try {
+            const parsed = JSON.parse(evt.data);
+            if (Array.isArray(parsed?.coupons)) {
+              setCouponsList(parsed.coupons);
+              try {
+                localStorage.setItem('nuvvo_coupons', JSON.stringify(parsed.coupons));
+              } catch {}
+            }
+          } catch {}
+        });
+        catalogSse.addEventListener('delivery_partners_updated', (evt: MessageEvent) => {
+          try {
+            const parsed = JSON.parse(evt.data);
+            if (Array.isArray(parsed?.partners)) {
+              setDeliveryPartners(parsed.partners);
+              try {
+                localStorage.setItem('nuvvo_delivery_partners', JSON.stringify(parsed.partners));
+              } catch {}
+            }
+          } catch {}
+        });
+        catalogSse.addEventListener('operators_updated', (evt: MessageEvent) => {
+          try {
+            const parsed = JSON.parse(evt.data);
+            if (Array.isArray(parsed?.operators)) {
+              setDesignatedAdmins(parsed.operators);
+              try {
+                localStorage.setItem('nuvvo_designated_admins', JSON.stringify(parsed.operators));
+              } catch {}
+            }
+            const tok = getStoredAuthToken();
+            if (tok && tok.startsWith('nuvvo_jwt_')) {
+              fetch('/api/auth/verify-role', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+                body: JSON.stringify({ token: tok })
+              })
+                .then(r => (r.ok ? r.json() : { isAuthorizedAdmin: false, revoked: true }))
+                .then(v => {
+                  if (v && !v.isAuthorizedAdmin) {
+                    try {
+                      localStorage.removeItem('nuvvo_auth_token');
+                      localStorage.removeItem('nuvvo_user');
+                      window.sessionStorage.removeItem('nuvvo_auth_token');
+                      window.sessionStorage.removeItem('nuvvo_user');
+                    } catch {}
+                    setUser(null);
+                    setSuperAdminAuthenticated(false);
+                  }
+                })
+                .catch(() => {});
+            }
           } catch {}
         });
       } catch {}
@@ -3781,6 +4064,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, error: err };
     }
 
+    const opKey = `dish:${id}`;
+    if (deletingKeysRef.current.has(opKey)) {
+      return { success: false, error: 'Deletion already in progress for this dish.' };
+    }
+    deletingKeysRef.current.add(opKey);
+
     setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: 'Delete Dish', message: 'Removing dish...' }));
 
     try {
@@ -3854,6 +4143,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setFoodError(errMsg);
       setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Delete Dish', message: errMsg }));
       return { success: false, error: errMsg };
+    } finally {
+      deletingKeysRef.current.delete(opKey);
     }
   };
 
@@ -3960,6 +4251,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, error: 'Access Denied: Only Super Admin can remove food categories.' };
     }
 
+    const opKey = `category:${id}`;
+    if (deletingKeysRef.current.has(opKey)) {
+      return { success: false, error: 'Deletion already in progress for this category.' };
+    }
+    deletingKeysRef.current.add(opKey);
+
     setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: 'Category Removal', message: 'Updating categories...' }));
     try {
       const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
@@ -3995,6 +4292,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const errMsg = err?.message || 'Network error while deleting category.';
       setCatalogSyncStatus(prev => ({ ...prev, state: 'error', target: 'Category Removal', message: errMsg }));
       return { success: false, error: errMsg };
+    } finally {
+      deletingKeysRef.current.delete(opKey);
     }
   };
 
@@ -4117,10 +4416,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLog('Review Visibility', `Super Admin toggled visibility of review ID ${reviewId}.`);
   };
 
-  const deleteRestaurantReview = (reviewId: string) => {
-    if (!checkSuperAdminPermission('Delete Review')) return;
-    setRestaurantReviews(prev => prev.filter(r => r.id !== reviewId));
-    addAuditLog('Review Deleted', `Super Admin deleted review ID ${reviewId}.`);
+  const deleteRestaurantReview = async (reviewId: string): Promise<{ success: boolean; error?: string }> => {
+    if (!checkSuperAdminPermission('Delete Review')) {
+      return { success: false, error: 'Access Denied: Only Super Admin can delete reviews.' };
+    }
+    const opKey = `review:${reviewId}`;
+    if (deletingKeysRef.current.has(opKey)) {
+      return { success: false, error: 'Deletion already in progress for this review.' };
+    }
+    deletingKeysRef.current.add(opKey);
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const resp = await fetch(`/api/admin/reviews/${encodeURIComponent(reviewId)}`, {
+        method: 'DELETE',
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || json?.success === false) {
+        return { success: false, error: json?.error || `Failed to delete review (HTTP ${resp.status}).` };
+      }
+      setRestaurantReviews(prev => prev.filter(r => r.id !== reviewId));
+      addAuditLog('Review Deleted', `Super Admin deleted review ID ${reviewId}.`);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error while deleting review.' };
+    } finally {
+      deletingKeysRef.current.delete(opKey);
+    }
   };
 
   const updateRestaurantOperatingHours = (
@@ -4442,6 +4764,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, error: err };
     }
 
+    const opKey = `restaurant:${id}`;
+    if (deletingKeysRef.current.has(opKey)) {
+      return { success: false, error: 'Deletion already in progress for this restaurant.' };
+    }
+    deletingKeysRef.current.add(opKey);
+
     setCatalogSyncStatus(prev => ({ ...prev, state: 'saving', target: 'Delete Restaurant', message: 'Removing restaurant...' }));
 
     try {
@@ -4496,6 +4824,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         success: false,
         error: errMsg
       };
+    } finally {
+      deletingKeysRef.current.delete(opKey);
     }
   };
 
@@ -4703,11 +5033,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const confirmAdminSave = async () => {
-    if (!adminSaveConfirmation) return;
+    if (!adminSaveConfirmation || isSavingConfirmedAction) return;
     setIsSavingConfirmedAction(true);
+    const currentAdminIdentity = user?.name || 'Authorized Super Admin';
     try {
-      await adminSaveConfirmation.onConfirm();
-      const currentAdminIdentity = user?.name || 'Authorized Super Admin';
+      const result = await adminSaveConfirmation.onConfirm();
+      if (result && typeof result === 'object' && result.success === false) {
+        const errMsg = result.error || 'Operation could not be completed or was rejected by server.';
+        setAdminSaveAlert({
+          id: `err_notice_${Date.now()}`,
+          title: adminSaveConfirmation.title,
+          itemType: adminSaveConfirmation.itemType || 'Operation Error',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          adminName: currentAdminIdentity,
+          summary: errMsg,
+          isError: true
+        });
+        return;
+      }
       const alertItem: AdminSaveNotification = {
         id: `save_notice_${Date.now()}`,
         title: adminSaveConfirmation.title,
@@ -4725,6 +5068,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
     } catch (e: any) {
       console.error('Error executing confirmed save:', e);
+      setAdminSaveAlert({
+        id: `err_notice_${Date.now()}`,
+        title: adminSaveConfirmation.title,
+        itemType: adminSaveConfirmation.itemType || 'Operation Error',
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        adminName: currentAdminIdentity,
+        summary: e?.message || 'Unexpected error occurred while committing operation.',
+        isError: true
+      });
     } finally {
       setIsSavingConfirmedAction(false);
       setAdminSaveConfirmation(null);
@@ -9055,47 +9407,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
-  const updateRiderStatus = (id: string, isApproved: boolean, status: DeliveryPartnerProfile['status']) => {
-    if (!isAdmin && !isSuperAdmin) {
-      alert('Access Denied: Administrative authorization required.');
-      return;
+  const updateRiderStatus = async (
+    id: string,
+    isApproved: boolean,
+    status: DeliveryPartnerProfile['status']
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!isStrictAdminSession()) {
+      return { success: false, error: 'Access Denied: Administrative authorization required.' };
     }
-    setDeliveryPartners(prev =>
-      prev.map(p => {
-        if (p.id === id) {
-          const updated = {
-            ...p,
-            isApproved,
-            status,
-            isAvailable: status === 'Available'
-          };
-          
-          if (status === 'Suspended') {
-            triggerPushNotification(
-              `rider_susp_${id}_${Date.now()}`,
-              'accepted',
-              '🚨 Rider Account Suspended',
-              `KYC Revoked: Rider partner "${p.name}" has been placed under active suspension.`,
-              false,
-              'admin'
-            );
-          } else if (isApproved && p.status === 'Pending') {
-            triggerPushNotification(
-              `rider_appr_${id}_${Date.now()}`,
-              'accepted',
-              '🆕 New Rider Registration Accepted',
-              `Internal Audit: Rider "${p.name}" has been approved for active courier routing.`,
-              false,
-              'admin'
-            );
+    const existing = deliveryPartners.find(p => p.id === id);
+    if (!existing) {
+      return { success: false, error: 'Delivery rider not found.' };
+    }
+    const nextIsAvailable = status === 'Available';
+    try {
+      const tok = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      if (tok) {
+        const resp = await fetch(`/api/admin/delivery-partners/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+          body: JSON.stringify({ isApproved, status, isAvailable: nextIsAvailable })
+        });
+        if (resp.status !== 404) {
+          const json = await resp.json().catch(() => null);
+          if (!resp.ok || json?.success === false) {
+            return { success: false, error: json?.error || `Failed to update rider status (HTTP ${resp.status}).` };
           }
-
-          addAuditLog('Rider Status Changed', `Administrator set rider ${p.name} status to: ${status} (Approved: ${isApproved})`);
-          return updated;
         }
-        return p;
-      })
-    );
+      }
+      setDeliveryPartners(prev =>
+        prev.map(p => {
+          if (p.id === id) {
+            const updated = { ...p, isApproved, status, isAvailable: nextIsAvailable };
+            if (status === 'Suspended' || status === 'Rejected') {
+              triggerPushNotification(
+                `rider_susp_${id}_${Date.now()}`,
+                'accepted',
+                status === 'Rejected' ? '❌ Rider Registration Rejected' : '🚨 Rider Account Suspended',
+                `Rider partner "${p.name}" status updated to ${status}.`,
+                false,
+                'admin'
+              );
+            } else if (isApproved && p.status === 'Pending') {
+              triggerPushNotification(
+                `rider_appr_${id}_${Date.now()}`,
+                'accepted',
+                '🆕 New Rider Registration Accepted',
+                `Internal Audit: Rider "${p.name}" has been approved for active courier routing.`,
+                false,
+                'admin'
+              );
+            }
+            addAuditLog('Rider Status Changed', `Administrator set rider ${p.name} status to: ${status} (Approved: ${isApproved})`);
+            return updated;
+          }
+          return p;
+        })
+      );
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error while updating rider status.' };
+    }
   };
 
   const adminUpdateDeliveryPartner = async (
@@ -9152,23 +9524,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true };
   };
 
-  const removeDeliveryPartner = (id: string) => {
+  const removeDeliveryPartner = async (id: string): Promise<{ success: boolean; error?: string }> => {
     if (!isStrictAdminSession()) {
-      console.warn('Access Denied: Administrative authorization required.');
-      return;
+      const err = 'Access Denied: Administrative authorization required.';
+      console.warn(err);
+      return { success: false, error: err };
     }
-    setDeliveryPartners(prev => {
-      const match = prev.find(p => p.id === id);
-      const name = match ? match.name : id;
-      addAuditLog('Rider Removed', `Administrator deleted delivery rider ${name} (ID: ${id})`);
-      return prev.filter(p => p.id !== id);
-    });
-    const tok = getStoredAuthToken();
-    if (tok) {
-      fetch(`/api/admin/delivery-partners/${encodeURIComponent(id)}`, {
+    const opKey = `rider:${id}`;
+    if (deletingKeysRef.current.has(opKey)) {
+      return { success: false, error: 'Removal already in progress for this rider.' };
+    }
+    deletingKeysRef.current.add(opKey);
+    try {
+      const tok = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const resp = await fetch(`/api/admin/delivery-partners/${encodeURIComponent(id)}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${tok}` }
-      }).catch(() => {});
+        headers: tok ? { Authorization: `Bearer ${tok}` } : {}
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || json?.success === false) {
+        return { success: false, error: json?.error || `Failed to remove delivery partner (HTTP ${resp.status}).` };
+      }
+      const match = deliveryPartners.find(p => p.id === id);
+      const name = match ? match.name : id;
+      const nextList: DeliveryPartnerProfile[] = Array.isArray(json?.partners)
+        ? json.partners
+        : deliveryPartners.filter(p => p.id !== id);
+      setDeliveryPartners(nextList);
+      try { localStorage.setItem('nuvvo_delivery_partners', JSON.stringify(nextList)); } catch {}
+      addAuditLog('Rider Removed', `Administrator deleted delivery rider ${name} (ID: ${id})`);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error while removing delivery rider.' };
+    } finally {
+      deletingKeysRef.current.delete(opKey);
     }
   };
 
@@ -9563,26 +9952,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const deleteCoupon = (code: string) => {
+  const deleteCoupon = async (code: string): Promise<{ success: boolean; error?: string }> => {
     if (!isStrictAdminSession()) {
-      console.warn('Access Denied: Only authorized Admin can delete promo coupons.');
-      return;
+      const err = 'Access Denied: Only authorized Admin can delete promo coupons.';
+      console.warn(err);
+      return { success: false, error: err };
     }
     const cleanCode = code.trim().toUpperCase();
-    setCouponsList(prev => prev.filter(c => c.code.toUpperCase() !== cleanCode));
-    const token = getStoredAuthToken();
-    if (token) {
-      fetch(`/api/admin/coupons/${encodeURIComponent(cleanCode)}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` }
-      })
-        .then(r => (r.ok ? r.json() : null))
-        .then(d => {
-          if (d?.success && Array.isArray(d.coupons)) setCouponsList(d.coupons);
-        })
-        .catch(() => {});
+    const opKey = `coupon:${cleanCode}`;
+    if (deletingKeysRef.current.has(opKey)) {
+      return { success: false, error: 'Deletion already in progress for this coupon.' };
     }
-    addAuditLog('Coupon Deleted', `Removed coupon voucher: ${cleanCode}`);
+    deletingKeysRef.current.add(opKey);
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const resp = await fetch(`/api/admin/coupons/${encodeURIComponent(cleanCode)}`, {
+        method: 'DELETE',
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || json?.success === false) {
+        return { success: false, error: json?.error || `Failed to delete coupon (HTTP ${resp.status}).` };
+      }
+      const nextList: Coupon[] = Array.isArray(json?.coupons)
+        ? json.coupons
+        : couponsList.filter(c => c.code.toUpperCase() !== cleanCode);
+      setCouponsList(nextList);
+      try { localStorage.setItem('nuvvo_coupons', JSON.stringify(nextList)); } catch {}
+      addAuditLog('Coupon Deleted', `Removed coupon voucher: ${cleanCode}`);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error while deleting coupon.' };
+    } finally {
+      deletingKeysRef.current.delete(opKey);
+    }
   };
 
   const toggleCouponActive = (code: string) => {
@@ -9607,24 +10010,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLog('Coupon Status Toggled', `Toggled active status for coupon voucher: ${cleanCode}`);
   };
 
-  const clearAllCoupons = () => {
+  const clearAllCoupons = async (): Promise<{ success: boolean; error?: string }> => {
     if (!isStrictAdminSession()) {
-      console.warn('Access Denied: Only authorized Admin can clear promo coupons.');
-      return;
+      const err = 'Access Denied: Only authorized Admin can clear promo coupons.';
+      console.warn(err);
+      return { success: false, error: err };
     }
-    const codes = couponsList.map(c => c.code);
-    setCouponsList([]);
-    localStorage.setItem('nuvvo_coupons', JSON.stringify([]));
-    const token = getStoredAuthToken();
-    if (token) {
-      codes.forEach(code => {
-        fetch(`/api/admin/coupons/${encodeURIComponent(code)}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` }
-        }).catch(() => {});
+    const opKey = 'coupons:clear_all';
+    if (deletingKeysRef.current.has(opKey)) {
+      return { success: false, error: 'Coupon clear operation already in progress.' };
+    }
+    deletingKeysRef.current.add(opKey);
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const resp = await fetch('/api/admin/coupons', {
+        method: 'DELETE',
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || json?.success === false) {
+        return { success: false, error: json?.error || `Failed to clear coupons (HTTP ${resp.status}).` };
+      }
+      setCouponsList([]);
+      try { localStorage.setItem('nuvvo_coupons', JSON.stringify([])); } catch {}
+      addAuditLog('Promos Cleared', 'Admin cleared all active coupon vouchers from circulation.');
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error while clearing coupons.' };
+    } finally {
+      deletingKeysRef.current.delete(opKey);
     }
-    addAuditLog('Promos Cleared', 'Admin cleared all active coupon vouchers from circulation.');
   };
 
   const resetDefaultCoupons = () => {
@@ -9775,69 +10190,149 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAuditLog('Sample Orders Seeded', 'Admin populated sample orders for territory analytics.');
   };
 
-  // Designated Admin permission management
-  const toggleAdminPermission = (adminId: string, permissionKey: keyof AdminPermissions) => {
-    if (!checkSuperAdminPermission('Modify Admin Permissions')) return;
-    setDesignatedAdmins(prev => prev.map(adm => {
-      if (adm.id === adminId) {
-        const updatedPerms = {
-          ...adm.permissions,
-          [permissionKey]: !adm.permissions[permissionKey]
-        };
-        addAuditLog(
-          'Admin Permission Toggled',
-          `Super Admin changed permission "${permissionKey}" for admin "${adm.name}" (${adm.phone}) to ${updatedPerms[permissionKey] ? 'ENABLED' : 'DISABLED'}`
-        );
-        return {
-          ...adm,
-          permissions: updatedPerms
-        };
+  // Designated Admin permission management (authoritative backend + revocation enforcement)
+  const toggleAdminPermission = async (
+    adminId: string,
+    permissionKey: keyof AdminPermissions
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!checkSuperAdminPermission('Modify Admin Permissions')) {
+      return { success: false, error: 'Access Denied: Only Super Admin can modify operator permissions.' };
+    }
+    const target = designatedAdmins.find(adm => adm.id === adminId);
+    if (!target) {
+      return { success: false, error: 'Designated operator not found.' };
+    }
+    const nextVal = !target.permissions[permissionKey];
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const resp = await fetch(`/api/admin/operators/${encodeURIComponent(adminId)}/permissions`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ permissionKey, value: nextVal })
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || json?.success === false) {
+        return { success: false, error: json?.error || `Failed to update operator permission (HTTP ${resp.status}).` };
       }
-      return adm;
-    }));
+      if (Array.isArray(json?.operators)) {
+        setDesignatedAdmins(json.operators);
+        try { localStorage.setItem('nuvvo_designated_admins', JSON.stringify(json.operators)); } catch {}
+      } else {
+        setDesignatedAdmins(prev =>
+          prev.map(adm =>
+            adm.id === adminId ? { ...adm, permissions: { ...adm.permissions, [permissionKey]: nextVal } } : adm
+          )
+        );
+      }
+      addAuditLog(
+        'Admin Permission Toggled',
+        `Super Admin changed permission "${permissionKey}" for admin "${target.name}" (${target.phone}) to ${nextVal ? 'ENABLED' : 'DISABLED'}`
+      );
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error while updating operator permissions.' };
+    }
   };
 
-  const addDesignatedAdmin = (name: string, phone: string, email: string, role: string) => {
-    if (!checkSuperAdminPermission('Onboard Designated Admin')) return;
-    
-    // Check if phone already registered
-    if (designatedAdmins.some(adm => adm.phone === phone)) {
-      alert(`Admin with phone number ${phone} is already registered.`);
-      return;
+  const addDesignatedAdmin = async (
+    name: string,
+    phone: string,
+    email: string,
+    role: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!checkSuperAdminPermission('Onboard Designated Admin')) {
+      return { success: false, error: 'Access Denied: Only Super Admin can onboard designated operators.' };
+    }
+    const cleanPhone = normalizeAdminPhoneDigits(phone);
+    if (!name.trim() || !cleanPhone || cleanPhone.length !== 10 || !email.trim()) {
+      return { success: false, error: 'Valid operator name, 10-digit mobile number, and email are required.' };
+    }
+    if (designatedAdmins.some(adm => normalizeAdminPhoneDigits(adm.phone) === cleanPhone)) {
+      return { success: false, error: `Admin with phone number ${cleanPhone} is already registered.` };
     }
 
-    const newAdmin: DesignatedAdmin = {
-      id: `admin_${Date.now()}`,
-      name,
-      phone,
-      email,
-      role,
-      avatar: `https://images.unsplash.com/photo-${1500000000000 + Math.floor(Math.random() * 100000)}?w=150&auto=format&fit=crop&q=80`,
-      joinedAt: new Date().toISOString(),
-      permissions: {
-        canDeleteRestaurants: false,
-        canProcessRefunds: false,
-        canEditFoodItems: false,
-        canManageCoupons: false,
-        canBroadcastCampaigns: false,
-        canApproveFranchise: false,
-        canOnboardRiders: false
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const resp = await fetch('/api/admin/operators', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ name: name.trim(), phone: cleanPhone, email: email.trim(), role: role.trim() })
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || json?.success === false) {
+        return { success: false, error: json?.error || `Failed to onboard designated operator (HTTP ${resp.status}).` };
       }
-    };
-
-    setDesignatedAdmins(prev => [...prev, newAdmin]);
-    addAuditLog('Admin User Onboarded', `Super Admin provisioned new Admin node: "${name}" (${phone}) with role "${role}"`);
-    alert(`Admin user ${name} onboarded successfully! Default permissions are set to read-only.`);
+      if (Array.isArray(json?.operators)) {
+        setDesignatedAdmins(json.operators);
+        try { localStorage.setItem('nuvvo_designated_admins', JSON.stringify(json.operators)); } catch {}
+      } else if (json?.operator) {
+        setDesignatedAdmins(prev => [...prev, json.operator]);
+      }
+      addAuditLog('Admin User Onboarded', `Super Admin provisioned new Admin node: "${name.trim()}" (${cleanPhone}) with role "${role.trim()}"`);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error while onboarding operator.' };
+    }
   };
 
-  const deleteDesignatedAdmin = (id: string) => {
-    if (!checkSuperAdminPermission('Offboard Designated Admin')) return;
+  const deleteDesignatedAdmin = async (id: string): Promise<{ success: boolean; error?: string }> => {
+    if (!checkSuperAdminPermission('Offboard Designated Admin')) {
+      return { success: false, error: 'Access Denied: Only Super Admin can remove designated operators.' };
+    }
     const target = designatedAdmins.find(adm => adm.id === id);
-    if (!target) return;
+    if (!target) {
+      return { success: false, error: 'Designated operator not found or already removed.' };
+    }
+    const isProtectedMaster =
+      target.id === 'admin_master' ||
+      /master\s*admin|owner/i.test(String(target.role || '')) ||
+      normalizeAdminPhoneDigits(target.phone) === '9999900000';
+    if (isProtectedMaster) {
+      return { success: false, error: 'Protected Account: The Master Admin / Owner cannot be deleted or revoked.' };
+    }
+    const currentPhoneDigits = normalizeAdminPhoneDigits(user?.phone);
+    const targetPhoneDigits = normalizeAdminPhoneDigits(target.phone);
+    if (currentPhoneDigits && targetPhoneDigits && currentPhoneDigits === targetPhoneDigits) {
+      return { success: false, error: 'Safety Lock: You cannot delete your own currently active administrator account.' };
+    }
+    if (designatedAdmins.length <= 1) {
+      return { success: false, error: 'Safety Lock: Cannot remove the last authorized administrator account.' };
+    }
 
-    setDesignatedAdmins(prev => prev.filter(adm => adm.id !== id));
-    addAuditLog('Admin User Revoked', `Super Admin offboarded Admin node: "${target.name}" (${target.phone})`);
-    alert(`Admin user ${target.name} has been revoked and removed from the authorized terminals list.`);
+    const opKey = `operator:${id}`;
+    if (deletingKeysRef.current.has(opKey)) {
+      return { success: false, error: 'Removal already in progress for this operator.' };
+    }
+    deletingKeysRef.current.add(opKey);
+
+    try {
+      const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
+      const resp = await fetch(`/api/admin/operators/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || json?.success === false) {
+        return { success: false, error: json?.error || `Failed to remove designated operator (HTTP ${resp.status}).` };
+      }
+      const nextOps: DesignatedAdmin[] = Array.isArray(json?.operators)
+        ? json.operators
+        : designatedAdmins.filter(adm => adm.id !== id);
+      setDesignatedAdmins(nextOps);
+      try { localStorage.setItem('nuvvo_designated_admins', JSON.stringify(nextOps)); } catch {}
+      addAuditLog('Admin User Revoked', `Super Admin offboarded & revoked Admin node: "${target.name}" (${target.phone})`);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error while revoking designated operator.' };
+    } finally {
+      deletingKeysRef.current.delete(opKey);
+    }
   };
 
   // Geographic zone structures and database replicas for operational validation
@@ -9993,7 +10488,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       enableAdminOrderSound,
       testAdminOrderSound,
       lastConfirmedPlacementOrderId,
-      clearConfirmedPlacementOrderId
+      clearConfirmedPlacementOrderId,
+      publishedAppLayout,
+      setPublishedAppLayout,
+      refreshPublishedAppLayout
   }), [
     darkMode, currentPage, selectedFoodItem, pageHistory, currentTheme, cartSuccessAnimation, isOffline,
     user, language, adminLanguage, otpCode, isPasswordRecoveryMode, authRecoveryError, referralSettings, storePaymentSettings,
@@ -10006,7 +10504,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addresses, payoutEmails, merchantPayouts, adminSaveConfirmation, isSavingConfirmedAction, adminSaveAlert,
     storeOperationsConfig, supportTickets,
     unreadAdminOrders, adminOrderNotificationHistory, focusedAdminOrderId, requestedAdminTab, adminOrderSoundEnabled, adminAudioBlocked,
-    lastConfirmedPlacementOrderId
+    lastConfirmedPlacementOrderId, publishedAppLayout
   ]);
 
   return (

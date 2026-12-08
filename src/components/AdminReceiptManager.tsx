@@ -191,7 +191,7 @@ export default function AdminReceiptManager() {
             type: 'error',
             text: res.error || 'Unable to archive receipt(s). No financial records were deleted.'
           });
-          return;
+          return res;
         }
 
         const archivedSet = new Set(targetIds);
@@ -203,6 +203,7 @@ export default function AdminReceiptManager() {
               ? `Receipt ${label} archived reversibly and receipt list refreshed. Original order and revenue records preserved.`
               : `${res.archivedIds?.length || targetIds.length} receipt(s) archived reversibly and receipt list refreshed. Original orders and revenue records preserved.`
         });
+        return res;
       }
     });
   };
@@ -242,7 +243,7 @@ export default function AdminReceiptManager() {
             type: 'error',
             text: res.error || 'Unable to restore receipt(s).'
           });
-          return;
+          return res;
         }
 
         const restoredSet = new Set(targetIds);
@@ -254,6 +255,7 @@ export default function AdminReceiptManager() {
               ? `Receipt ${label} restored to active receipts.`
               : `${res.restoredIds?.length || targetIds.length} receipt(s) restored to active receipts.`
         });
+        return res;
       }
     });
   };
