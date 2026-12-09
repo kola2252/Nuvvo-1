@@ -8,7 +8,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { motion, useMotionValue, animate } from 'motion/react';
-import { useApp } from '../context/AppContext';
+import { useApp, useDeliveryRouteProgress } from '../context/AppContext';
 import { 
   APIProvider, 
   Map, 
@@ -285,13 +285,13 @@ function MapCameraController({
 }
 
 export default function MapTracking() {
+  const deliveryRouteProgress = useDeliveryRouteProgress();
   const { 
     currentAddress, 
     user, 
     restaurants, 
     orders, 
     activeTrackingOrder,
-    deliveryRouteProgress,
     deliveryPartners,
     setCurrentPage, 
     goBack,

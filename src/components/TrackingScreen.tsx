@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useState, useRef, useMemo } from 'react';
-import { useApp } from '../context/AppContext';
+import { useApp, useDeliveryRouteProgress } from '../context/AppContext';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   CheckCircle, Bike, MapPin, Phone, HelpCircle, AlertTriangle, 
@@ -395,8 +395,9 @@ function LiveRouteTracker({
 }
 
 export default function TrackingScreen() {
+  const deliveryRouteProgress = useDeliveryRouteProgress();
   const { 
-    activeTrackingOrder, deliveryRouteProgress, 
+    activeTrackingOrder, 
     clickToWhatsAppSupport, changeOrderStatus, setCurrentPage,
     restaurants, submitRestaurantReview, user,
     pageHistory, goBack, closePage,

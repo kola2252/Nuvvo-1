@@ -37,8 +37,23 @@ interface CacheEntry {
   headers?: Record<string, string>;
 }
 
-// 5-Minute GET Response Cache Store
+// 5-Minute GET Response Cache Store (bounded to prevent memory growth)
 const getResponseCache = new Map<string, CacheEntry>();
+const MAX_CACHE_ENTRIES = 150;
+
+function pruneExpiredAndExcessCacheEntries() {
+  const now = Date.now();
+  for (const [k, entry] of getResponseCache.entries()) {
+    if (now - entry.timestamp >= FIVE_MINUTE_CACHE_TTL_MS) {
+      getResponseCache.delete(k);
+    }
+  }
+  while (getResponseCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = getResponseCache.keys().next().value;
+    if (!oldestKey) break;
+    getResponseCache.delete(oldestKey);
+  }
+}
 
 // Rolling metrics & in-memory log ring buffer
 let totalRequestsCount = 0;
@@ -122,6 +137,18 @@ export function invalidateServerGetCache(mutatedPath?: string) {
   } else if (mutatedPath.includes('order') || mutatedPath.includes('payment')) {
     for (const key of getResponseCache.keys()) {
       if (key.includes('/api/orders')) {
+        getResponseCache.delete(key);
+      }
+    }
+  } else if (mutatedPath.includes('categor')) {
+    for (const key of getResponseCache.keys()) {
+      if (key.includes('/api/categories')) {
+        getResponseCache.delete(key);
+      }
+    }
+  } else if (mutatedPath.includes('banner')) {
+    for (const key of getResponseCache.keys()) {
+      if (key.includes('/api/banners')) {
         getResponseCache.delete(key);
       }
     }
@@ -305,8 +332,11 @@ export function apiInterceptorMiddleware(req: Request, res: Response, next: Next
   res.json = function (body: any): Response {
     capturedBody = body;
 
-    // Cache successful GET responses for 5 minutes
+    // Cache successful GET responses for 5 minutes (bounded)
     if (isCacheableGetRequest(req) && res.statusCode >= 200 && res.statusCode < 300) {
+      if (!getResponseCache.has(cacheKey) && getResponseCache.size >= MAX_CACHE_ENTRIES) {
+        pruneExpiredAndExcessCacheEntries();
+      }
       getResponseCache.set(cacheKey, {
         statusCode: res.statusCode,
         body,

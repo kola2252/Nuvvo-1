@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, lazy, Suspense } from 'react';
 import { useApp } from '../context/AppContext';
 import { RiderPayout } from '../types';
 import { downloadPayoutInvoice } from '../utils/payoutInvoiceGenerator';
@@ -13,12 +13,12 @@ import {
   BarChart, Bar, LineChart, Line, Cell
 } from 'recharts';
 import { isSuperAdminRole, normalizeAdminPhoneInput, normalizeAdminPhoneDigits, getStoredAuthToken } from '../config/authConfig';
-import AdminPanel from './AdminPanel';
-import SuperAdminRestaurantMenuManager from './SuperAdminRestaurantMenuManager';
-import AdminEmailTool from './AdminEmailTool';
-import AdminWhatsAppSettings from './AdminWhatsAppSettings';
+const AdminPanel = lazy(() => import('./AdminPanel'));
+const SuperAdminRestaurantMenuManager = lazy(() => import('./SuperAdminRestaurantMenuManager'));
+const AdminEmailTool = lazy(() => import('./AdminEmailTool'));
+const AdminWhatsAppSettings = lazy(() => import('./AdminWhatsAppSettings'));
 import AdminOrderDetailsModal from './AdminOrderDetailsModal';
-import SuperAdminBackupSyncSection from './SuperAdminBackupSyncSection';
+const SuperAdminBackupSyncSection = lazy(() => import('./SuperAdminBackupSyncSection'));
 import { 
   ShieldCheck, ShieldAlert, KeyRound, Radio, Trash, RefreshCw, Layers, 
   AlertTriangle, Filter, Search, CheckCircle, XCircle, UserPlus, 
@@ -36,7 +36,7 @@ export default function SuperAdminPanel() {
     deliveryPartners, addDeliveryPartner, removeDeliveryPartner, toggleDeliveryPartnerAvailability,
     adminUpdateDeliveryPartner, updateOrderDeliveryPartner,
     recordStaffSalaryPayment,
-    changeOrderStatus, orders, deliveryRouteProgress, activeTrackingOrder, updateOrderPaymentStatus,
+    changeOrderStatus, orders, activeTrackingOrder, updateOrderPaymentStatus,
     updateRiderStatus, notifications,
 
     // Dynamic Banner Management API
@@ -1554,16 +1554,26 @@ export default function SuperAdminPanel() {
             </div>
 
             {/* UNIFIED RESTAURANTS & PER-RESTAURANT FOOD MENU MANAGEMENT */}
-            {activeSection === 'restaurants' && <SuperAdminRestaurantMenuManager />}
+            {activeSection === 'restaurants' && (
+              <Suspense fallback={<div className="p-6 text-center text-xs font-bold text-zinc-400">Loading Restaurant Manager...</div>}>
+                <SuperAdminRestaurantMenuManager />
+              </Suspense>
+            )}
 
             {/* UNIFIED ADMIN ORDERS, RECEIPTS & REPORTS */}
-            {activeSection === 'orders_reports' && <AdminPanel forcedTab="analytics" embedded />}
+            {activeSection === 'orders_reports' && (
+              <Suspense fallback={<div className="p-6 text-center text-xs font-bold text-zinc-400">Loading Orders & Reports...</div>}>
+                <AdminPanel forcedTab="analytics" embedded />
+              </Suspense>
+            )}
 
             {/* UNIFIED ADMIN BUSINESS CONTROLS, LANGUAGE, SOUND & SYSTEM SETTINGS */}
             {activeSection === 'admin_settings' && (
               <div className="space-y-4">
-                <AdminPanel forcedTab="settings" embedded />
-                <SuperAdminBackupSyncSection />
+                <Suspense fallback={<div className="p-6 text-center text-xs font-bold text-zinc-400">Loading Admin Settings...</div>}>
+                  <AdminPanel forcedTab="settings" embedded />
+                  <SuperAdminBackupSyncSection />
+                </Suspense>
               </div>
             )}
 
@@ -1594,12 +1604,18 @@ export default function SuperAdminPanel() {
                     Coupons &amp; Promos
                   </button>
                 </div>
-                <AdminPanel forcedTab={paymentPromoSubTab} embedded />
+                <Suspense fallback={<div className="p-6 text-center text-xs font-bold text-zinc-400">Loading Payments & Promos...</div>}>
+                  <AdminPanel forcedTab={paymentPromoSubTab} embedded />
+                </Suspense>
               </div>
             )}
 
             {/* UNIFIED FRANCHISE APPLICATIONS & COMMISSIONS */}
-            {activeSection === 'franchise' && <AdminPanel forcedTab="franchise" embedded />}
+            {activeSection === 'franchise' && (
+              <Suspense fallback={<div className="p-6 text-center text-xs font-bold text-zinc-400">Loading Franchise Desk...</div>}>
+                <AdminPanel forcedTab="franchise" embedded />
+              </Suspense>
+            )}
 
             {/* BUSINESS COMMAND CENTER */}
             {activeSection === 'command' && (
@@ -2571,10 +2587,12 @@ export default function SuperAdminPanel() {
                                 <b>{failedOrders.length}</b> payment failures processed via UPI gateway/PhonePe API.
                               </p>
                               <button
+                                type="button"
                                 onClick={() => {
-                                  alert('Retrying and auditing transaction ledger logs on Chirala gateway.');
+                                  addAuditLog && addAuditLog('UPI Gateway Audit', `Auditing ${failedOrders.length} failed transaction(s) in Orders & Reports.`);
+                                  setActiveSection('orders_reports');
                                 }}
-                                className="bg-amber-600 text-white font-extrabold text-[8.5px] px-2.5 py-1 rounded uppercase cursor-pointer"
+                                className="bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[8.5px] px-2.5 py-1 rounded uppercase cursor-pointer transition"
                               >
                                 Audit UPI Gateway
                               </button>
@@ -2604,10 +2622,21 @@ export default function SuperAdminPanel() {
                             <p className="text-[8px] text-zinc-500">77% gross partner dispatch allocation</p>
                           </div>
                           <button
+                            type="button"
                             onClick={() => {
-                              alert(`Successfully processed and released ₹${Math.round(statsTotalRevenue * 0.77).toLocaleString('en-IN')} to regional partner bank accounts via IMPS!`);
+                              const disburseAmount = Math.round(statsTotalRevenue * 0.77);
+                              requestAdminSaveConfirmation({
+                                title: `Confirm Partner Settlement Disbursement (₹${disburseAmount.toLocaleString('en-IN')})`,
+                                itemType: 'Restaurant Escrow Settlement',
+                                confirmLabel: 'Record & Open Analytics',
+                                description: `Record disbursement allocation of ₹${disburseAmount.toLocaleString('en-IN')} across active partner kitchens and view detailed settlement logs?`,
+                                onConfirm: () => {
+                                  addAuditLog && addAuditLog('Restaurant Escrow Disbursement', `Recorded disbursement allocation of ₹${disburseAmount.toLocaleString('en-IN')} across active partner kitchens.`);
+                                  setActiveSection('analytics');
+                                }
+                              });
                             }}
-                            className="bg-emerald-600 text-white font-extrabold text-[9px] px-2.5 py-1.5 rounded-lg uppercase cursor-pointer shrink-0"
+                            className="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[9px] px-2.5 py-1.5 rounded-lg uppercase cursor-pointer shrink-0 transition"
                           >
                             Disburse
                           </button>
@@ -7284,7 +7313,9 @@ export default function SuperAdminPanel() {
                 </div>
 
                 {/* 📧 LIVE SMTP DIAGNOSTIC & TEST DISPATCHER TOOL */}
-                <AdminEmailTool />
+                <Suspense fallback={null}>
+                  <AdminEmailTool />
+                </Suspense>
 
                 {/* 📧 AUTOMATED PARTNER MAILROOM SIMULATOR CARD */}
                 <div className="bg-white dark:bg-zinc-900 border rounded-3xl p-4 shadow-sm space-y-3">
@@ -7389,10 +7420,12 @@ export default function SuperAdminPanel() {
             {/* SECTION 3B: WHATSAPP CLOUD API SETTINGS & NOTIFICATION HISTORY */}
             {activeSection === 'whatsapp' && (
               <div id="superadmin-whatsapp-tab" className="animate-fadeIn text-left">
-                <AdminWhatsAppSettings
-                  focusFailedTrigger={whatsappFailedFocusTick}
-                  onNotificationRetried={() => fetchSuperAdminWhatsappFailedCount()}
-                />
+                <Suspense fallback={<div className="p-6 text-center text-xs font-bold text-zinc-400">Loading WhatsApp Settings...</div>}>
+                  <AdminWhatsAppSettings
+                    focusFailedTrigger={whatsappFailedFocusTick}
+                    onNotificationRetried={() => fetchSuperAdminWhatsappFailedCount()}
+                  />
+                </Suspense>
               </div>
             )}
 

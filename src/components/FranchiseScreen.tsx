@@ -68,6 +68,7 @@ export default function FranchiseScreen() {
   
   const [showAskModal, setShowAskModal] = useState(false);
   const [askText, setAskText] = useState('');
+  const [activeToolkitModal, setActiveToolkitModal] = useState<'manual' | 'videos' | 'marketing' | null>(null);
 
   // FAQ Expand
   const [expandedFaq, setExpandedFaq] = useState<number | null>(null);
@@ -373,7 +374,7 @@ export default function FranchiseScreen() {
 
             <div className="grid grid-cols-2 gap-2 text-xs">
               <button 
-                onClick={() => alert("Initializing Operations Dossier download. File: Nuvvo_SOP_V4.pdf (23.4 MB)")}
+                onClick={() => setActiveToolkitModal('manual')}
                 className="p-3 bg-indigo-50 hover:bg-indigo-100 border border-indigo-100 dark:bg-indigo-950/20 dark:border-indigo-900/60 text-indigo-650 dark:text-indigo-400 rounded-2xl flex items-center gap-2 font-bold cursor-pointer transition duration-150"
               >
                 <BookOpen className="w-4 h-4 shrink-0" />
@@ -381,7 +382,7 @@ export default function FranchiseScreen() {
               </button>
 
               <button 
-                onClick={() => alert("Launching training stream: Onboarding local restaurant vendors fast.")}
+                onClick={() => setActiveToolkitModal('videos')}
                 className="p-3 bg-red-50 hover:bg-red-100 border border-red-100 dark:bg-red-950/20 dark:border-red-900/60 text-rose-650 dark:text-rose-405 rounded-2xl flex items-center gap-2 font-bold cursor-pointer transition duration-150"
               >
                 <Video className="w-4 h-4 shrink-0" />
@@ -389,7 +390,7 @@ export default function FranchiseScreen() {
               </button>
 
               <button 
-                onClick={() => alert("Preparing high resolution graphics package download. File Size: 180MB.")}
+                onClick={() => setActiveToolkitModal('marketing')}
                 className="p-3 bg-emerald-50 hover:bg-emerald-100 border border-emerald-100 dark:bg-emerald-950/20 dark:border-emerald-900/60 text-emerald-650 dark:text-emerald-400 rounded-2xl flex items-center gap-2 font-bold cursor-pointer transition duration-150"
               >
                 <Download className="w-4 h-4 shrink-0" />
@@ -1144,6 +1145,168 @@ export default function FranchiseScreen() {
                   Transmit Question to Director
                 </button>
               </form>
+            </motion.div>
+          </div>
+        )}
+        {activeToolkitModal && (
+          <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-xs">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-zinc-900 rounded-3xl border shadow-xl p-5 w-full max-w-md text-left space-y-4"
+            >
+              <div className="flex justify-between items-center border-b pb-2.5">
+                <h4 className="font-extrabold text-xs uppercase text-orange-500 flex items-center gap-1.5">
+                  {activeToolkitModal === 'manual' && <><BookOpen className="w-4 h-4" /> Nuvvo Operations Manual (SOP)</>}
+                  {activeToolkitModal === 'videos' && <><Video className="w-4 h-4" /> Partner Onboarding Modules</>}
+                  {activeToolkitModal === 'marketing' && <><Download className="w-4 h-4" /> Local Marketing Launch Kit</>}
+                </h4>
+                <button
+                  onClick={() => setActiveToolkitModal(null)}
+                  className="p-1 text-zinc-400 hover:text-zinc-600 cursor-pointer"
+                  aria-label="Close toolkit modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {activeToolkitModal === 'manual' && (
+                <div className="space-y-3 text-xs">
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-zinc-800/70 border space-y-1.5 text-zinc-700 dark:text-zinc-300">
+                    <p className="font-black text-zinc-900 dark:text-white">Core Territory SOP Highlights</p>
+                    <p>1. Dispatch & SLA: Keep restaurant prep handoff within 15–20 mins and delivery SLA under 35 mins.</p>
+                    <p>2. Vendor Hygiene: Verify FSSAI, packaging seal integrity, and menu pricing parity weekly.</p>
+                    <p>3. Courier Roster: Maintain active peak-hour shifts (12–3 PM & 7–10 PM) across key wards.</p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => {
+                        const content = [
+                          'NUVVO FRANCHISE OPERATIONS MANUAL (SOP V4)',
+                          `Territory: ${activeFranchiseApp?.city || 'Regional'}, ${activeFranchiseApp?.state || 'India'}`,
+                          '',
+                          '1. ORDER DISPATCH & SLA STANDARDS',
+                          '- Kitchen Confirmation Target: < 3 minutes',
+                          '- Rider Assignment Target: < 5 minutes',
+                          '- Doorstep Delivery Target: 25-35 minutes',
+                          '',
+                          '2. RESTAURANT PARTNER ONBOARDING CHECKLIST',
+                          '- Collect FSSAI License, GST/PAN, Bank Details, and Top 20 Menu Items with HD photos.',
+                          '- Set accurate prep time & daily opening/closing hours.',
+                          '',
+                          '3. COURIER QUALITY & COD RECONCILIATION',
+                          '- Verify DL, Aadhaar, and thermal delivery bag daily.',
+                          '- Reconcile cash-on-delivery settlements before end-of-day cutoff.'
+                        ].join('\n');
+                        const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'Nuvvo_Franchise_Operations_SOP.txt';
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-black py-2.5 rounded-xl uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" /> Download SOP Guide
+                    </button>
+                    <button
+                      onClick={() => setActiveToolkitModal(null)}
+                      className="px-4 py-2.5 rounded-xl border font-bold text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {activeToolkitModal === 'videos' && (
+                <div className="space-y-3 text-xs">
+                  <div className="space-y-2">
+                    {[
+                      { title: 'Module 1: Fast Restaurant Onboarding (12 mins)', desc: 'Menu capture, veg/non-veg tagging & kitchen timing setup.' },
+                      { title: 'Module 2: Rider Dispatch & Peak Surge Routing (15 mins)', desc: 'Handling live orders, COD verification & customer handoff.' },
+                      { title: 'Module 3: Weekly Payouts & Territory Audits (10 mins)', desc: 'Royalty reconciliation & issue escalation flow.' }
+                    ].map((mod, idx) => (
+                      <div key={idx} className="p-2.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/70 border">
+                        <p className="font-extrabold text-zinc-900 dark:text-white">{mod.title}</p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">{mod.desc}</p>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => {
+                        triggerWhatsApp(`Franchise Training Session Request for ${activeFranchiseApp?.city || 'my territory'} — please share the live onboarding recording links.`);
+                        setActiveToolkitModal(null);
+                      }}
+                      className="flex-1 bg-orange-500 hover:bg-orange-600 text-white font-black py-2.5 rounded-xl uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" /> Request Video Links
+                    </button>
+                    <button
+                      onClick={() => setActiveToolkitModal(null)}
+                      className="px-4 py-2.5 rounded-xl border font-bold text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {activeToolkitModal === 'marketing' && (
+                <div className="space-y-3 text-xs">
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-zinc-800/70 border space-y-1.5 text-zinc-700 dark:text-zinc-300">
+                    <p className="font-black text-zinc-900 dark:text-white">Launch Campaign Checklist</p>
+                    <p>• Brand Palette: Jet Black (#09090B), Warm Saffron (#F97316), Gold Accent (#F59E0B)</p>
+                    <p>• Print Collateral: A5 Door-Drop Flyers, Restaurant Table Tent Cards & Rider Helmet Decals</p>
+                    <p>• Promo Push: Activate launch coupon codes in Admin Coupons & Banners before street campaign</p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => {
+                        const kit = [
+                          'NUVVO LOCAL MARKETING LAUNCH KIT',
+                          `Territory: ${activeFranchiseApp?.city || 'Regional'}`,
+                          '',
+                          'BRAND GUIDELINES',
+                          '- Primary Tagline: Ruchi Nee Istam • Delivery Mem Istam',
+                          '- Primary Brand Colors: #F97316 (Orange), #09090B (Obsidian), #F59E0B (Gold)',
+                          '',
+                          'RECOMMENDED LAUNCH PLAYBOOK (FIRST 14 DAYS)',
+                          'Day 1-3: Distribute QR menu standees to top 15 anchor kitchens.',
+                          'Day 4-7: Run WhatsApp status & neighborhood flyer drop with flat-off launch promo.',
+                          'Day 8-14: Track repeat customer orders in Franchise Reports and adjust peak-hour banners.'
+                        ].join('\n');
+                        const blob = new Blob([kit], { type: 'text/plain;charset=utf-8' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'Nuvvo_Marketing_Launch_Kit.txt';
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-black py-2.5 rounded-xl uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" /> Download Kit Guide
+                    </button>
+                    <button
+                      onClick={() => {
+                        triggerWhatsApp(`Need custom print creatives (flyers/banners) for ${activeFranchiseApp?.city || 'my territory'} franchise launch.`);
+                        setActiveToolkitModal(null);
+                      }}
+                      className="px-3 py-2.5 rounded-xl bg-zinc-900 dark:bg-zinc-800 text-white font-bold cursor-pointer"
+                    >
+                      Custom Print
+                    </button>
+                  </div>
+                </div>
+              )}
             </motion.div>
           </div>
         )}

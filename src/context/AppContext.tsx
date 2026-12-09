@@ -593,6 +593,9 @@ interface AppContextProps {
 }
 
 const AppContext = createContext<AppContextProps | undefined>(undefined);
+const DeliveryRouteProgressContext = createContext<number>(0);
+
+export const useDeliveryRouteProgress = () => useContext(DeliveryRouteProgressContext);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // Theme & Page states
@@ -1331,6 +1334,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Live simulation GPS Tracking parameters
   const [activeTrackingOrder, setActiveTrackingOrder] = useState<Order | null>(null);
   const [deliveryRouteProgress, setDeliveryRouteProgress] = useState<number>(0);
+  const activeTrackingOrderRef = useRef<Order | null>(null);
+  activeTrackingOrderRef.current = activeTrackingOrder;
 
   // Helper generators for high-quality Rider Earnings and Payout history
   const generateRiderMockData = (partnerId: string): RiderEarningRecord[] => {
@@ -2855,37 +2860,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let fetchSucceeded = false;
         let lastErrMessage: string | null = null;
 
-        // 1. Query Supabase public.food_items first
-        try {
-          const { data, error } = await getFoodItemsFromSupabase(!silent);
-          if (!error && Array.isArray(data)) {
-            fetchedItems = data;
-            fetchSucceeded = true;
-          } else if (error) {
-            lastErrMessage = typeof error === 'string' ? error : error?.message || 'Supabase query failed';
-          }
-        } catch (err: any) {
-          lastErrMessage = err?.message || 'Supabase fetch error';
-        }
-
-        // 2. Always query authoritative /api/dishes endpoint when needed or to ensure full persistence sync
-        if (!fetchSucceeded || (fetchedItems && fetchedItems.length === 0)) {
+        // Run authoritative catalog, restaurants, categories, and layout requests concurrently (eliminates 3-step waterfall)
+        const fetchDishesTask = async () => {
           try {
-            const resp = await fetch('/api/dishes', { cache: 'no-store' });
-            if (resp.ok) {
-              const serverData = await resp.json();
-              if (Array.isArray(serverData)) {
-                fetchedItems = serverData.map(mapSupabaseRowToFoodItem);
-                fetchSucceeded = true;
-              }
-            } else {
-              const errJson = await resp.json().catch(() => null);
-              lastErrMessage = errJson?.error || lastErrMessage || `Server returned ${resp.status}`;
+            const { data, error } = await getFoodItemsFromSupabase(false);
+            if (!error && Array.isArray(data)) {
+              fetchedItems = data;
+              fetchSucceeded = true;
+            } else if (error) {
+              lastErrMessage = typeof error === 'string' ? error : error?.message || 'Supabase query failed';
             }
           } catch (err: any) {
-            lastErrMessage = lastErrMessage || err?.message || 'Could not reach server menu API';
+            lastErrMessage = err?.message || 'Supabase fetch error';
           }
-        }
+
+          if (!fetchSucceeded || (fetchedItems && fetchedItems.length === 0)) {
+            try {
+              const resp = await fetch('/api/dishes', { cache: 'no-store' });
+              if (resp.ok) {
+                const serverData = await resp.json();
+                if (Array.isArray(serverData)) {
+                  fetchedItems = serverData.map(mapSupabaseRowToFoodItem);
+                  fetchSucceeded = true;
+                }
+              } else {
+                const errJson = await resp.json().catch(() => null);
+                lastErrMessage = errJson?.error || lastErrMessage || `Server returned ${resp.status}`;
+              }
+            } catch (err: any) {
+              lastErrMessage = lastErrMessage || err?.message || 'Could not reach server menu API';
+            }
+          }
+        };
+
+        const fetchRestaurantsTask = async () => {
+          try {
+            const restResp = await fetch('/api/restaurants', { cache: 'no-store' });
+            if (restResp.ok) {
+              const serverRestaurants = await restResp.json();
+              if (Array.isArray(serverRestaurants)) {
+                const deletedRestIds = new Set<string>(safeParse<string[]>('nuvvo_deleted_restaurant_ids', []));
+                const cleaned = serverRestaurants.filter(
+                  (r: Restaurant) => r && r.id && !deletedRestIds.has(String(r.id))
+                );
+                setRestaurantsList(cleaned);
+                try {
+                  localStorage.setItem('nuvvo_restaurants', JSON.stringify(cleaned));
+                } catch {}
+              }
+            }
+          } catch (restErr) {
+            console.warn('Could not sync /api/restaurants:', restErr);
+          }
+        };
+
+        await Promise.allSettled([
+          fetchDishesTask(),
+          fetchRestaurantsTask(),
+          fetchCategories(),
+          refreshPublishedAppLayout()
+        ]);
 
         lastCatalogFetchAtRef.current = Date.now();
 
@@ -2896,9 +2930,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setFoodCatalogList(filtered);
           setSupabaseConnected(true);
           setFoodError(null);
-          try {
-            localStorage.setItem('nuvvo_cached_food_catalog', JSON.stringify(filtered));
-          } catch {}
         } else {
           // Connection warning ONLY: keep last saved local data intact and never restore sample menus
           setSupabaseConnected(false);
@@ -2908,32 +2939,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : 'Connection warning: Unable to reach Supabase. Showing last saved menu.'
           );
         }
-
-        // 3. Sync authoritative restaurants list from /api/restaurants (preserving custom names, deletions & IDs)
-        try {
-          const restResp = await fetch('/api/restaurants', { cache: 'no-store' });
-          if (restResp.ok) {
-            const serverRestaurants = await restResp.json();
-            if (Array.isArray(serverRestaurants)) {
-              const deletedRestIds = new Set<string>(safeParse<string[]>('nuvvo_deleted_restaurant_ids', []));
-              const cleaned = serverRestaurants.filter(
-                (r: Restaurant) => r && r.id && !deletedRestIds.has(String(r.id))
-              );
-              setRestaurantsList(cleaned);
-              try {
-                localStorage.setItem('nuvvo_restaurants', JSON.stringify(cleaned));
-              } catch {}
-            }
-          }
-        } catch (restErr) {
-          console.warn('Could not sync /api/restaurants:', restErr);
-        }
-
-        // 4. Refresh categories configuration & published app layout
-        await Promise.all([
-          fetchCategories(),
-          refreshPublishedAppLayout()
-        ]);
       } catch (err: any) {
         console.warn('Supabase catalog fetch exception:', err);
         setSupabaseConnected(false);
@@ -3661,7 +3666,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       supabase.removeChannel(ordersChannel);
       supabase.removeChannel(liveOrdersBroadcastChannel);
     };
-  }, [user?.id, user?.phone, isAdmin, isSuperAdmin, currentPage]);
+  }, [user?.id, user?.phone, isAdmin, isSuperAdmin]);
 
   // Add Food Item: Persist to Supabase public.food_items & server BEFORE UI confirmation
   const addFoodItem = async (item: Omit<FoodItem, 'id'>): Promise<{ success: boolean; data?: FoodItem; error?: string }> => {
@@ -8661,19 +8666,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Tracking Simulation loop
   useEffect(() => {
-    if (!activeTrackingOrder) {
+    const trackedOrder = activeTrackingOrderRef.current;
+    if (!trackedOrder) {
       setDeliveryRouteProgress(0);
       return;
     }
 
     let intervalId: any;
-    if (activeTrackingOrder.status !== 'delivered' && activeTrackingOrder.status !== 'cancelled') {
+    if (trackedOrder.status !== 'delivered' && trackedOrder.status !== 'cancelled') {
       intervalId = setInterval(() => {
+        const currentOrder = activeTrackingOrderRef.current;
+        if (!currentOrder || currentOrder.status === 'delivered' || currentOrder.status === 'cancelled') {
+          clearInterval(intervalId);
+          return;
+        }
         setDeliveryRouteProgress(prev => {
           const next = prev + 5;
-          if (activeTrackingOrder.status === 'on_the_way' && next === 80) {
+          if (currentOrder.status === 'on_the_way' && next === 80) {
             triggerPushNotification(
-              activeTrackingOrder.id + '_soon',
+              currentOrder.id + '_soon',
               'on_the_way',
               '⏱ Arriving Soon!',
               'Our delivery partner is under 500 meters away. Clean up your dining table now!',
@@ -8683,15 +8694,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           if (next >= 100) {
             // Trigger stage transitions in chronological sequence
-            const currentStage = activeTrackingOrder.status;
+            const currentStage = currentOrder.status;
             if (currentStage === 'accepted') {
-              changeOrderStatus(activeTrackingOrder.id, 'preparing', true);
+              changeOrderStatus(currentOrder.id, 'preparing', true);
             } else if (currentStage === 'preparing') {
-              changeOrderStatus(activeTrackingOrder.id, 'picked', true);
+              changeOrderStatus(currentOrder.id, 'picked', true);
             } else if (currentStage === 'picked') {
-              changeOrderStatus(activeTrackingOrder.id, 'on_the_way', true);
+              changeOrderStatus(currentOrder.id, 'on_the_way', true);
             } else if (currentStage === 'on_the_way') {
-              changeOrderStatus(activeTrackingOrder.id, 'delivered', true);
+              changeOrderStatus(currentOrder.id, 'delivered', true);
               clearInterval(intervalId);
               return 100;
             }
@@ -8703,7 +8714,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     return () => clearInterval(intervalId);
-  }, [activeTrackingOrder, activeTrackingOrder?.status]);
+  }, [activeTrackingOrder?.id, activeTrackingOrder?.status]);
 
   // Delivery Partner Settings
   const registerAsPartner = (name: string, phone: string, docs: any) => {
@@ -9634,8 +9645,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (partner) {
       try {
         const token = getStoredAuthToken() || (await getActiveAuthToken()) || '';
-        await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
-          method: 'PATCH',
+        const resp = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+          method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
             ...(token ? { Authorization: `Bearer ${token}` } : {})
@@ -9644,10 +9655,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             deliveryPartnerId: partner.id,
             deliveryPartnerName: partner.name,
             deliveryPartnerPhone: partner.phone,
+            deliveryPartnerVehicle: `${partner.vehicleType || 'Bike'} (${partner.bikeNumber || ''})`,
+            deliveryPartnerAvatar: partner.avatar,
             deliveryPartnerStatus: 'Assigned'
           })
-        }).catch(() => {});
-      } catch {}
+        });
+        if (!resp.ok) {
+          console.warn('[Order Assignment] Backend persistence returned HTTP', resp.status);
+          return false;
+        }
+      } catch {
+        return false;
+      }
     }
     return true;
   };
@@ -10405,7 +10424,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       deliveryPartnerTip, setDeliveryPartnerTip,
       orderInstructions, setOrderInstructions,
       orders, createNewOrder, placeOrderAndConfirm, reorderItems, reorderWithLiveValidation, changeOrderStatus, cancelOrder, removeOrder, clearOrderHistory, refreshOrders, archiveOrderReceipts, restoreOrderReceipts, archiveReportOrders, restoreReportOrders, archiveTerritoryOrders, restoreTerritoryOrders, archiveCompletedOrders, restoreCompletedOrders, archiveCancelledOrders, restoreCancelledOrders, submitOrderRating, submitDeliveryPartnerRating, updateOrderPaymentStatus,
-      activeTrackingOrder, setActiveTrackingOrder, deliveryRouteProgress,
+      activeTrackingOrder, setActiveTrackingOrder, deliveryRouteProgress: 0,
       deliveryPartner, registerAsPartner, partnerOtpVerify, updatePartnerAvailability,
       partnerAcceptOrder, partnerRejectOrder, partnerCompleteDelivery,
       deliveryPartners, addDeliveryPartner, removeDeliveryPartner, toggleDeliveryPartnerAvailability, updateRiderStatus, adminUpdateDeliveryPartner,
@@ -10497,7 +10516,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     user, language, adminLanguage, otpCode, isPasswordRecoveryMode, authRecoveryError, referralSettings, storePaymentSettings,
     currentAddress, foodCatalogList, foodLoading, foodError, supabaseConnected, categoriesList, catalogSyncStatus, restaurantsList, searchQuery,
     favoriteFoods, favoriteRestaurants, cart, appliedCoupon, deliveryPartnerTip, orderInstructions,
-    orders, activeTrackingOrder, deliveryRouteProgress, deliveryPartner, deliveryPartners, incentiveSettings,
+    orders, activeTrackingOrder, deliveryPartner, deliveryPartners, incentiveSettings,
     franchiseApplications, isAdmin, isSuperAdmin, isSuperAdminAuthenticated, couponsList, logs,
     designatedAdmins, banners, notifications, notificationPermission, orderUpdatesEnabled, promotionalAlertsEnabled,
     deliveryUpdatesEnabled, scheduledNotifications, nuvvoPoints, pointsToRedeem, pointsHistory, restaurantReviews,
@@ -10509,7 +10528,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   return (
     <AppContext.Provider value={contextValue}>
-      {children}
+      <DeliveryRouteProgressContext.Provider value={deliveryRouteProgress}>
+        {children}
+      </DeliveryRouteProgressContext.Provider>
     </AppContext.Provider>
   );
 };

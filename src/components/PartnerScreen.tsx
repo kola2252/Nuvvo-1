@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { downloadPayoutInvoice } from '../utils/payoutInvoiceGenerator';
 import { motion, AnimatePresence } from 'motion/react';
@@ -37,6 +37,9 @@ export default function PartnerScreen() {
   const [aadhaarNo, setAadhaarNo] = useState('');
   const [bankAcc, setBankAcc] = useState('');
   const [bankIfsc, setBankIfsc] = useState('');
+  const [vehicleDocsUrl, setVehicleDocsUrl] = useState('');
+  const [vehicleDocsName, setVehicleDocsName] = useState('');
+  const vehicleFileInputRef = useRef<HTMLInputElement | null>(null);
   const [isLogged, setIsLogged] = useState(false);
 
   // New states for the interactive Rider Earnings & Payout systems
@@ -64,9 +67,11 @@ export default function PartnerScreen() {
     notes: string;
   }
 
+  const todayIsoDate = new Date().toISOString().split('T')[0];
+  const yesterdayIsoDate = new Date(Date.now() - 86400000).toISOString().split('T')[0];
   const [expenses, setExpenses] = useState<ExpenseLog[]>([
-    { id: 'exp_1', date: '2026-06-21', type: 'Fuel', amount: 350, notes: 'Refueling Splendor at Bypass IndianOil' },
-    { id: 'exp_2', date: '2026-06-22', type: 'Maintenance', amount: 120, notes: 'Tire air fill and chain lube spray' }
+    { id: 'exp_1', date: yesterdayIsoDate, type: 'Fuel', amount: 350, notes: 'Refueling Splendor at Bypass IndianOil' },
+    { id: 'exp_2', date: todayIsoDate, type: 'Maintenance', amount: 120, notes: 'Tire air fill and chain lube spray' }
   ]);
   const [newExpType, setNewExpType] = useState<'Fuel' | 'Maintenance' | 'Other'>('Fuel');
   const [newExpAmount, setNewExpAmount] = useState<string>('');
@@ -78,6 +83,22 @@ export default function PartnerScreen() {
   // Active unassigned or preparing/picked orders for driver assignment
   const pendingJobs = orders.filter(o => o.status === 'accepted' || o.status === 'preparing');
 
+  const handleVehicleDocFile = (file?: File | null) => {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Vehicle document file must be 5MB or smaller.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === 'string') {
+        setVehicleDocsUrl(reader.result);
+        setVehicleDocsName(file.name);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleRegister = (e: React.FormEvent) => {
     e.preventDefault();
     if (!partnerName.trim() || !phoneNumber.trim()) return;
@@ -85,7 +106,7 @@ export default function PartnerScreen() {
     registerAsPartner(partnerName, phoneNumber, {
       licenseUrl: licenseNo,
       aadhaarUrl: aadhaarNo,
-      vehicleDocsUrl: 'scanned_vehicle_card.pdf',
+      vehicleDocsUrl: vehicleDocsUrl || 'scanned_vehicle_card.pdf',
       bankAccount: bankAcc,
       bankIfsc: bankIfsc
     });
@@ -231,10 +252,39 @@ export default function PartnerScreen() {
                     </div>
                   </div>
 
-                  {/* Drag and drop mock area */}
-                  <div className="border-2 border-dashed border-slate-200 dark:border-zinc-800 p-4 rounded-xl text-center cursor-pointer hover:bg-slate-50 dark:hover:bg-zinc-800/40">
-                    <Upload className="w-5 h-5 mx-auto mb-1.5 text-zinc-450" />
-                    <p className="font-bold text-zinc-700 dark:text-zinc-300">Drag & Drop Vehicle Registration certificate</p>
+                  {/* Vehicle Registration Certificate upload area */}
+                  <input
+                    ref={vehicleFileInputRef}
+                    type="file"
+                    accept="image/*,.pdf"
+                    className="hidden"
+                    onChange={(e) => handleVehicleDocFile(e.target.files?.[0])}
+                  />
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => vehicleFileInputRef.current?.click()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        vehicleFileInputRef.current?.click();
+                      }
+                    }}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleVehicleDocFile(e.dataTransfer.files?.[0]);
+                    }}
+                    className={`border-2 border-dashed p-4 rounded-xl text-center cursor-pointer transition-colors ${
+                      vehicleDocsUrl
+                        ? 'border-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20'
+                        : 'border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800/40'
+                    }`}
+                  >
+                    <Upload className={`w-5 h-5 mx-auto mb-1.5 ${vehicleDocsUrl ? 'text-emerald-500' : 'text-zinc-400'}`} />
+                    <p className="font-bold text-zinc-700 dark:text-zinc-300">
+                      {vehicleDocsName ? `Uploaded: ${vehicleDocsName}` : 'Drag & Drop or Click to Upload Vehicle Registration Certificate'}
+                    </p>
                     <p className="text-[9px] text-zinc-400 mt-0.5">Supports PDF or High-res JPEG scans up to 5MB</p>
                   </div>
                 </div>
@@ -289,28 +339,28 @@ export default function PartnerScreen() {
             <div className="grid grid-cols-4 gap-1 bg-white dark:bg-zinc-900 p-1 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-xs">
               <button
                 onClick={() => setPartnerTab('dashboard')}
-                className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 py-2.5 rounded-xl font-black text-[9px] sm:text-xs transition-colors cursor-pointer select-none border-0 bg-transparent ${partnerTab === 'dashboard' ? 'bg-orange-500 text-white shadow-md shadow-orange-500/15' : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-805'}`}
+                className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 py-2.5 rounded-xl font-black text-[9px] sm:text-xs transition-colors cursor-pointer select-none border-0 ${partnerTab === 'dashboard' ? 'bg-orange-500 text-white shadow-md shadow-orange-500/15' : 'bg-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-800'}`}
               >
                 <Activity className="w-3.5 h-3.5" />
                 <span>Dashboard</span>
               </button>
               <button
                 onClick={() => setPartnerTab('jobs')}
-                className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 py-2.5 rounded-xl font-black text-[9px] sm:text-xs transition-colors cursor-pointer select-none border-0 bg-transparent ${partnerTab === 'jobs' ? 'bg-orange-500 text-white shadow-md shadow-orange-500/15' : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-805'}`}
+                className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 py-2.5 rounded-xl font-black text-[9px] sm:text-xs transition-colors cursor-pointer select-none border-0 ${partnerTab === 'jobs' ? 'bg-orange-500 text-white shadow-md shadow-orange-500/15' : 'bg-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-800'}`}
               >
                 <Clipboard className="w-3.5 h-3.5" />
                 <span>Jobs</span>
               </button>
               <button
                 onClick={() => setPartnerTab('earnings')}
-                className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 py-2.5 rounded-xl font-black text-[9px] sm:text-xs transition-colors cursor-pointer select-none border-0 bg-transparent ${partnerTab === 'earnings' ? 'bg-orange-500 text-white shadow-md shadow-orange-500/15' : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-805'}`}
+                className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 py-2.5 rounded-xl font-black text-[9px] sm:text-xs transition-colors cursor-pointer select-none border-0 ${partnerTab === 'earnings' ? 'bg-orange-500 text-white shadow-md shadow-orange-500/15' : 'bg-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-800'}`}
               >
                 <Wallet className="w-3.5 h-3.5" />
                 <span>Earnings</span>
               </button>
               <button
                 onClick={() => setPartnerTab('advanced')}
-                className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 py-2.5 rounded-xl font-black text-[9px] sm:text-xs transition-colors cursor-pointer select-none border-0 bg-transparent ${partnerTab === 'advanced' ? 'bg-orange-500 text-white shadow-md shadow-orange-500/15' : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-805'}`}
+                className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 py-2.5 rounded-xl font-black text-[9px] sm:text-xs transition-colors cursor-pointer select-none border-0 ${partnerTab === 'advanced' ? 'bg-orange-500 text-white shadow-md shadow-orange-500/15' : 'bg-transparent text-zinc-500 dark:text-zinc-400 hover:text-zinc-800'}`}
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>Hub 🚀</span>
@@ -450,35 +500,61 @@ export default function PartnerScreen() {
 
             {/* TAB CONTENT: EARNINGS & PAYOUTS DASHBOARD */}
             {partnerTab === 'earnings' && (() => {
-              // Date checks for filtering calculations
+              // Dynamic real-date boundaries for earnings filtering
               const records = deliveryPartner?.earningRecords || [];
-              
+              const now = new Date();
+              const todayYear = now.getFullYear();
+              const todayMonth = now.getMonth();
+              const todayDate = now.getDate();
+
+              const todayStart = new Date(todayYear, todayMonth, todayDate, 0, 0, 0, 0).getTime();
+              const todayEnd = new Date(todayYear, todayMonth, todayDate, 23, 59, 59, 999).getTime();
+              const weekStartDateObj = new Date(todayYear, todayMonth, todayDate - 6, 0, 0, 0, 0);
+              const weekStart = weekStartDateObj.getTime();
+              const weekEnd = todayEnd;
+
+              const rollingWeekDays = Array.from({ length: 7 }, (_, i) => {
+                const dayObj = new Date(todayYear, todayMonth, todayDate - (6 - i));
+                return {
+                  key: `${dayObj.getFullYear()}-${dayObj.getMonth()}-${dayObj.getDate()}`,
+                  short: dayObj.toLocaleDateString('en-US', { weekday: 'short' }),
+                  fullDate: dayObj.toLocaleDateString('en-US', { day: 'numeric', month: 'short' }),
+                };
+              });
+
+              const weekRangeLabel = `${rollingWeekDays[0].fullDate} - ${rollingWeekDays[rollingWeekDays.length - 1].fullDate}`;
+              const currentMonthLabel = now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+              const currentYear = now.getFullYear();
+
+              // Next upcoming Wednesday (auto payout cycle)
+              const daysUntilWed = (3 - now.getDay() + 7) % 7 || 7;
+              const nextWedDate = new Date(todayYear, todayMonth, todayDate + daysUntilWed);
+              const nextPayoutLabel = nextWedDate.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+
               // Helper to filter items based on selected tab
               const getFilteredRecords = () => {
                 if (earningFilter === 'today') {
                   return records.filter(r => {
-                    const d = new Date(r.date);
-                    return d.getUTCFullYear() === 2026 && d.getUTCMonth() === 5 && d.getUTCDate() === 22; // June 22, 2026
+                    const t = new Date(r.date).getTime();
+                    return t >= todayStart && t <= todayEnd;
                   });
                 }
                 if (earningFilter === 'week') {
-                  const start = new Date("2026-06-15T00:00:00Z").getTime();
-                  const end = new Date("2026-06-22T23:59:59Z").getTime();
                   return records.filter(r => {
                     const t = new Date(r.date).getTime();
-                    return t >= start && t <= end;
+                    return t >= weekStart && t <= weekEnd;
                   });
                 }
                 if (earningFilter === 'month') {
                   return records.filter(r => {
                     const d = new Date(r.date);
-                    return d.getUTCFullYear() === 2026 && d.getUTCMonth() === 5; // June 2026
+                    return d.getFullYear() === todayYear && d.getMonth() === todayMonth;
                   });
                 }
                 if (earningFilter === 'custom') {
                   if (!customStart || !customEnd) return records;
-                  const start = new Date(customStart + "T00:00:00Z").getTime();
-                  const end = new Date(customEnd + "T23:59:59Z").getTime();
+                  const start = new Date(customStart + "T00:00:00").getTime();
+                  const end = new Date(customEnd + "T23:59:59.999").getTime();
                   return records.filter(r => {
                     const t = new Date(r.date).getTime();
                     return t >= start && t <= end;
@@ -491,13 +567,11 @@ export default function PartnerScreen() {
 
               // Compute Career Stats for top Overview
               const todayRecords = records.filter(r => {
-                const d = new Date(r.date);
-                return d.getUTCFullYear() === 2026 && d.getUTCMonth() === 5 && d.getUTCDate() === 22;
+                const t = new Date(r.date).getTime();
+                return t >= todayStart && t <= todayEnd;
               });
               const todayEarnedSum = todayRecords.reduce((acc, r) => acc + r.totalEarned, 0);
 
-              const weekStart = new Date("2026-06-15T00:00:00Z").getTime();
-              const weekEnd = new Date("2026-06-22T23:59:59Z").getTime();
               const weekRecords = records.filter(r => {
                 const t = new Date(r.date).getTime();
                 return t >= weekStart && t <= weekEnd;
@@ -506,7 +580,7 @@ export default function PartnerScreen() {
 
               const monthRecords = records.filter(r => {
                 const d = new Date(r.date);
-                return d.getUTCFullYear() === 2026 && d.getUTCMonth() === 5;
+                return d.getFullYear() === todayYear && d.getMonth() === todayMonth;
               });
               const monthEarnedSum = monthRecords.reduce((acc, r) => acc + r.totalEarned, 0);
 
@@ -553,10 +627,8 @@ export default function PartnerScreen() {
 
                 // Group by short dates
                 const groupObj: { [key: string]: number } = {};
-                // Fill default for week to look beautiful
                 if (earningFilter === 'week') {
-                  const days = ['15 Jun', '16 Jun', '17 Jun', '18 Jun', '19 Jun', '20 Jun', '21 Jun', '22 Jun'];
-                  days.forEach(day => { groupObj[day] = 0; });
+                  rollingWeekDays.forEach(day => { groupObj[day.fullDate] = 0; });
                 }
 
                 const sortedData = [...filteredRecords].sort((a,b) => new Date(a.date).getTime() - new Date(b.date).getTime());
@@ -573,30 +645,11 @@ export default function PartnerScreen() {
 
               const chartData = getGraphData();
 
-              // Bar Chart Data for the current week (June 15 - June 22, 2026)
+              // Bar Chart Data for the rolling current 7-day window
               const getWeeklyDailyEarnings = () => {
-                const daysOfWeek = [
-                  { short: 'Mon', fullDate: '15 Jun' },
-                  { short: 'Tue', fullDate: '16 Jun' },
-                  { short: 'Wed', fullDate: '17 Jun' },
-                  { short: 'Thu', fullDate: '18 Jun' },
-                  { short: 'Fri', fullDate: '19 Jun' },
-                  { short: 'Sat', fullDate: '20 Jun' },
-                  { short: 'Sun', fullDate: '21 Jun' },
-                  { short: 'Mon (22)', fullDate: '22 Jun' }
-                ];
-                
                 const groupObj: { [key: string]: number } = {};
-                daysOfWeek.forEach(d => { groupObj[d.fullDate] = 0; });
-                
-                const start = new Date("2026-06-15T00:00:00Z").getTime();
-                const end = new Date("2026-06-22T23:59:59Z").getTime();
-                
-                const weekRecords = records.filter(r => {
-                  const t = new Date(r.date).getTime();
-                  return t >= start && t <= end;
-                });
-                
+                rollingWeekDays.forEach(d => { groupObj[d.fullDate] = 0; });
+
                 weekRecords.forEach(r => {
                   const label = new Date(r.date).toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
                   if (groupObj[label] !== undefined) {
@@ -605,8 +658,8 @@ export default function PartnerScreen() {
                     groupObj[label] = r.totalEarned;
                   }
                 });
-                
-                return daysOfWeek.map(d => ({
+
+                return rollingWeekDays.map(d => ({
                   day: d.short,
                   dateLabel: d.fullDate,
                   Earnings: groupObj[d.fullDate] || 0
@@ -672,7 +725,7 @@ export default function PartnerScreen() {
                         <CalendarDays className="w-3.5 h-3.5 text-orange-500" /> Weekly Earnings
                       </div>
                       <p className="text-xl font-bold font-mono mt-1">₹{weekEarnedSum}</p>
-                      <span className="text-[9px] text-zinc-400 font-medium font-mono">15 Jun - 22 Jun</span>
+                      <span className="text-[9px] text-zinc-400 font-medium font-mono">{weekRangeLabel}</span>
                     </div>
 
                     <div className="bg-white dark:bg-zinc-900 border rounded-2xl p-3 shadow-xs">
@@ -680,7 +733,7 @@ export default function PartnerScreen() {
                         <TrendingUp className="w-3.5 h-3.5 text-blue-500" /> Monthly Total
                       </div>
                       <p className="text-xl font-bold font-mono mt-1">₹{monthEarnedSum}</p>
-                      <span className="text-[9px] text-zinc-400 font-medium">Entire June 2026</span>
+                      <span className="text-[9px] text-zinc-400 font-medium">{currentMonthLabel}</span>
                     </div>
 
                     <div className="bg-white dark:bg-zinc-900 border rounded-2xl p-3 shadow-xs">
@@ -746,7 +799,7 @@ export default function PartnerScreen() {
                     <div className="p-3 bg-zinc-50 dark:bg-zinc-955 rounded-2xl border space-y-2 text-xs">
                       <p className="font-extrabold text-[10.5px] text-zinc-800 dark:text-zinc-300 flex justify-between items-center pb-1.5 border-b border-dashed">
                         <span>📊 Statement Period Breakdown</span>
-                        <span className="font-mono bg-zinc-900 text-white font-normal text-[9px] px-1.5 py-0.5 rounded uppercase">June 2026</span>
+                        <span className="font-mono bg-zinc-900 text-white font-normal text-[9px] px-1.5 py-0.5 rounded uppercase">{currentMonthLabel}</span>
                       </p>
                       
                       <div className="flex justify-between text-zinc-500 font-medium">
@@ -812,7 +865,7 @@ export default function PartnerScreen() {
                         <h4 className="text-xs font-bold font-mono text-zinc-400 uppercase tracking-widest pl-1">Daily Earnings (Current Week)</h4>
                         <p className="text-[10px] text-zinc-400 mt-0.5 font-sans">Bar visualization of daily consolidated rider payouts.</p>
                       </div>
-                      <span className="text-[10px] bg-orange-500/15 text-orange-600 dark:text-orange-400 px-2.5 py-1 rounded-full font-bold font-mono">15 Jun - 22 Jun</span>
+                      <span className="text-[10px] bg-orange-500/15 text-orange-600 dark:text-orange-400 px-2.5 py-1 rounded-full font-bold font-mono">{weekRangeLabel}</span>
                     </div>
 
                     <div className="h-44 w-full pt-1">
@@ -832,7 +885,7 @@ export default function PartnerScreen() {
                             }}
                             labelFormatter={(label, items) => {
                               const item = items[0]?.payload;
-                              return item ? `${item.dateLabel} (2026)` : label;
+                              return item ? `${item.dateLabel} (${currentYear})` : label;
                             }}
                             formatter={(value: any) => [`₹${value}`, 'Earnings']}
                           />
@@ -876,7 +929,7 @@ export default function PartnerScreen() {
                         <h3 className="text-xs font-bold font-mono text-zinc-400 uppercase tracking-widest pl-1">Wallet Settlements</h3>
                         <p className="text-[10px] text-zinc-400 mt-0.5 leading-tight">Approved withdrawals are instant, Standard on Wed.</p>
                       </div>
-                      <span className="text-[9.5px] bg-indigo-50 dark:bg-indigo-950 font-black text-indigo-550 border border-indigo-200 dark:border-indigo-800 px-2 py-0.5 rounded">AUTO: Wed, June 24</span>
+                      <span className="text-[9.5px] bg-indigo-50 dark:bg-indigo-950 font-black text-indigo-550 border border-indigo-200 dark:border-indigo-800 px-2 py-0.5 rounded">AUTO: {nextPayoutLabel}</span>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 text-xs">
@@ -1584,7 +1637,7 @@ export default function PartnerScreen() {
                            <TrendingUp className="w-5 h-5" />
                          </div>
                          <div>
-                           <h4 className="text-xs font-black text-zinc-900 dark:text-zinc-50 uppercase tracking-wider">Logistics Leaderboard (June 2026)</h4>
+                           <h4 className="text-xs font-black text-zinc-900 dark:text-zinc-50 uppercase tracking-wider">Logistics Leaderboard ({new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })})</h4>
                            <p className="text-[9px] text-zinc-400 font-sans">Top performing delivery specialists in the local territory</p>
                          </div>
                        </div>

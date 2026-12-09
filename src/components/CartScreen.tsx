@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, lazy, Suspense } from 'react';
 import { useApp } from '../context/AppContext';
 import { motion } from 'motion/react';
 import { 
@@ -11,9 +11,9 @@ import {
   Wallet, FileText, ChevronRight, ChevronLeft, X, PhoneCall, AlertTriangle, Coins, Sparkles,
   Calendar, Clock, PlusCircle, RefreshCw, Camera, Award, CreditCard, MessageSquare, ShieldCheck, Store
 } from 'lucide-react';
-import AddressSelectorModal from './AddressSelectorModal';
-import QRCodeScannerModal from './QRCodeScannerModal';
-import PaymentMethodScreen from './PaymentMethodScreen';
+const AddressSelectorModal = lazy(() => import('./AddressSelectorModal'));
+const QRCodeScannerModal = lazy(() => import('./QRCodeScannerModal'));
+const PaymentMethodScreen = lazy(() => import('./PaymentMethodScreen'));
 import { PaymentMethodType } from '../types';
 import { getActiveAuthToken } from '../utils/supabase/client';
 import { getUserScopedItem } from '../utils/userScopedStorage';
@@ -509,23 +509,25 @@ export default function CartScreen() {
       : 'Nuvvo Food & Hospitality';
 
     return (
-      <PaymentMethodScreen
-        amountPayable={finalAmount}
-        deliveryAddress={currentAddress}
-        itemCount={cart.reduce((sum, item) => sum + item.quantity, 0)}
-        subtotal={subtotal}
-        discount={discount + pointsDiscount}
-        deliveryFee={deliveryFee}
-        packagingFee={packagingFee}
-        tax={tax}
-        tip={deliveryPartnerTip}
-        userPhone={user?.phone}
-        userName={user?.name}
-        cartItems={cart}
-        restaurantName={restaurantName}
-        onBack={() => setCheckoutStep('cart')}
-        onCompletePayment={(method, details) => handleExecuteOrderWithPayment(method, details)}
-      />
+      <Suspense fallback={<div className="p-8 text-center text-xs font-bold text-zinc-400">Loading payment options...</div>}>
+        <PaymentMethodScreen
+          amountPayable={finalAmount}
+          deliveryAddress={currentAddress}
+          itemCount={cart.reduce((sum, item) => sum + item.quantity, 0)}
+          subtotal={subtotal}
+          discount={discount + pointsDiscount}
+          deliveryFee={deliveryFee}
+          packagingFee={packagingFee}
+          tax={tax}
+          tip={deliveryPartnerTip}
+          userPhone={user?.phone}
+          userName={user?.name}
+          cartItems={cart}
+          restaurantName={restaurantName}
+          onBack={() => setCheckoutStep('cart')}
+          onCompletePayment={(method, details) => handleExecuteOrderWithPayment(method, details)}
+        />
+      </Suspense>
     );
   }
 
@@ -1506,29 +1508,36 @@ export default function CartScreen() {
       )}
 
       {/* Address Selection Modal and Adjuster */}
-      <AddressSelectorModal 
-        isOpen={showAddrModal} 
-        onClose={() => setShowAddrModal(false)} 
-      />
+      {showAddrModal && (
+        <Suspense fallback={null}>
+          <AddressSelectorModal 
+            isOpen={showAddrModal} 
+            onClose={() => setShowAddrModal(false)} 
+          />
+        </Suspense>
+      )}
 
       {/* Physical QR/Flyer Coupon QR Code Scanner Overlay */}
-      <QRCodeScannerModal
-        isOpen={showQRScanner}
-        onClose={() => setShowQRScanner(false)}
-        onScanSuccess={(code) => {
-          setCouponError('');
-          setCouponSuccess('');
-          const res = applyCouponCode(code);
-          if (res.success) {
-            setCouponSuccess(res.message);
-            // Flash a dynamic visual toast to tell the user they got savings
-            const notificationMsg = `🎉 Applied Promo: ${code}! Saved ₹${res.message.includes('₹') ? res.message.split('Saved ₹')[1] || '' : ' discount value'}`;
-          } else {
-            setCouponError(res.message);
-          }
-          setShowQRScanner(false);
-        }}
-      />
+      {showQRScanner && (
+        <Suspense fallback={null}>
+          <QRCodeScannerModal
+            isOpen={showQRScanner}
+            onClose={() => setShowQRScanner(false)}
+            onScanSuccess={(code) => {
+              setCouponError('');
+              setCouponSuccess('');
+              const res = applyCouponCode(code);
+              if (res.success) {
+                setCouponSuccess(res.message);
+                const notificationMsg = `🎉 Applied Promo: ${code}! Saved ₹${res.message.includes('₹') ? res.message.split('Saved ₹')[1] || '' : ' discount value'}`;
+              } else {
+                setCouponError(res.message);
+              }
+              setShowQRScanner(false);
+            }}
+          />
+        </Suspense>
+      )}
 
     </motion.div>
   );

@@ -112,11 +112,19 @@ function FoodDetails() {
   };
 
   return (
-    <div 
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.18 }}
       onClick={() => setSelectedFoodItem(null)}
-      className="fixed inset-0 bg-zinc-950/70 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
+      className="fixed inset-0 bg-zinc-950/70 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
-      <div 
+      <motion.div
+        initial={{ opacity: 0, y: 40, scale: 0.97 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, y: 28, scale: 0.97 }}
+        transition={{ type: 'spring', stiffness: 400, damping: 32 }}
         onClick={(e) => e.stopPropagation()}
         className="bg-white dark:bg-zinc-900 w-full max-w-lg rounded-t-3xl sm:rounded-3xl border border-slate-100 dark:border-zinc-805 overflow-hidden shadow-2xl max-h-[90vh] flex flex-col"
       >
@@ -351,13 +359,14 @@ function FoodDetails() {
                   </div>
                 )}
                 
-                <button
+                <motion.button
+                  whileTap={isDishUnavailable ? undefined : { scale: 0.96 }}
                   disabled={isDishUnavailable}
                   onClick={handleAddToCartWithCustomizations}
-                  className={`font-extrabold text-xs px-6 py-3.5 rounded-xl flex items-center gap-1.5 ${
+                  className={`font-extrabold text-xs px-6 py-3.5 rounded-xl flex items-center gap-1.5 transition-colors ${
                     isDishUnavailable
                       ? 'bg-zinc-200 dark:bg-zinc-800 text-zinc-500 cursor-not-allowed'
-                      : 'bg-orange-500 hover:bg-orange-600 text-white shadow-lg shadow-orange-500/15 cursor-pointer active:scale-98'
+                      : 'bg-orange-500 hover:bg-orange-600 text-white shadow-lg shadow-orange-500/15 cursor-pointer'
                   }`}
                 >
                   {isDishUnavailable ? (
@@ -369,14 +378,14 @@ function FoodDetails() {
                   ) : (
                     'Add Customs to Cart'
                   )}
-                </button>
+                </motion.button>
               </div>
             </div>
           );
         })()}
 
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
 

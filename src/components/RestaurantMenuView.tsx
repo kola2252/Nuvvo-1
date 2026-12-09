@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import { useApp } from '../context/AppContext';
 import {
   ArrowLeft,
@@ -730,33 +731,48 @@ export default function RestaurantMenuView({
 
           {/* Action Icons: Favorite + Bookmark + Share */}
           <div className="flex items-center gap-2 mt-3">
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.86 }}
               onClick={() => toggleFavoriteFood(dish.id)}
               aria-label={`Favorite ${dish.name}`}
-              className={`w-9 h-9 rounded-full border flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
+              className={`w-9 h-9 rounded-full border flex items-center justify-center transition-colors cursor-pointer ${
                 isFav
                   ? 'border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 text-rose-600'
                   : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-rose-500'
               }`}
             >
-              <Heart className={`w-4 h-4 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`} />
-            </button>
-            <button
+              <motion.span
+                animate={isFav ? { scale: [1, 1.32, 1] } : { scale: 1 }}
+                transition={{ duration: 0.24 }}
+                className="inline-flex"
+              >
+                <Heart className={`w-4 h-4 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`} />
+              </motion.span>
+            </motion.button>
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.86 }}
               onClick={() => toggleBookmarkFood(dish.id)}
               aria-label={`${copy.bookmark} ${dish.name}`}
               title={copy.bookmark}
-              className={`w-9 h-9 rounded-full border flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
+              className={`w-9 h-9 rounded-full border flex items-center justify-center transition-colors cursor-pointer ${
                 isBookmarked
                   ? 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400'
                   : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-amber-500'
               }`}
             >
-              <Bookmark className={`w-4 h-4 ${isBookmarked ? 'fill-amber-500 text-amber-500' : ''}`} />
-            </button>
-            <button
+              <motion.span
+                animate={isBookmarked ? { scale: [1, 1.28, 1] } : { scale: 1 }}
+                transition={{ duration: 0.22 }}
+                className="inline-flex"
+              >
+                <Bookmark className={`w-4 h-4 ${isBookmarked ? 'fill-amber-500 text-amber-500' : ''}`} />
+              </motion.span>
+            </motion.button>
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.86 }}
               onClick={() =>
                 triggerShare(
                   `${dish.name} • ${restaurant.name}`,
@@ -765,10 +781,10 @@ export default function RestaurantMenuView({
                 )
               }
               aria-label={`Share ${dish.name}`}
-              className="w-9 h-9 rounded-full border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-orange-600 flex items-center justify-center transition-all cursor-pointer active:scale-95"
+              className="w-9 h-9 rounded-full border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-orange-600 flex items-center justify-center transition-colors cursor-pointer"
             >
               <Share2 className="w-4 h-4" />
-            </button>
+            </motion.button>
           </div>
         </div>
 
@@ -796,7 +812,10 @@ export default function RestaurantMenuView({
             {/* Overlapping Zomato-style ADD + / Stepper anchored cleanly at bottom edge — ALWAYS visible */}
             <div className="absolute -bottom-3.5 left-1/2 -translate-x-1/2 z-10">
               {qtyInCart > 0 ? (
-                <div
+                <motion.div
+                  initial={{ scale: 0.9, opacity: 0.85 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: 'spring', stiffness: 520, damping: 28 }}
                   data-testid={`dish-stepper-${dish.id}`}
                   className="flex items-center justify-between min-w-[104px] h-9 bg-[#FFF5F6] text-[#E23744] border border-[#E23744] rounded-xl shadow-md overflow-hidden"
                 >
@@ -811,7 +830,15 @@ export default function RestaurantMenuView({
                   >
                     <Minus className="w-3.5 h-3.5 stroke-[2.75]" />
                   </button>
-                  <span className="px-1.5 text-sm font-black tabular-nums">{qtyInCart}</span>
+                  <motion.span
+                    key={qtyInCart}
+                    initial={{ scale: 0.75, opacity: 0.6 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    transition={{ duration: 0.14 }}
+                    className="px-1.5 text-sm font-black tabular-nums"
+                  >
+                    {qtyInCart}
+                  </motion.span>
                   <button
                     type="button"
                     disabled={!canOrder}
@@ -824,19 +851,20 @@ export default function RestaurantMenuView({
                   >
                     <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
                   </button>
-                </div>
+                </motion.div>
               ) : (
-                <button
+                <motion.button
                   type="button"
+                  whileTap={canOrder ? { scale: 0.92 } : undefined}
                   data-testid={`dish-add-btn-${dish.id}`}
                   disabled={!canOrder}
                   onClick={(e) => {
                     e.stopPropagation();
                     addToCart(dish);
                   }}
-                  className={`min-w-[104px] h-9 px-3.5 rounded-xl text-xs font-extrabold uppercase tracking-wider shadow-md border transition-all flex items-center justify-center gap-1 ${
+                  className={`min-w-[104px] h-9 px-3.5 rounded-xl text-xs font-extrabold uppercase tracking-wider shadow-md border transition-colors flex items-center justify-center gap-1 ${
                     canOrder
-                      ? 'bg-[#FFF5F6] text-[#E23744] border-[#E23744] hover:bg-[#FFEBEF] cursor-pointer active:scale-95'
+                      ? 'bg-[#FFF5F6] text-[#E23744] border-[#E23744] hover:bg-[#FFEBEF] cursor-pointer'
                       : 'bg-slate-100 dark:bg-zinc-800 text-zinc-400 border-slate-200 dark:border-zinc-700 cursor-not-allowed text-[10px]'
                   }`}
                 >
@@ -850,7 +878,7 @@ export default function RestaurantMenuView({
                   ) : (
                     copy.closed
                   )}
-                </button>
+                </motion.button>
               )}
             </div>
           </div>
@@ -887,12 +915,20 @@ export default function RestaurantMenuView({
       className="min-h-screen min-h-[100dvh] pb-[calc(var(--nuvvo-bottom-nav-height,68px)+160px)] w-full max-w-5xl mx-auto px-3 sm:px-6 lg:px-8 pt-2"
     >
       {/* Share Feedback Toast */}
-      {shareToast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-zinc-900 text-white text-xs font-bold px-4 py-2 rounded-full shadow-lg flex items-center gap-1.5">
-          <Check className="w-3.5 h-3.5 text-emerald-400" />
-          <span>{shareToast}</span>
-        </div>
-      )}
+      <AnimatePresence>
+        {shareToast && (
+          <motion.div
+            initial={{ opacity: 0, y: -16, scale: 0.95, x: '-50%' }}
+            animate={{ opacity: 1, y: 0, scale: 1, x: '-50%' }}
+            exit={{ opacity: 0, y: -12, scale: 0.95, x: '-50%' }}
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            className="fixed top-4 left-1/2 z-50 bg-zinc-900 text-white text-xs font-bold px-4 py-2 rounded-full shadow-lg flex items-center gap-1.5"
+          >
+            <Check className="w-3.5 h-3.5 text-emerald-400" />
+            <span>{shareToast}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Sticky Top App Bar */}
       <div className="sticky top-0 z-30 -mx-3 sm:-mx-6 lg:-mx-8 px-3 sm:px-6 lg:px-8 py-2.5 bg-slate-50/95 dark:bg-zinc-950/95 backdrop-blur-md border-b border-slate-200/70 dark:border-zinc-800/80 flex items-center justify-between gap-3">
@@ -1413,22 +1449,30 @@ export default function RestaurantMenuView({
                   )}
                 </button>
 
-                {!isCollapsed && (
-                  <div className="pb-2">
-                    {hasNamedSubgroups
-                      ? section.subGroups.map(([subName, subItems]) => (
-                          <div key={`${section.id}-${subName || 'general'}`}>
-                            {subName && (
-                              <div className="pt-2 pb-1 text-xs font-extrabold uppercase tracking-wider text-orange-600 dark:text-orange-400 border-t border-slate-100 dark:border-zinc-800/80">
-                                {subName} ({subItems.length})
-                              </div>
-                            )}
-                            {subItems.map(renderDishCard)}
-                          </div>
-                        ))
-                      : section.items.map(renderDishCard)}
-                  </div>
-                )}
+                <AnimatePresence initial={false}>
+                  {!isCollapsed && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -4 }}
+                      transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                      className="pb-2"
+                    >
+                      {hasNamedSubgroups
+                        ? section.subGroups.map(([subName, subItems]) => (
+                            <div key={`${section.id}-${subName || 'general'}`}>
+                              {subName && (
+                                <div className="pt-2 pb-1 text-xs font-extrabold uppercase tracking-wider text-orange-600 dark:text-orange-400 border-t border-slate-100 dark:border-zinc-800/80">
+                                  {subName} ({subItems.length})
+                                </div>
+                              )}
+                              {subItems.map(renderDishCard)}
+                            </div>
+                          ))
+                        : section.items.map(renderDishCard)}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
             );
           })}
@@ -1436,58 +1480,77 @@ export default function RestaurantMenuView({
       )}
 
       {/* Category Jump Popover Sheet */}
-      {showMenuSheet && (
-        <div
-          onClick={() => setShowMenuSheet(false)}
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-zinc-900 text-white rounded-3xl p-4 shadow-2xl border border-zinc-800 max-h-[65vh] flex flex-col"
+      <AnimatePresence>
+        {showMenuSheet && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={() => setShowMenuSheet(false)}
+            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
           >
-            <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
-              <span className="text-xs font-black uppercase tracking-widest text-orange-400">
-                {copy.menuJumpTitle}
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowMenuSheet(false)}
-                className="p-1.5 rounded-full hover:bg-zinc-800 text-zinc-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="overflow-y-auto py-2 space-y-1">
-              {menuSectionsList.map((sec) => (
+            <motion.div
+              initial={{ opacity: 0, y: 28, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 20, scale: 0.96 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm bg-zinc-900 text-white rounded-3xl p-4 shadow-2xl border border-zinc-800 max-h-[65vh] flex flex-col"
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
+                <span className="text-xs font-black uppercase tracking-widest text-orange-400">
+                  {copy.menuJumpTitle}
+                </span>
                 <button
-                  key={sec.id}
                   type="button"
-                  onClick={() => scrollToSection(sec.id)}
-                  className="w-full px-3 py-2.5 rounded-xl hover:bg-zinc-800 flex items-center justify-between text-left text-sm font-bold cursor-pointer transition-colors"
+                  onClick={() => setShowMenuSheet(false)}
+                  className="p-1.5 rounded-full hover:bg-zinc-800 text-zinc-400 hover:text-white cursor-pointer"
                 >
-                  <span className="truncate">{sec.label}</span>
-                  <span className="text-xs font-black text-orange-400 tabular-nums ml-2">
-                    {sec.count}
-                  </span>
+                  <X className="w-4 h-4" />
                 </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+              </div>
+              <div className="overflow-y-auto py-2 space-y-1">
+                {menuSectionsList.map((sec) => (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    onClick={() => scrollToSection(sec.id)}
+                    className="w-full px-3 py-2.5 rounded-xl hover:bg-zinc-800 flex items-center justify-between text-left text-sm font-bold cursor-pointer transition-colors"
+                  >
+                    <span className="truncate">{sec.label}</span>
+                    <span className="text-xs font-black text-orange-400 tabular-nums ml-2">
+                      {sec.count}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Restaurant Info Modal */}
-      {showInfoModal && (
-        <div
-          onClick={() => setShowInfoModal(false)}
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-3xl p-5 shadow-2xl border border-slate-200 dark:border-zinc-800 space-y-4"
+      <AnimatePresence>
+        {showInfoModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={() => setShowInfoModal(false)}
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
           >
+            <motion.div
+              initial={{ opacity: 0, y: 28, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 20, scale: 0.97 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-3xl p-5 shadow-2xl border border-slate-200 dark:border-zinc-800 space-y-4"
+            >
             <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-zinc-800">
               <div className="min-w-0">
                 <h3 className="text-lg font-black text-zinc-950 dark:text-zinc-50 leading-tight">
@@ -1593,9 +1656,10 @@ export default function RestaurantMenuView({
             >
               {copy.closeInfo}
             </button>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Floating Menu Button + Sticky View Cart Bar (Cleared above BottomNav) */}
       <div className="fixed bottom-[calc(var(--nuvvo-bottom-nav-height,68px)+8px)] left-0 right-0 z-[75] px-3 sm:px-6 pointer-events-none">
@@ -1603,46 +1667,55 @@ export default function RestaurantMenuView({
           {/* Floating Menu Button */}
           {menuSectionsList.length > 0 && (
             <div className="flex justify-center">
-              <button
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.92 }}
+                whileHover={{ scale: 1.03 }}
                 data-testid="floating-menu-btn"
                 onClick={() => setShowMenuSheet((prev) => !prev)}
-                className="pointer-events-auto inline-flex items-center gap-2 px-5 h-11 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 font-black text-xs uppercase tracking-wider shadow-xl border border-zinc-700 dark:border-zinc-300 cursor-pointer active:scale-95 transition-transform"
+                className="pointer-events-auto inline-flex items-center gap-2 px-5 h-11 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 font-black text-xs uppercase tracking-wider shadow-xl border border-zinc-700 dark:border-zinc-300 cursor-pointer"
               >
                 <UtensilsCrossed className="w-4 h-4 text-orange-400 dark:text-orange-600" />
                 <span>{copy.menu}</span>
-              </button>
+              </motion.button>
             </div>
           )}
 
           {/* Sticky View Cart Bar */}
-          {totalCartCount > 0 && (
-            <button
-              type="button"
-              data-testid="sticky-view-cart-bar"
-              onClick={() => setCurrentPage('cart')}
-              className="pointer-events-auto w-full bg-orange-600 hover:bg-orange-700 text-white rounded-2xl px-4 py-3 shadow-xl shadow-orange-600/25 flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition-all"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-                  <ShoppingBag className="w-4 h-4" />
+          <AnimatePresence>
+            {totalCartCount > 0 && (
+              <motion.button
+                type="button"
+                initial={{ opacity: 0, y: 28 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 24 }}
+                whileTap={{ scale: 0.985 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                data-testid="sticky-view-cart-bar"
+                onClick={() => setCurrentPage('cart')}
+                className="pointer-events-auto w-full bg-orange-600 hover:bg-orange-700 text-white rounded-2xl px-4 py-3 shadow-xl shadow-orange-600/25 flex items-center justify-between gap-3 cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                    <ShoppingBag className="w-4 h-4" />
+                  </div>
+                  <div className="text-left min-w-0">
+                    <p className="text-xs sm:text-sm font-black tracking-tight tabular-nums">
+                      {totalCartCount} {totalCartCount === 1 ? copy.item : copy.items} • ₹
+                      {cartSubtotal.toFixed(0)}
+                    </p>
+                    <p className="text-[10px] font-semibold text-orange-100 truncate">
+                      {restaurant.name}
+                    </p>
+                  </div>
                 </div>
-                <div className="text-left min-w-0">
-                  <p className="text-xs sm:text-sm font-black tracking-tight tabular-nums">
-                    {totalCartCount} {totalCartCount === 1 ? copy.item : copy.items} • ₹
-                    {cartSubtotal.toFixed(0)}
-                  </p>
-                  <p className="text-[10px] font-semibold text-orange-100 truncate">
-                    {restaurant.name}
-                  </p>
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-1 text-xs sm:text-sm font-black uppercase tracking-wide shrink-0">
-                {copy.viewCart}
-                <ArrowRight className="w-4 h-4" />
-              </span>
-            </button>
-          )}
+                <span className="inline-flex items-center gap-1 text-xs sm:text-sm font-black uppercase tracking-wide shrink-0">
+                  {copy.viewCart}
+                  <ArrowRight className="w-4 h-4" />
+                </span>
+              </motion.button>
+            )}
+          </AnimatePresence>
         </div>
       </div>
     </div>

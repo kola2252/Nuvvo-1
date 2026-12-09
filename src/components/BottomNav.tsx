@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { Home as HomeIcon, ShoppingBag, Clock, User, Building } from 'lucide-react';
-import { motion } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
 import { ESSENTIAL_BOTTOM_NAV_ITEMS, normalizeAppLayoutConfig } from '../utils/appLayoutCustomizer';
 
 export default function BottomNav() {
@@ -147,9 +147,11 @@ export default function BottomNav() {
             (item.id === 'franchise' && currentPage === 'franchise');
 
           return (
-            <button
+            <motion.button
               key={item.id}
               type="button"
+              whileTap={{ scale: 0.92 }}
+              transition={{ duration: 0.12 }}
               onClick={() => {
                 if (item.target === 'home' && typeof window !== 'undefined') {
                   window.dispatchEvent(new CustomEvent('nuvvo:home-tab-click'));
@@ -166,18 +168,30 @@ export default function BottomNav() {
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
               }`}
             >
-              <div className="relative">
-                <Icon className={`w-5 h-5 transition-transform duration-200 ${isActive ? 'scale-110' : ''}`} />
-                {Boolean(item.badge && item.badge > 0) && (
-                  <motion.span
-                    initial={{ scale: 0 }}
-                    animate={{ scale: 1 }}
-                    className="absolute -top-1.5 -right-2 bg-orange-600 text-white text-[10px] font-black w-4 h-4 rounded-full flex items-center justify-center shadow-sm"
-                  >
-                    {item.badge > 99 ? '99+' : item.badge}
-                  </motion.span>
-                )}
-              </div>
+              <motion.div
+                className="relative"
+                animate={{
+                  y: isActive ? -1.5 : 0,
+                  scale: isActive ? 1.08 : 1,
+                }}
+                transition={{ type: 'spring', stiffness: 450, damping: 28 }}
+              >
+                <Icon className="w-5 h-5" />
+                <AnimatePresence mode="popLayout">
+                  {Boolean(item.badge && item.badge > 0) && (
+                    <motion.span
+                      key={item.badge}
+                      initial={{ scale: 0.55, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      exit={{ scale: 0.5, opacity: 0 }}
+                      transition={{ type: 'spring', stiffness: 520, damping: 24 }}
+                      className="absolute -top-1.5 -right-2 bg-orange-600 text-white text-[10px] font-black w-4 h-4 rounded-full flex items-center justify-center shadow-sm tabular-nums"
+                    >
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </motion.span>
+                  )}
+                </AnimatePresence>
+              </motion.div>
               <span className="text-[10px] mt-0.5 font-medium tracking-tight truncate max-w-[64px]">
                 {item.label}
               </span>
@@ -188,7 +202,7 @@ export default function BottomNav() {
                   transition={{ type: 'spring', stiffness: 500, damping: 30 }}
                 />
               )}
-            </button>
+            </motion.button>
           );
         })}
       </div>

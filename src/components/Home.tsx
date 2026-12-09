@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, lazy, Suspense } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import { useApp } from '../context/AppContext';
 import {
   Search,
@@ -39,8 +40,8 @@ import {
 } from 'lucide-react';
 import LazyImage from './LazyImage';
 import PromotionalCarousel from './PromotionalCarousel';
-import AddressSelectorModal from './AddressSelectorModal';
-import RestaurantMenuView from './RestaurantMenuView';
+const AddressSelectorModal = lazy(() => import('./AddressSelectorModal'));
+const RestaurantMenuView = lazy(() => import('./RestaurantMenuView'));
 import { getDefaultCategoryImage } from '../data/defaultCategoryImages';
 import { FoodItem, HomeSectionId, Restaurant } from '../types';
 import {
@@ -303,6 +304,7 @@ interface RestaurantCardProps {
   nuvvoIsOpen?: boolean;
   copy: Record<string, string>;
   compact?: boolean;
+  cardIndex?: number;
 }
 
 function RestaurantCard({
@@ -319,6 +321,7 @@ function RestaurantCard({
   nuvvoIsOpen = true,
   copy,
   compact = false,
+  cardIndex = 0,
 }: RestaurantCardProps) {
   const [slideIdx, setSlideIdx] = useState(0);
   const pointerStartX = useRef<number | null>(null);
@@ -429,9 +432,14 @@ function RestaurantCard({
   };
 
   return (
-    <article
+    <motion.article
       data-testid={compact ? `recommended-restaurant-${restaurant.id}` : `restaurant-card-${restaurant.id}`}
       tabIndex={0}
+      initial={{ opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.22, delay: Math.min(cardIndex, 6) * 0.03, ease: [0.16, 1, 0.3, 1] }}
+      whileHover={{ y: -3 }}
+      whileTap={{ scale: 0.985 }}
       onKeyDown={handleCardKeyDown}
       onClick={() => {
         if (didDragCardRef.current) {
@@ -440,7 +448,7 @@ function RestaurantCard({
         }
         onOpenMenu(restaurant.id);
       }}
-      className={`bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-3xl overflow-hidden shadow-xs hover:shadow-lg transition-all duration-200 cursor-pointer group flex flex-col ${
+      className={`bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-3xl overflow-hidden shadow-xs hover:shadow-lg transition-shadow duration-200 cursor-pointer group flex flex-col ${
         !isOpen ? 'opacity-90' : ''
       } ${compact ? 'w-[280px] sm:w-[310px] shrink-0' : ''}`}
     >
@@ -457,14 +465,25 @@ function RestaurantCard({
           pointerStartX.current = null;
         }}
       >
-        <LazyImage
-          src={currentImg}
-          alt={currentSlide?.dishName ? `${restaurant.name} - ${currentSlide.dishName}` : restaurant.name}
-          className={`w-full h-full object-cover group-hover:scale-103 transition-transform duration-500 ${
-            !isOpen ? 'grayscale-[45%]' : ''
-          }`}
-          referrerPolicy="no-referrer"
-        />
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={`${slideIdx}-${currentImg}`}
+            initial={{ opacity: 0.4, scale: 1.03 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0.4 }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            className="w-full h-full"
+          >
+            <LazyImage
+              src={currentImg}
+              alt={currentSlide?.dishName ? `${restaurant.name} - ${currentSlide.dishName}` : restaurant.name}
+              className={`w-full h-full object-cover group-hover:scale-103 transition-transform duration-500 ${
+                !isOpen ? 'grayscale-[45%]' : ''
+              }`}
+              referrerPolicy="no-referrer"
+            />
+          </motion.div>
+        </AnimatePresence>
 
         {/* Subtle Dark Gradient Scrim for Legibility */}
         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-black/25 pointer-events-none" />
@@ -500,21 +519,28 @@ function RestaurantCard({
                 <EyeOff className="w-3.5 h-3.5" />
               </button>
             )}
-            <button
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.85 }}
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleFavorite(restaurant.id);
               }}
               aria-label={`Favorite ${restaurant.name}`}
-              className="w-9 h-9 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md flex items-center justify-center text-white transition-transform active:scale-90 cursor-pointer"
+              className="w-9 h-9 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md flex items-center justify-center text-white transition-colors cursor-pointer"
             >
-              <Heart
-                className={`w-4 h-4 ${
-                  isFavorite ? 'fill-rose-500 text-rose-500' : 'text-white'
-                }`}
-              />
-            </button>
+              <motion.span
+                animate={isFavorite ? { scale: [1, 1.32, 1] } : { scale: 1 }}
+                transition={{ duration: 0.24 }}
+                className="inline-flex"
+              >
+                <Heart
+                  className={`w-4 h-4 ${
+                    isFavorite ? 'fill-rose-500 text-rose-500' : 'text-white'
+                  }`}
+                />
+              </motion.span>
+            </motion.button>
           </div>
         </div>
 
@@ -633,7 +659,7 @@ function RestaurantCard({
           </span>
         </div>
       </div>
-    </article>
+    </motion.article>
   );
 }
 
@@ -844,8 +870,28 @@ export default function Home() {
       setActiveRestaurantId(null);
       setMenuInitialSearch('');
     };
+    const onOpenTargetRestaurant = (e: Event) => {
+      const targetId = (e as CustomEvent<{ restaurantId?: string }>).detail?.restaurantId;
+      if (targetId) {
+        try { sessionStorage.removeItem('nuvvo_open_restaurant_id'); } catch {}
+        setMenuInitialSearch('');
+        setActiveRestaurantId(targetId);
+      }
+    };
     window.addEventListener('nuvvo:home-tab-click', onHomeTab);
-    return () => window.removeEventListener('nuvvo:home-tab-click', onHomeTab);
+    window.addEventListener('nuvvo:open-restaurant', onOpenTargetRestaurant as EventListener);
+    try {
+      const pendingId = sessionStorage.getItem('nuvvo_open_restaurant_id');
+      if (pendingId) {
+        sessionStorage.removeItem('nuvvo_open_restaurant_id');
+        setMenuInitialSearch('');
+        setActiveRestaurantId(pendingId);
+      }
+    } catch {}
+    return () => {
+      window.removeEventListener('nuvvo:home-tab-click', onHomeTab);
+      window.removeEventListener('nuvvo:open-restaurant', onOpenTargetRestaurant as EventListener);
+    };
   }, []);
 
   useEffect(() => {
@@ -1181,14 +1227,16 @@ export default function Home() {
   // Render Dedicated Restaurant Menu View when a restaurant is selected
   if (activeRestaurant) {
     return (
-      <RestaurantMenuView
-        restaurant={activeRestaurant}
-        initialDishQuery={menuInitialSearch}
-        onBack={() => {
-          setActiveRestaurantId(null);
-          setMenuInitialSearch('');
-        }}
-      />
+      <Suspense fallback={<div className="p-8 text-center text-xs font-bold text-zinc-400">Loading menu...</div>}>
+        <RestaurantMenuView
+          restaurant={activeRestaurant}
+          initialDishQuery={menuInitialSearch}
+          onBack={() => {
+            setActiveRestaurantId(null);
+            setMenuInitialSearch('');
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -1311,6 +1359,8 @@ export default function Home() {
               <img
                 src={user.avatar}
                 alt={user.name || 'Profile'}
+                loading="lazy"
+                decoding="async"
                 className="w-full h-full object-cover"
                 referrerPolicy="no-referrer"
               />
@@ -1485,7 +1535,11 @@ export default function Home() {
                 vegMode ? 'bg-white/25 justify-end' : 'bg-slate-200 dark:bg-zinc-700 justify-start'
               }`}
             >
-              <span className="w-3 h-3 rounded-full bg-white shadow-xs" />
+              <motion.span
+                layout
+                transition={{ type: 'spring', stiffness: 500, damping: 32 }}
+                className="w-3 h-3 rounded-full bg-white shadow-xs"
+              />
             </span>
           </button>
         </div>
@@ -1504,9 +1558,10 @@ export default function Home() {
             const catImg = catRec.image;
 
             return (
-              <button
+              <motion.button
                 key={catRec.id}
                 type="button"
+                whileTap={{ scale: 0.94 }}
                 data-testid={`home-category-${cat.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
                 aria-pressed={isSelected}
                 onClick={() => setSelectedCategory(cat)}
@@ -1539,12 +1594,16 @@ export default function Home() {
                 >
                   {localizedCategoryName(cat)}
                 </span>
-                <span
-                  className={`h-[3px] rounded-full transition-all duration-200 ${
-                    isSelected ? 'w-11 bg-orange-600' : 'w-0 bg-transparent'
-                  }`}
-                />
-              </button>
+                <div className="h-[3px] w-11 flex justify-center">
+                  {isSelected && (
+                    <motion.span
+                      layoutId="homeCategoryUnderline"
+                      transition={{ type: 'spring', stiffness: 480, damping: 32 }}
+                      className="h-[3px] w-11 rounded-full bg-orange-600 block"
+                    />
+                  )}
+                </div>
+              </motion.button>
             );
           })}
         </div>
@@ -1616,23 +1675,31 @@ export default function Home() {
           </button>
         </div>
 
-        {scheduledMode === 'SCHEDULED' && (
-          <div className="px-3.5 py-2.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900/60 flex items-center justify-between gap-2 text-xs">
-            <span className="font-bold text-indigo-800 dark:text-indigo-200 flex items-center gap-2">
-              <Calendar className="w-4 h-4 shrink-0" />
-              <span>{copy.scheduledActiveBanner}</span>
-            </span>
-            {totalCartCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setCurrentPage('cart')}
-                className="px-3 py-1 rounded-xl bg-indigo-600 text-white font-black text-[11px] shrink-0 cursor-pointer"
-              >
-                {copy.goToCart}
-              </button>
-            )}
-          </div>
-        )}
+        <AnimatePresence>
+          {scheduledMode === 'SCHEDULED' && (
+            <motion.div
+              initial={{ opacity: 0, y: -8, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -6, scale: 0.98 }}
+              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              className="px-3.5 py-2.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900/60 flex items-center justify-between gap-2 text-xs"
+            >
+              <span className="font-bold text-indigo-800 dark:text-indigo-200 flex items-center gap-2">
+                <Calendar className="w-4 h-4 shrink-0" />
+                <span>{copy.scheduledActiveBanner}</span>
+              </span>
+              {totalCartCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage('cart')}
+                  className="px-3 py-1 rounded-xl bg-indigo-600 text-white font-black text-[11px] shrink-0 cursor-pointer"
+                >
+                  {copy.goToCart}
+                </button>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </section>
     ),
 
@@ -1715,7 +1782,7 @@ export default function Home() {
             {...recommendedSwipe.handlers}
             className="flex items-stretch gap-4 overflow-x-auto no-scrollbar pb-2 cursor-grab active:cursor-grabbing"
           >
-            {recommendedRestaurants.map((rest) => {
+            {recommendedRestaurants.map((rest, idx) => {
               const restDishes = dishesByRestaurant.get(rest.id) || [];
               const availableRestDishes = restDishes.filter(
                 (d) => d.isAvailable !== false && d.is_available !== false
@@ -1754,6 +1821,7 @@ export default function Home() {
                   nuvvoIsOpen={nuvvoOpsStatus.isOpen}
                   copy={copy}
                   compact
+                  cardIndex={idx}
                 />
               );
             })}
@@ -1869,7 +1937,7 @@ export default function Home() {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filteredRestaurants.map((rest) => {
+            {filteredRestaurants.map((rest, idx) => {
               const restDishes = dishesByRestaurant.get(rest.id) || [];
               const availableRestDishes = restDishes.filter(
                 (d) => d.isAvailable !== false && d.is_available !== false
@@ -1907,6 +1975,7 @@ export default function Home() {
                   closingSoonMins={closingSoonMins}
                   nuvvoIsOpen={nuvvoOpsStatus.isOpen}
                   copy={copy}
+                  cardIndex={idx}
                 />
               );
             })}
@@ -1939,27 +2008,45 @@ export default function Home() {
       }`}
     >
       {/* Hide Toast with Undo */}
-      {hideToast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-zinc-900 text-white px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-3 text-xs font-bold border border-zinc-700">
-          <span className="truncate max-w-[200px]">
-            {hideToast.name}: {copy.restaurantHiddenToast}
-          </span>
-          <button
-            type="button"
-            onClick={handleUndoHide}
-            className="text-orange-400 hover:text-orange-300 font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer shrink-0"
+      <AnimatePresence>
+        {hideToast && (
+          <motion.div
+            key={hideToast.id}
+            initial={{ opacity: 0, y: -20, scale: 0.96, x: '-50%' }}
+            animate={{ opacity: 1, y: 0, scale: 1, x: '-50%' }}
+            exit={{ opacity: 0, y: -16, scale: 0.96, x: '-50%' }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            className="fixed top-4 left-1/2 z-50 bg-zinc-900 text-white px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-3 text-xs font-bold border border-zinc-700"
           >
-            <RotateCcw className="w-3 h-3" />
-            {copy.undo}
-          </button>
-        </div>
-      )}
+            <span className="truncate max-w-[200px]">
+              {hideToast.name}: {copy.restaurantHiddenToast}
+            </span>
+            <button
+              type="button"
+              onClick={handleUndoHide}
+              className="text-orange-400 hover:text-orange-300 font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <RotateCcw className="w-3 h-3" />
+              {copy.undo}
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {offerToast && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 bg-zinc-900 text-white px-4 py-2 rounded-2xl shadow-xl text-xs font-bold border border-orange-500/40 max-w-[90vw] truncate">
-          {offerToast}
-        </div>
-      )}
+      <AnimatePresence>
+        {offerToast && (
+          <motion.div
+            key={offerToast}
+            initial={{ opacity: 0, y: -16, scale: 0.96, x: '-50%' }}
+            animate={{ opacity: 1, y: 0, scale: 1, x: '-50%' }}
+            exit={{ opacity: 0, y: -12, scale: 0.96, x: '-50%' }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            className="fixed top-14 left-1/2 z-50 bg-zinc-900 text-white px-4 py-2 rounded-2xl shadow-xl text-xs font-bold border border-orange-500/40 max-w-[90vw] truncate"
+          >
+            {offerToast}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {normalizedHomeLayout.homeSections.map((sec) => {
         const isEssential = ESSENTIAL_HOME_SECTIONS.has(sec.id);
@@ -1968,16 +2055,25 @@ export default function Home() {
       })}
 
       {/* Filters Modal Sheet */}
-      {showFiltersModal && (
-        <div
-          onClick={() => setShowFiltersModal(false)}
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            data-testid="home-filters-modal"
-            className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-3xl p-5 shadow-2xl border border-slate-200 dark:border-zinc-800 space-y-5 max-h-[82vh] overflow-y-auto"
+      <AnimatePresence>
+        {showFiltersModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={() => setShowFiltersModal(false)}
+            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
           >
+            <motion.div
+              initial={{ opacity: 0, y: 32, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 24, scale: 0.97 }}
+              transition={{ type: 'spring', stiffness: 400, damping: 32 }}
+              onClick={(e) => e.stopPropagation()}
+              data-testid="home-filters-modal"
+              className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-3xl p-5 shadow-2xl border border-slate-200 dark:border-zinc-800 space-y-5 max-h-[82vh] overflow-y-auto"
+            >
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-zinc-800">
               <h3 className="text-base font-black text-zinc-950 dark:text-zinc-50 flex items-center gap-2">
                 <SlidersHorizontal className="w-4 h-4 text-orange-500" />
@@ -2113,44 +2209,56 @@ export default function Home() {
                 {copy.applyFilters}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Sticky View Cart Bar on Home whenever Cart has items */}
-      {totalCartCount > 0 && (
-        <div className="fixed bottom-[calc(var(--nuvvo-bottom-nav-height,68px)+8px)] left-0 right-0 z-[75] px-3 sm:px-6 pointer-events-none">
-          <div className="max-w-5xl mx-auto">
-            <button
-              type="button"
-              data-testid="home-view-cart-bar"
-              onClick={() => setCurrentPage('cart')}
-              className="pointer-events-auto w-full bg-orange-600 hover:bg-orange-700 text-white rounded-2xl px-4 py-3 shadow-xl shadow-orange-600/25 flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition-all"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-                  <ShoppingBag className="w-4 h-4" />
+      <AnimatePresence>
+        {totalCartCount > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 28 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 24 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+            className="fixed bottom-[calc(var(--nuvvo-bottom-nav-height,68px)+8px)] left-0 right-0 z-[75] px-3 sm:px-6 pointer-events-none"
+          >
+            <div className="max-w-5xl mx-auto">
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.985 }}
+                data-testid="home-view-cart-bar"
+                onClick={() => setCurrentPage('cart')}
+                className="pointer-events-auto w-full bg-orange-600 hover:bg-orange-700 text-white rounded-2xl px-4 py-3 shadow-xl shadow-orange-600/25 flex items-center justify-between gap-3 cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                    <ShoppingBag className="w-4 h-4" />
+                  </div>
+                  <span className="text-xs sm:text-sm font-black tracking-tight tabular-nums">
+                    {totalCartCount} {totalCartCount === 1 ? copy.item : copy.items} • ₹
+                    {cartSubtotal.toFixed(0)}
+                  </span>
                 </div>
-                <span className="text-xs sm:text-sm font-black tracking-tight tabular-nums">
-                  {totalCartCount} {totalCartCount === 1 ? copy.item : copy.items} • ₹
-                  {cartSubtotal.toFixed(0)}
+                <span className="inline-flex items-center gap-1 text-xs sm:text-sm font-black uppercase tracking-wide shrink-0">
+                  {copy.viewCart}
+                  <ArrowRight className="w-4 h-4" />
                 </span>
-              </div>
-              <span className="inline-flex items-center gap-1 text-xs sm:text-sm font-black uppercase tracking-wide shrink-0">
-                {copy.viewCart}
-                <ArrowRight className="w-4 h-4" />
-              </span>
-            </button>
-          </div>
-        </div>
-      )}
+              </motion.button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Address Selector Modal */}
       {showAddressModal && (
-        <AddressSelectorModal
-          isOpen={showAddressModal}
-          onClose={() => setShowAddressModal(false)}
-        />
+        <Suspense fallback={null}>
+          <AddressSelectorModal
+            isOpen={showAddressModal}
+            onClose={() => setShowAddressModal(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

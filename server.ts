@@ -2,6 +2,7 @@ import express from "express";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import zlib from "zlib";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
 import { FOOD_CATALOG, RESTAURANTS } from "./src/data/catalog.js";
@@ -1079,6 +1080,60 @@ app.use((_req, res, next) => {
   if (_req.method === 'OPTIONS') {
     return res.status(200).end();
   }
+  next();
+});
+
+// Enable gzip compression for JSON/HTML/JS/CSS responses >= 1KB (skips SSE streams & binary media)
+app.use((req, res, next) => {
+  const pathOnly = (req.path || req.originalUrl?.split('?')[0] || '');
+  if (
+    pathOnly.startsWith('/api/catalog/stream') ||
+    pathOnly.startsWith('/api/catalog/events') ||
+    pathOnly.startsWith('/api/catalog/live')
+  ) {
+    return next();
+  }
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!acceptEncoding.includes('gzip')) {
+    return next();
+  }
+
+  const origSend = res.send.bind(res);
+  res.send = function compressedSend(body: any): express.Response {
+    if (res.headersSent || res.getHeader('Content-Encoding')) {
+      return origSend(body);
+    }
+    const contentType = String(res.getHeader('Content-Type') || '');
+    const isCompressible =
+      typeof body === 'string' ||
+      /json|text\/|javascript|xml|svg/i.test(contentType) ||
+      (Buffer.isBuffer(body) && contentType === '');
+
+    if (!isCompressible || /event-stream|image\/(png|jpeg|jpg|webp|gif)/i.test(contentType)) {
+      return origSend(body);
+    }
+
+    const rawBuf = Buffer.isBuffer(body)
+      ? body
+      : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8');
+
+    if (rawBuf.byteLength < 1024) {
+      return origSend(body);
+    }
+
+    try {
+      const gzipped = zlib.gzipSync(rawBuf, { level: 6 });
+      if (!res.getHeader('Content-Type') && typeof body === 'string') {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      }
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.removeHeader('Content-Length');
+      return origSend(gzipped);
+    } catch {
+      return origSend(body);
+    }
+  };
   next();
 });
 
@@ -4085,7 +4140,9 @@ Current User Query: ${message}`;
           }
         }
 
-        const { data, error } = await query.order('created_at', { ascending: false });
+        const { data, error } = await query
+          .order('created_at', { ascending: false })
+          .limit(caller.isAdmin ? 500 : 150);
         if (!error && Array.isArray(data)) {
           for (const row of data) {
             if (caller.isAdmin || (isOrderOwnedByCaller(row, caller) && !isHiddenForNonAdmin(row))) {
@@ -4618,7 +4675,7 @@ Current User Query: ${message}`;
     }
   });
 
-  app.put("/api/orders/:id", async (req, res) => {
+  const handleUpdateOrder = async (req: any, res: any) => {
     try {
       const caller = await resolveCallerIdentity(req);
       if (!caller.authenticated) {
@@ -4693,15 +4750,30 @@ Current User Query: ${message}`;
       const previousStatus = String(existing.status || '').toLowerCase();
       const merged: any = { ...existing, ...updates, id: String(id), updated_at: new Date().toISOString() };
 
-      // Preserve rejectionReason / cancellationReason inside address.checkout_data
-      if (updates.rejectionReason || updates.cancellationReason) {
+      // Preserve rejectionReason, cancellationReason & admin delivery partner assignment inside address.checkout_data
+      const hasDeliveryAssignmentUpdate = Boolean(
+        caller.isAdmin &&
+          (updates.deliveryPartnerId !== undefined ||
+            updates.deliveryPartnerName !== undefined ||
+            updates.deliveryPartnerPhone !== undefined ||
+            updates.deliveryPartnerStatus !== undefined ||
+            updates.deliveryPartnerVehicle !== undefined ||
+            updates.deliveryPartnerAvatar !== undefined)
+      );
+      if (updates.rejectionReason || updates.cancellationReason || hasDeliveryAssignmentUpdate) {
         const addrObj = typeof merged.address === 'object' && merged.address !== null
           ? { ...merged.address }
           : { formatted: String(merged.address || '') };
         addrObj.checkout_data = {
           ...(addrObj.checkout_data || {}),
           ...(updates.rejectionReason ? { rejectionReason: String(updates.rejectionReason).trim() } : {}),
-          ...(updates.cancellationReason ? { cancellationReason: String(updates.cancellationReason).trim() } : {})
+          ...(updates.cancellationReason ? { cancellationReason: String(updates.cancellationReason).trim() } : {}),
+          ...(hasDeliveryAssignmentUpdate && updates.deliveryPartnerId !== undefined ? { deliveryPartnerId: updates.deliveryPartnerId } : {}),
+          ...(hasDeliveryAssignmentUpdate && updates.deliveryPartnerName !== undefined ? { deliveryPartnerName: updates.deliveryPartnerName } : {}),
+          ...(hasDeliveryAssignmentUpdate && updates.deliveryPartnerPhone !== undefined ? { deliveryPartnerPhone: updates.deliveryPartnerPhone } : {}),
+          ...(hasDeliveryAssignmentUpdate && updates.deliveryPartnerStatus !== undefined ? { deliveryPartnerStatus: updates.deliveryPartnerStatus } : {}),
+          ...(hasDeliveryAssignmentUpdate && updates.deliveryPartnerVehicle !== undefined ? { deliveryPartnerVehicle: updates.deliveryPartnerVehicle } : {}),
+          ...(hasDeliveryAssignmentUpdate && updates.deliveryPartnerAvatar !== undefined ? { deliveryPartnerAvatar: updates.deliveryPartnerAvatar } : {})
         };
         merged.address = addrObj;
       }
@@ -4722,7 +4794,7 @@ Current User Query: ${message}`;
           if (updates.paymentStatus) updatePayload.payment_status = updates.paymentStatus;
           if (updates.deliveryInstructions) updatePayload.instructions = updates.deliveryInstructions;
           if (caller.isAdmin && updates.finalAmount !== undefined) updatePayload.final_amount = updates.finalAmount;
-          if ((caller.isAdmin && updates.address) || updates.rejectionReason || updates.cancellationReason) {
+          if ((caller.isAdmin && updates.address) || updates.rejectionReason || updates.cancellationReason || hasDeliveryAssignmentUpdate) {
             updatePayload.address = merged.address;
           }
 
@@ -4746,10 +4818,13 @@ Current User Query: ${message}`;
 
       return res.json({ success: true, order: merged, whatsappStatusNotification: statusWhatsappNotification });
     } catch (e: any) {
-      console.error('Exception in PUT /api/orders/:id:', e);
+      console.error('Exception in PUT/PATCH /api/orders/:id:', e);
       return res.status(500).json({ success: false, error: 'Failed to update order.' });
     }
-  });
+  };
+
+  app.put("/api/orders/:id", handleUpdateOrder);
+  app.patch("/api/orders/:id", handleUpdateOrder);
 
   app.delete("/api/orders/:id", async (req, res) => {
     try {

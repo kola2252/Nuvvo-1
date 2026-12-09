@@ -6,14 +6,11 @@
 import React, { useState, useEffect, useMemo, useCallback, Suspense } from 'react';
 import { useApp } from './context/AppContext';
 import { Bell, X, WifiOff, Utensils } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, MotionConfig } from 'motion/react';
 import Splash from './components/Splash';
 import LoadingScreen from './components/LoadingScreen';
 import Home from './components/Home';
 import BottomNav from './components/BottomNav';
-import DesktopSupportWidgets from './components/DesktopSupportWidgets';
-import { AdminSaveWarningModal, AdminSaveAlertBanner } from './components/AdminSaveWarningModal';
-import AdminOrderAlertOverlay from './components/AdminOrderAlertOverlay';
 import ErrorBoundary from './components/ErrorBoundary';
 import { recordDiagnostic } from './utils/stabilityMonitor';
 import { isAdminRole, isSuperAdminRole } from './config/authConfig';
@@ -177,6 +174,14 @@ const TrackingScreen = safeLazy(() => import('./components/TrackingScreen'));
 const FranchiseScreen = safeLazy(() => import('./components/FranchiseScreen'));
 const SuperAdminPanel = safeLazy(() => import('./components/SuperAdminPanel'));
 const MapTracking = safeLazy(() => import('./components/MapTracking'));
+const DesktopSupportWidgets = safeLazy(() => import('./components/DesktopSupportWidgets'));
+const AdminSaveWarningModal = safeLazy(() =>
+  import('./components/AdminSaveWarningModal').then((m) => ({ default: m.AdminSaveWarningModal }))
+);
+const AdminSaveAlertBanner = safeLazy(() =>
+  import('./components/AdminSaveWarningModal').then((m) => ({ default: m.AdminSaveAlertBanner }))
+);
+const AdminOrderAlertOverlay = safeLazy(() => import('./components/AdminOrderAlertOverlay'));
 
 export default function App() {
   const { user, isPasswordRecoveryMode, currentPage, selectedFoodItem, notifications, markNotificationAsRead, setCurrentPage, isOffline, cartSuccessAnimation, isAdmin, isSuperAdmin } = useApp();
@@ -295,7 +300,7 @@ export default function App() {
   const showBottomNav = true;
 
   return (
-    <>
+    <MotionConfig reducedMotion="user">
       <div className="relative font-sans min-h-screen min-h-[100dvh] w-full bg-slate-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 transition-colors duration-300 flex flex-col">
         {showSplash ? (
           <div className="flex-1 pb-[var(--nuvvo-bottom-nav-height,68px)]">
@@ -335,15 +340,17 @@ export default function App() {
             )}
 
             {/* Real-time Toast push alert banners */}
-            {activeToast && (
-              <motion.div
-                initial={{ opacity: 0, y: -80, scale: 0.95, x: '-50%' }}
-                animate={{ opacity: 1, y: 0, scale: 1, x: '-50%' }}
-                exit={{ opacity: 0, y: -40, scale: 0.95, x: '-50%' }}
-                transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-                onClick={handleToastClick}
-                className="fixed top-4 left-1/2 z-100 w-[92%] max-w-sm bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border border-orange-500/25 dark:border-orange-500/20 p-4 rounded-3xl shadow-xl shadow-zinc-950/20 flex gap-3 items-start cursor-pointer active:scale-98 transition-all"
-              >
+            <AnimatePresence>
+              {activeToast && (
+                <motion.div
+                  key={activeToast.id || 'active-toast'}
+                  initial={{ opacity: 0, y: -60, scale: 0.95, x: '-50%' }}
+                  animate={{ opacity: 1, y: 0, scale: 1, x: '-50%' }}
+                  exit={{ opacity: 0, y: -36, scale: 0.95, x: '-50%' }}
+                  transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+                  onClick={handleToastClick}
+                  className="fixed top-4 left-1/2 z-100 w-[92%] max-w-sm bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md border border-orange-500/25 dark:border-orange-500/20 p-4 rounded-3xl shadow-xl shadow-zinc-950/20 flex gap-3 items-start cursor-pointer active:scale-98 transition-all"
+                >
                 <div className="p-2 bg-orange-500/10 text-orange-500 rounded-2xl relative shrink-0">
                   <span className="absolute -top-1 -right-1 flex h-2 w-2">
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-75"></span>
@@ -387,26 +394,39 @@ export default function App() {
                     )}
                   </div>
                 </div>
-              </motion.div>
-            )}
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             {/* Dynamic Viewport (Isolated per page so a section error never crashes navigation or whole app) */}
             <main className="w-full flex-1">
               <ErrorBoundary isolate sectionName="Screen View" resetKey={currentPage}>
                 <Suspense fallback={<LoadingScreen fullScreen={false} variant="suspense" />}>
-                  {renderedPage}
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.div
+                      key={!user || isPasswordRecoveryMode ? 'auth-gate' : currentPage}
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                    >
+                      {renderedPage}
+                    </motion.div>
+                  </AnimatePresence>
                 </Suspense>
               </ErrorBoundary>
             </main>
 
             {/* Global Product Customization overlay */}
-            {selectedFoodItem && (
-              <ErrorBoundary isolate sectionName="Dish Details" resetKey={selectedFoodItem?.id} silentOnIsolate>
-                <Suspense fallback={null}>
-                  <FoodDetails />
-                </Suspense>
-              </ErrorBoundary>
-            )}
+            <AnimatePresence>
+              {selectedFoodItem && (
+                <ErrorBoundary isolate sectionName="Dish Details" resetKey={selectedFoodItem?.id} silentOnIsolate>
+                  <Suspense fallback={null}>
+                    <FoodDetails key={selectedFoodItem?.id || 'food-details'} />
+                  </Suspense>
+                </ErrorBoundary>
+              )}
+            </AnimatePresence>
 
             {/* Lightweight Add-To-Cart success notification - 300ms timing constraint */}
             <AnimatePresence>
@@ -423,12 +443,16 @@ export default function App() {
               )}
             </AnimatePresence>
 
-            {/* Global Admin & Super Admin Save Warning Modal & Live Alert Banner */}
-            <ErrorBoundary isolate silentOnIsolate>
-              <AdminSaveWarningModal />
-              <AdminSaveAlertBanner />
-              <AdminOrderAlertOverlay />
-            </ErrorBoundary>
+            {/* Global Admin & Super Admin Save Warning Modal & Live Alert Banner (Admin sessions only) */}
+            {user && (isAdmin || isSuperAdmin) && (
+              <ErrorBoundary isolate silentOnIsolate>
+                <Suspense fallback={null}>
+                  <AdminSaveWarningModal />
+                  <AdminSaveAlertBanner />
+                  <AdminOrderAlertOverlay />
+                </Suspense>
+              </ErrorBoundary>
+            )}
           </>
         )}
       </div>
@@ -439,9 +463,11 @@ export default function App() {
       {/* Unified bottom-right AI Chatbot & WhatsApp Customer Support dock */}
       {!showSplash && (
         <ErrorBoundary isolate silentOnIsolate>
-          <DesktopSupportWidgets />
+          <Suspense fallback={null}>
+            <DesktopSupportWidgets />
+          </Suspense>
         </ErrorBoundary>
       )}
-    </>
+    </MotionConfig>
   );
 }

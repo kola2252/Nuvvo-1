@@ -9,65 +9,104 @@ interface LazyImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
   referrerPolicy?: React.HTMLAttributeReferrerPolicy;
 }
 
-export function LazyImage({ 
-  src, 
-  alt, 
-  className, 
-  placeholderClassName = '', 
+// Single shared IntersectionObserver across all LazyImage instances (eliminates 50+ per-card observers)
+const observerCallbacks = new WeakMap<Element, () => void>();
+let sharedObserver: IntersectionObserver | null = null;
+
+function getSharedImageObserver(): IntersectionObserver | null {
+  if (typeof window === 'undefined' || !('IntersectionObserver' in window)) return null;
+  if (!sharedObserver) {
+    sharedObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            const cb = observerCallbacks.get(entry.target);
+            if (cb) {
+              cb();
+              observerCallbacks.delete(entry.target);
+            }
+            sharedObserver?.unobserve(entry.target);
+          }
+        }
+      },
+      { rootMargin: '180px' }
+    );
+  }
+  return sharedObserver;
+}
+
+// Cached slow-internet-mode flag to avoid synchronous localStorage reads on every card render
+let cachedSlowMode: boolean | null = null;
+function readSlowInternetMode(): boolean {
+  if (cachedSlowMode !== null) return cachedSlowMode;
+  try {
+    cachedSlowMode =
+      typeof window !== 'undefined' &&
+      window.localStorage.getItem('nuvvo_slow_internet_mode') === 'true';
+  } catch {
+    cachedSlowMode = false;
+  }
+  return cachedSlowMode;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'nuvvo_slow_internet_mode') {
+      cachedSlowMode = e.newValue === 'true';
+    }
+  });
+}
+
+function shouldRenderImmediately(src: string | undefined, loadingProp?: 'eager' | 'lazy'): boolean {
+  if (loadingProp === 'eager') return true;
+  if (!src) return false;
+  return src.startsWith('data:') || src.startsWith('blob:') || src.startsWith('/assets/');
+}
+
+export function LazyImage({
+  src,
+  alt,
+  className,
+  placeholderClassName = '',
   parentClassName = 'w-full h-full',
-  ...props 
+  loading,
+  ...props
 }: LazyImageProps) {
+  const immediate = shouldRenderImmediately(src, loading);
   const [isLoaded, setIsLoaded] = useState(false);
   const [hasError, setHasError] = useState(false);
-  const [isInView, setIsInView] = useState(false);
+  const [isInView, setIsInView] = useState(immediate);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setHasError(false);
     setIsLoaded(false);
-  }, [src]);
+    if (shouldRenderImmediately(src, loading)) {
+      setIsInView(true);
+    }
+  }, [src, loading]);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !('IntersectionObserver' in window)) {
+    if (isInView) return;
+    const observer = getSharedImageObserver();
+    if (!observer) {
       setIsInView(true);
       return;
     }
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            setIsInView(true);
-            if (containerRef.current) {
-              observer.unobserve(containerRef.current);
-            }
-          }
-        });
-      },
-      {
-        rootMargin: '150px', // start downloading slightly earlier
-      }
-    );
-
     const currentRef = containerRef.current;
-    if (currentRef) {
-      observer.observe(currentRef);
-    }
+    if (!currentRef) return;
+
+    observerCallbacks.set(currentRef, () => setIsInView(true));
+    observer.observe(currentRef);
 
     return () => {
-      if (currentRef) {
-        observer.unobserve(currentRef);
-      }
+      observerCallbacks.delete(currentRef);
+      observer.unobserve(currentRef);
     };
-  }, []);
+  }, [isInView]);
 
-  const isSlowMode = (() => {
-    try {
-      return typeof window !== 'undefined' && window.localStorage.getItem('nuvvo_slow_internet_mode') === 'true';
-    } catch {
-      return false;
-    }
-  })();
+  const isSlowMode = readSlowInternetMode();
 
   const optimizedSrc = (() => {
     if (!isSlowMode || !src) return src;
@@ -85,7 +124,7 @@ export function LazyImage({
       {!isLoaded && !showFallback && (
         <div className="absolute inset-0 bg-slate-100 dark:bg-zinc-800 animate-pulse w-full h-full z-[1]" />
       )}
-      
+
       {showFallback ? (
         <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-orange-50 to-amber-50 dark:from-zinc-800 dark:to-zinc-900 text-orange-400 dark:text-orange-500/70 select-none">
           <svg
@@ -106,9 +145,9 @@ export function LazyImage({
         <img
           src={optimizedSrc}
           alt={alt}
-          loading="lazy"
+          loading={loading || 'lazy'}
           decoding="async"
-          fetchPriority={isSlowMode ? 'low' : undefined}
+          fetchPriority={isSlowMode ? 'low' : props.fetchPriority}
           onLoad={() => setIsLoaded(true)}
           onError={() => {
             setHasError(true);

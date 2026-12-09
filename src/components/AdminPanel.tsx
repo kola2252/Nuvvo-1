@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, lazy, Suspense } from 'react';
 import { useApp } from '../context/AppContext';
 import { motion } from 'motion/react';
 import { 
@@ -17,19 +17,19 @@ import {
 import QRCode from 'qrcode';
 import { VegIndicator, FranchiseApplication, Banner } from '../types';
 import SuperAdminGuard from './SuperAdminGuard';
-import AdminCatalogManager from './AdminCatalogManager';
-import AdminDashboardSummaryWidget from './AdminDashboardSummaryWidget';
+const AdminCatalogManager = lazy(() => import('./AdminCatalogManager'));
+const AdminDashboardSummaryWidget = lazy(() => import('./AdminDashboardSummaryWidget'));
 import { isAdminRole, isSuperAdminRole, hasActiveSuperAdminJwtSession, getStoredAuthToken } from '../config/authConfig';
 import { getActiveAuthToken } from '../utils/supabase/client';
 import { downloadOrdersWordDocument } from '../utils/exportOrdersWord';
 import { fetchWithCache } from '../utils/apiCache';
-import AdminEmailTool from './AdminEmailTool';
-import AdminWhatsAppSettings from './AdminWhatsAppSettings';
-import AdminSettings from './AdminSettings';
-import AdminMaintenancePanel from './AdminMaintenancePanel';
-import AdminReceiptManager from './AdminReceiptManager';
+const AdminEmailTool = lazy(() => import('./AdminEmailTool'));
+const AdminWhatsAppSettings = lazy(() => import('./AdminWhatsAppSettings'));
+const AdminSettings = lazy(() => import('./AdminSettings'));
+const AdminMaintenancePanel = lazy(() => import('./AdminMaintenancePanel'));
+const AdminReceiptManager = lazy(() => import('./AdminReceiptManager'));
 import AdminOrderDetailsModal from './AdminOrderDetailsModal';
-import AdminSalesReportsCard from './AdminSalesReportsCard';
+const AdminSalesReportsCard = lazy(() => import('./AdminSalesReportsCard'));
 import ErrorBoundary from './ErrorBoundary';
 import {
   resolveOrderRestaurantLocation,
@@ -95,6 +95,7 @@ export default function AdminPanel({
     [orders, unreadAdminOrders, adminOrderNotificationHistory, selectedOrderForDetailsId]
   );
   const [soundTestFeedback, setSoundTestFeedback] = useState<string | null>(null);
+  const [previewDocument, setPreviewDocument] = useState<{ title: string; applicantName: string; image: string } | null>(null);
 
   const [activeTab, setActiveTab] = useState<'settings' | 'whatsapp' | 'analytics' | 'catalog' | 'payments' | 'coupons' | 'franchise'>(() => {
     if (forcedTab) return forcedTab;
@@ -850,7 +851,11 @@ export default function AdminPanel({
       <div className={embedded ? 'space-y-4' : 'p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-4'}>
         
         {/* EASY DISH / HOTEL / RESTAURANT MANAGEMENT */}
-        {!embedded && canSuperAdminDelete && <AdminCatalogManager />}
+        {!embedded && canSuperAdminDelete && (
+          <Suspense fallback={null}>
+            <AdminCatalogManager />
+          </Suspense>
+        )}
 
         {/* MULTI-ROLE PORTAL BRIDGES (TOP PLACE IN ADMIN CHAMBER) */}
         {!embedded && (
@@ -1053,11 +1058,15 @@ export default function AdminPanel({
 
             {/* Live Supabase Revenue & Orders Dashboard Widget with D3 Bar Chart */}
             <ErrorBoundary isolate sectionName="Revenue Analytics Chart">
-              <AdminDashboardSummaryWidget />
+              <Suspense fallback={null}>
+                <AdminDashboardSummaryWidget />
+              </Suspense>
             </ErrorBoundary>
 
             {/* Admin Settings: Super Admin Dish & Restaurant Deletion Governance */}
-            <AdminSettings />
+            <Suspense fallback={null}>
+              <AdminSettings />
+            </Suspense>
 
             {/* Real-Time Order Alert Sound Settings (Admin Only) */}
             <section
@@ -1146,7 +1155,9 @@ export default function AdminPanel({
             </section>
 
             {/* Minimal Admin-Only App Maintenance Tools */}
-            <AdminMaintenancePanel />
+            <Suspense fallback={null}>
+              <AdminMaintenancePanel />
+            </Suspense>
 
             {/* Change Master Code Management */}
             <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4">
@@ -1335,7 +1346,9 @@ export default function AdminPanel({
             </div>
 
             {/* Admin Email Tool (SMTP Connectivity Verification & Test Dispatcher) */}
-            <AdminEmailTool />
+            <Suspense fallback={null}>
+              <AdminEmailTool />
+            </Suspense>
 
             {/* Quick Navigation to Admin Modules */}
             <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-3">
@@ -2526,16 +2539,22 @@ export default function AdminPanel({
             </div>
 
             {/* Embedded Catalog Manager inside Admin Settings */}
-            {!embedded && canSuperAdminDelete && <AdminCatalogManager />}
+            {!embedded && canSuperAdminDelete && (
+              <Suspense fallback={null}>
+                <AdminCatalogManager />
+              </Suspense>
+            )}
           </div>
         )}
 
         {/* WHATSAPP NOTIFICATION SETTINGS & HISTORY SECTION */}
         {activeTab === 'whatsapp' && (
-          <AdminWhatsAppSettings
-            focusFailedTrigger={whatsappFailedFocusTick}
-            onNotificationRetried={() => fetchWhatsappStatus(true)}
-          />
+          <Suspense fallback={null}>
+            <AdminWhatsAppSettings
+              focusFailedTrigger={whatsappFailedFocusTick}
+              onNotificationRetried={() => fetchWhatsappStatus(true)}
+            />
+          </Suspense>
         )}
 
         {/* ANALYTICS SECTION */}
@@ -2606,12 +2625,16 @@ export default function AdminPanel({
 
             {/* LIVE SUPABASE REVENUE & ORDER COUNT SUMMARY WITH D3 BAR CHART */}
             <ErrorBoundary isolate sectionName="Revenue Analytics Chart">
-              <AdminDashboardSummaryWidget />
+              <Suspense fallback={null}>
+                <AdminDashboardSummaryWidget />
+              </Suspense>
             </ErrorBoundary>
 
             {/* COMPLETE SALES & ORDER REPORTS (DAILY/WEEKLY/MONTHLY + CSV/EXCEL & PDF EXPORT) */}
             <ErrorBoundary isolate sectionName="Sales & Order Reports">
-              <AdminSalesReportsCard />
+              <Suspense fallback={null}>
+                <AdminSalesReportsCard />
+              </Suspense>
             </ErrorBoundary>
 
             {/* REAL-TIME ORDER NOTIFICATION HISTORY (CLICK ANY ROW TO OPEN ORDER DETAILS) */}
@@ -4045,7 +4068,9 @@ export default function AdminPanel({
             </div>
 
             {/* ADMIN RECEIPT MANAGEMENT (SINGLE DELETE, MULTI-SELECT, REVERSIBLE ARCHIVAL) */}
-            <AdminReceiptManager />
+            <Suspense fallback={null}>
+              <AdminReceiptManager />
+            </Suspense>
 
           </div>
         )}
@@ -6445,8 +6470,11 @@ export default function AdminPanel({
                             <div>
                               <span className="block text-[8px] text-zinc-400 font-bold uppercase mb-0.5">Aadhaar Card Copy</span>
                               {app.aadhaarCardImage ? (
-                                <div className="h-14 rounded-lg overflow-hidden border bg-zinc-100 flex items-center justify-center relative cursor-pointer group" onClick={() => alert("Showing Fullscreen Aadhaar Document File.")}>
-                                  <img src={app.aadhaarCardImage} alt="Aadhaar" className="w-full h-full object-cover" />
+                                <div
+                                  className="h-14 rounded-lg overflow-hidden border bg-zinc-100 flex items-center justify-center relative cursor-pointer group"
+                                  onClick={() => setPreviewDocument({ title: 'Aadhaar Card Copy', applicantName: app.fullName, image: app.aadhaarCardImage! })}
+                                >
+                                  <img src={app.aadhaarCardImage} alt="Aadhaar" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                                   <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center text-[8px] text-white">View Full</div>
                                 </div>
                               ) : (
@@ -6457,8 +6485,11 @@ export default function AdminPanel({
                             <div>
                               <span className="block text-[8px] text-zinc-400 font-bold uppercase mb-0.5">PAN Dossier Copy</span>
                               {app.panCardImage ? (
-                                <div className="h-14 rounded-lg overflow-hidden border bg-zinc-100 flex items-center justify-center relative cursor-pointer group" onClick={() => alert("Showing Fullscreen PAN Document File.")}>
-                                  <img src={app.panCardImage} alt="PAN" className="w-full h-full object-cover" />
+                                <div
+                                  className="h-14 rounded-lg overflow-hidden border bg-zinc-100 flex items-center justify-center relative cursor-pointer group"
+                                  onClick={() => setPreviewDocument({ title: 'PAN Dossier Copy', applicantName: app.fullName, image: app.panCardImage! })}
+                                >
+                                  <img src={app.panCardImage} alt="PAN" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                                   <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center text-[8px] text-white">View Full</div>
                                 </div>
                               ) : (
@@ -6985,6 +7016,55 @@ export default function AdminPanel({
                 className="bg-white hover:bg-slate-50 text-zinc-800 border font-extrabold py-2.5 rounded-xl uppercase text-center"
               >
                 Dismiss Draft
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {previewDocument && (
+        <div className="fixed inset-0 bg-black/75 z-[60] flex items-center justify-center p-4 backdrop-blur-xs">
+          <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl shadow-2xl max-w-2xl w-full p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800 pb-3">
+              <div>
+                <h4 className="font-black text-sm text-zinc-900 dark:text-white flex items-center gap-1.5">
+                  <FileText className="w-4 h-4 text-orange-500" /> {previewDocument.title}
+                </h4>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Applicant: {previewDocument.applicantName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewDocument(null)}
+                className="p-1.5 rounded-full bg-slate-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700 cursor-pointer"
+                aria-label="Close document preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-zinc-100 dark:bg-zinc-950 rounded-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden max-h-[65vh] flex items-center justify-center p-2">
+              <img
+                src={previewDocument.image}
+                alt={previewDocument.title}
+                className="max-h-[60vh] w-auto object-contain rounded-xl"
+                referrerPolicy="no-referrer"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <a
+                href={previewDocument.image}
+                download={`${previewDocument.applicantName.replace(/\s+/g, '_')}_${previewDocument.title.replace(/\s+/g, '_')}`}
+                className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-extrabold flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" /> Download Copy
+              </a>
+              <button
+                type="button"
+                onClick={() => setPreviewDocument(null)}
+                className="px-4 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 text-xs font-bold hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                Close
               </button>
             </div>
           </div>
