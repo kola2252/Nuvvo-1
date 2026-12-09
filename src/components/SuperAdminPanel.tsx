@@ -12,7 +12,7 @@ import {
   ResponsiveContainer, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, Legend,
   BarChart, Bar, LineChart, Line, Cell
 } from 'recharts';
-import { isSuperAdminRole, normalizeAdminPhoneInput, normalizeAdminPhoneDigits, getStoredAuthToken } from '../config/authConfig';
+import { isSuperAdminRole, isStrictSuperAdminRole, hasStrictSuperAdminJwtSession, normalizeAdminPhoneInput, normalizeAdminPhoneDigits, getStoredAuthToken } from '../config/authConfig';
 const AdminPanel = lazy(() => import('./AdminPanel'));
 const SuperAdminRestaurantMenuManager = lazy(() => import('./SuperAdminRestaurantMenuManager'));
 const AdminEmailTool = lazy(() => import('./AdminEmailTool'));
@@ -69,6 +69,10 @@ export default function SuperAdminPanel() {
     referralSettings, updateReferralSettings, resetAllReferralPoints, resetUserReferralPoints, adjustUserReferralPoints,
     requestAdminSaveConfirmation
   } = useApp();
+
+  const canStrictSuperAdminEdit = Boolean(
+    isStrictSuperAdminRole(user?.role) || hasStrictSuperAdminJwtSession()
+  );
 
   const [superAdminPhone, setSuperAdminPhone] = useState('');
   const [otpCode, setOtpCode] = useState('');
@@ -471,6 +475,7 @@ export default function SuperAdminPanel() {
 
   // BANNER OPERATIONS CONSOLE DIRECTORY
   const handleEditBannerClick = (b: any) => {
+    if (!canStrictSuperAdminEdit) return;
     setEditingBannerId(b.id);
     setBanTitle(b.title);
     setBanDesc(b.description || '');
@@ -4673,27 +4678,29 @@ export default function SuperAdminPanel() {
                                       </button>
                                     )}
 
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setEditingRiderId(rider.id);
-                                        setEditRiderForm({
-                                          name: rider.name || '',
-                                          phone: rider.phone || '',
-                                          whatsAppPhone: rider.whatsAppPhone || rider.phone || '',
-                                          serviceArea: rider.serviceArea || rider.address || 'Chirala Central',
-                                          vehicleType: rider.vehicleType || 'Bike',
-                                          bikeNumber: rider.bikeNumber || '',
-                                          joiningDate: rider.joiningDate || '',
-                                          monthlySalary: String(rider.monthlySalary || 15000),
-                                          status: rider.status || (rider.isAvailable ? 'Available' : 'Offline')
-                                        });
-                                      }}
-                                      className="p-1.5 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:border-orange-500 rounded-lg cursor-pointer"
-                                      title="Edit delivery boy"
-                                    >
-                                      <Edit className="w-3.5 h-3.5" />
-                                    </button>
+                                    {canStrictSuperAdminEdit && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingRiderId(rider.id);
+                                          setEditRiderForm({
+                                            name: rider.name || '',
+                                            phone: rider.phone || '',
+                                            whatsAppPhone: rider.whatsAppPhone || rider.phone || '',
+                                            serviceArea: rider.serviceArea || rider.address || 'Chirala Central',
+                                            vehicleType: rider.vehicleType || 'Bike',
+                                            bikeNumber: rider.bikeNumber || '',
+                                            joiningDate: rider.joiningDate || '',
+                                            monthlySalary: String(rider.monthlySalary || 15000),
+                                            status: rider.status || (rider.isAvailable ? 'Available' : 'Offline')
+                                          });
+                                        }}
+                                        className="p-1.5 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:border-orange-500 rounded-lg cursor-pointer"
+                                        title="Edit delivery boy"
+                                      >
+                                        <Edit className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
 
                                     <button
                                       type="button"
@@ -6521,14 +6528,16 @@ export default function SuperAdminPanel() {
                               </button>
 
                               {/* Edit banner */}
-                              <button
-                                type="button"
-                                onClick={() => handleEditBannerClick(b)}
-                                className="p-2 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-slate-200 dark:border-zinc-700 rounded-xl hover:text-orange-500 hover:border-orange-200 cursor-pointer"
-                                title="Edit campaign configuration"
-                              >
-                                <Edit className="w-4 h-4" />
-                              </button>
+                              {canStrictSuperAdminEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleEditBannerClick(b)}
+                                  className="p-2 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-slate-200 dark:border-zinc-700 rounded-xl hover:text-orange-500 hover:border-orange-200 cursor-pointer"
+                                  title="Edit campaign configuration"
+                                >
+                                  <Edit className="w-4 h-4" />
+                                </button>
+                              )}
 
                               {/* Delete banner */}
                               <button

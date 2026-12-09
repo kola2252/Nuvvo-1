@@ -39,6 +39,14 @@ export function isSuperAdminRole(role?: string | null): boolean {
 }
 
 /**
+ * Strictly checks if the role is specifically Super Admin (excludes regular Admin operators).
+ */
+export function isStrictSuperAdminRole(role?: string | null): boolean {
+  if (!role) return false;
+  return role.toLowerCase().replace(/[\s_-]/g, '') === 'superadmin';
+}
+
+/**
  * Normalizes any phone number string for formatting (stripping spaces, dashes, etc.)
  */
 export function normalizePhoneNumber(phone?: string | null): string {
@@ -125,6 +133,28 @@ export function hasActiveAdminJwtSession(): boolean {
  */
 export function hasActiveSuperAdminJwtSession(): boolean {
   return hasActiveAdminJwtSession();
+}
+
+/**
+ * Strictly checks whether the browser holds an unexpired server-issued JWT with role === 'super_admin'.
+ */
+export function hasStrictSuperAdminJwtSession(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const token = getStoredAuthToken();
+    if (!token.startsWith('nuvvo_jwt_')) return false;
+    const raw = token.slice('nuvvo_jwt_'.length);
+    const dotIdx = raw.lastIndexOf('.');
+    if (dotIdx <= 0) return false;
+    const payloadB64 = raw.slice(0, dotIdx).replace(/-/g, '+').replace(/_/g, '/');
+    const pad = payloadB64.length % 4 === 0 ? '' : '='.repeat(4 - (payloadB64.length % 4));
+    const parsed = JSON.parse(atob(payloadB64 + pad));
+    const role = parsed?.role;
+    const exp = Number(parsed?.exp || 0);
+    return role === 'super_admin' && exp > Date.now();
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -19,7 +19,7 @@ import { VegIndicator, FranchiseApplication, Banner } from '../types';
 import SuperAdminGuard from './SuperAdminGuard';
 const AdminCatalogManager = lazy(() => import('./AdminCatalogManager'));
 const AdminDashboardSummaryWidget = lazy(() => import('./AdminDashboardSummaryWidget'));
-import { isAdminRole, isSuperAdminRole, hasActiveSuperAdminJwtSession, getStoredAuthToken } from '../config/authConfig';
+import { isAdminRole, isSuperAdminRole, hasActiveSuperAdminJwtSession, isStrictSuperAdminRole, hasStrictSuperAdminJwtSession, getStoredAuthToken } from '../config/authConfig';
 import { getActiveAuthToken } from '../utils/supabase/client';
 import { downloadOrdersWordDocument } from '../utils/exportOrdersWord';
 import { fetchWithCache } from '../utils/apiCache';
@@ -83,6 +83,10 @@ export default function AdminPanel({
   const canSuperAdminDelete = Boolean(
     (isSuperAdmin && isSuperAdminRole(user?.role)) ||
     hasActiveSuperAdminJwtSession()
+  );
+  const canSuperAdminEdit = Boolean(
+    (isSuperAdmin && isStrictSuperAdminRole(user?.role)) ||
+    hasStrictSuperAdminJwtSession()
   );
 
   const [selectedOrderForDetailsId, setSelectedOrderForDetailsId] = useState<string | null>(null);
@@ -850,13 +854,6 @@ export default function AdminPanel({
 
       <div className={embedded ? 'space-y-4' : 'p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-4'}>
         
-        {/* EASY DISH / HOTEL / RESTAURANT MANAGEMENT */}
-        {!embedded && canSuperAdminDelete && (
-          <Suspense fallback={null}>
-            <AdminCatalogManager />
-          </Suspense>
-        )}
-
         {/* MULTI-ROLE PORTAL BRIDGES (TOP PLACE IN ADMIN CHAMBER) */}
         {!embedded && (
         <div id="admin-chamber-portal-bridges" className="bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-3xl p-4 shadow-sm space-y-3">
@@ -2433,22 +2430,24 @@ export default function AdminPanel({
                                   <option value="Suspended">Suspended</option>
                                 </select>
 
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (isEditingThisRider) {
-                                      setEditingRiderId(null);
-                                    } else {
-                                      setEditingRiderId(rider.id);
-                                      setRiderEditRating(String(avgRating));
-                                      setRiderEditTags((rider.recentCompliments || []).join(', '));
-                                    }
-                                  }}
-                                  className="px-2 py-1 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-lg text-[10px] font-bold transition flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Edit className="w-3 h-3" />
-                                  <span>{isEditingThisRider ? 'Cancel' : 'Edit Rating'}</span>
-                                </button>
+                                {canSuperAdminEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isEditingThisRider) {
+                                        setEditingRiderId(null);
+                                      } else {
+                                        setEditingRiderId(rider.id);
+                                        setRiderEditRating(String(avgRating));
+                                        setRiderEditTags((rider.recentCompliments || []).join(', '));
+                                      }
+                                    }}
+                                    className="px-2 py-1 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-lg text-[10px] font-bold transition flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Edit className="w-3 h-3" />
+                                    <span>{isEditingThisRider ? 'Cancel' : 'Edit Rating'}</span>
+                                  </button>
+                                )}
                               </div>
 
                               <button
@@ -2539,7 +2538,7 @@ export default function AdminPanel({
             </div>
 
             {/* Embedded Catalog Manager inside Admin Settings */}
-            {!embedded && canSuperAdminDelete && (
+            {!embedded && canSuperAdminEdit && (
               <Suspense fallback={null}>
                 <AdminCatalogManager />
               </Suspense>
@@ -5866,39 +5865,41 @@ export default function AdminPanel({
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingCouponCode(item.code);
-                              setNewCouponCode(item.code);
-                              setNewCouponName(item.name || '');
-                              setNewCouponType(item.discountType);
-                              setNewCouponVal(String(item.value));
-                              setNewCouponMaxDiscount(
-                                typeof item.maxDiscount === 'number' ? String(item.maxDiscount) : ''
-                              );
-                              setNewCouponMinOrder(String(item.minOrder ?? 0));
-                              setNewCouponStartDate(item.startDate || '');
-                              setNewCouponExpiry(item.expiryDate || '');
-                              setNewCouponMaxUses(
-                                typeof item.maxUses === 'number' ? String(item.maxUses) : ''
-                              );
-                              setNewCouponDesc(item.description || '');
-                              setNewCouponRestIds(item.applicableRestaurantIds || []);
-                              setNewCouponFoodIds(item.applicableFoodIds || []);
-                              setNewCouponScope(
-                                (item.applicableFoodIds && item.applicableFoodIds.length > 0) || item.offerScope === 'food'
-                                  ? 'food'
-                                  : (item.applicableRestaurantIds && item.applicableRestaurantIds.length > 0) || item.offerScope === 'restaurant'
-                                  ? 'restaurant'
-                                  : 'all'
-                              );
-                            }}
-                            className="text-[11px] px-2.5 py-1.5 rounded-xl font-bold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:border-orange-500 cursor-pointer inline-flex items-center gap-1"
-                          >
-                            <Edit className="w-3 h-3" />
-                            <span>Edit</span>
-                          </button>
+                          {canSuperAdminEdit && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCouponCode(item.code);
+                                setNewCouponCode(item.code);
+                                setNewCouponName(item.name || '');
+                                setNewCouponType(item.discountType);
+                                setNewCouponVal(String(item.value));
+                                setNewCouponMaxDiscount(
+                                  typeof item.maxDiscount === 'number' ? String(item.maxDiscount) : ''
+                                );
+                                setNewCouponMinOrder(String(item.minOrder ?? 0));
+                                setNewCouponStartDate(item.startDate || '');
+                                setNewCouponExpiry(item.expiryDate || '');
+                                setNewCouponMaxUses(
+                                  typeof item.maxUses === 'number' ? String(item.maxUses) : ''
+                                );
+                                setNewCouponDesc(item.description || '');
+                                setNewCouponRestIds(item.applicableRestaurantIds || []);
+                                setNewCouponFoodIds(item.applicableFoodIds || []);
+                                setNewCouponScope(
+                                  (item.applicableFoodIds && item.applicableFoodIds.length > 0) || item.offerScope === 'food'
+                                    ? 'food'
+                                    : (item.applicableRestaurantIds && item.applicableRestaurantIds.length > 0) || item.offerScope === 'restaurant'
+                                    ? 'restaurant'
+                                    : 'all'
+                                );
+                              }}
+                              className="text-[11px] px-2.5 py-1.5 rounded-xl font-bold bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:border-orange-500 cursor-pointer inline-flex items-center gap-1"
+                            >
+                              <Edit className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => toggleCouponActive(item.code)}
@@ -6231,18 +6232,20 @@ export default function AdminPanel({
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingBanner(b);
-                            setIsAddingBanner(false);
-                            setBannerForm({ ...b });
-                          }}
-                          className="p-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-lg transition cursor-pointer"
-                          title="Edit this promo banner"
-                        >
-                          <Edit className="w-4 h-4" />
-                        </button>
+                        {canSuperAdminEdit && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingBanner(b);
+                              setIsAddingBanner(false);
+                              setBannerForm({ ...b });
+                            }}
+                            className="p-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-lg transition cursor-pointer"
+                            title="Edit this promo banner"
+                          >
+                            <Edit className="w-4 h-4" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => enableBanner(b.id, !b.enabled)}

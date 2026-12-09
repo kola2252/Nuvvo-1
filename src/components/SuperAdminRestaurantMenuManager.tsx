@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { FoodCategoryConfig, FoodItem, Restaurant, VegIndicator } from '../types';
-import { isAdminRole, hasActiveAdminJwtSession } from '../config/authConfig';
+import { isAdminRole, hasActiveAdminJwtSession, isStrictSuperAdminRole, hasStrictSuperAdminJwtSession } from '../config/authConfig';
 import { compressAndDedupeImageFile } from '../utils/imageUploadSafe';
 import { getDefaultCategoryImage } from '../data/defaultCategoryImages';
 import {
@@ -80,7 +80,7 @@ function DietaryBadge({ type }: { type: 'veg' | 'egg' | 'non-veg' | string | und
   );
 }
 
-export default function SuperAdminRestaurantMenuManager() {
+export default function SuperAdminRestaurantMenuManager({ allowEdit = false }: { allowEdit?: boolean } = {}) {
   const {
     user,
     isAdmin,
@@ -109,6 +109,9 @@ export default function SuperAdminRestaurantMenuManager() {
 
   const canManage = Boolean(
     ((isAdmin || isSuperAdmin) && isAdminRole(user?.role)) || hasActiveAdminJwtSession()
+  );
+  const canSuperAdminEdit = Boolean(
+    allowEdit && ((isSuperAdmin && isStrictSuperAdminRole(user?.role)) || hasStrictSuperAdminJwtSession())
   );
 
   const [selectedRestaurantId, setSelectedRestaurantId] = useState<string | null>(null);
@@ -336,6 +339,7 @@ export default function SuperAdminRestaurantMenuManager() {
   };
 
   const openEditRestaurant = (rest: Restaurant) => {
+    if (!canSuperAdminEdit) return;
     setEditingRestId(rest.id);
     setRestForm({
       name: rest.name || '',
@@ -504,6 +508,7 @@ export default function SuperAdminRestaurantMenuManager() {
   };
 
   const openEditDish = (dish: FoodItem) => {
+    if (!canSuperAdminEdit) return;
     setEditingDishId(dish.id);
     setDishForm({
       name: dish.name || '',
@@ -1053,6 +1058,7 @@ export default function SuperAdminRestaurantMenuManager() {
   };
 
   const openEditCategory = (cat: FoodCategoryConfig) => {
+    if (!canSuperAdminEdit) return;
     setEditingCategoryId(cat.id);
     setCategoryForm({
       name: cat.name || '',
@@ -1775,7 +1781,7 @@ export default function SuperAdminRestaurantMenuManager() {
                       Restaurant Name &amp; Selection *
                     </label>
                     <div className="flex items-center gap-2">
-                      {multiTargetRestId !== '__new__' && activeMultiRest && (
+                      {canSuperAdminEdit && multiTargetRestId !== '__new__' && activeMultiRest && (
                         <button
                           type="button"
                           onClick={() => {
@@ -2383,14 +2389,16 @@ export default function SuperAdminRestaurantMenuManager() {
                       </div>
 
                       <div className="flex flex-col gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => openEditCategory(cat)}
-                          className="p-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:border-orange-500 cursor-pointer"
-                          title="Edit category"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
+                        {canSuperAdminEdit && (
+                          <button
+                            type="button"
+                            onClick={() => openEditCategory(cat)}
+                            className="p-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:border-orange-500 cursor-pointer"
+                            title="Edit category"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {!isAll && (
                           <button
                             type="button"
@@ -2592,16 +2600,18 @@ export default function SuperAdminRestaurantMenuManager() {
                         <span>Manage Food Items ({dishCount})</span>
                       </button>
 
-                      <div className="grid grid-cols-3 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditRestaurant(rest)}
-                          data-testid={`edit-rest-btn-${rest.id}`}
-                          className="py-1.5 px-2 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-[11px] font-bold text-zinc-700 dark:text-zinc-200 hover:border-orange-500 inline-flex items-center justify-center gap-1 cursor-pointer"
-                        >
-                          <Edit3 className="w-3 h-3 text-orange-500" />
-                          <span>Edit</span>
-                        </button>
+                      <div className={`grid ${canSuperAdminEdit ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5`}>
+                        {canSuperAdminEdit && (
+                          <button
+                            type="button"
+                            onClick={() => openEditRestaurant(rest)}
+                            data-testid={`edit-rest-btn-${rest.id}`}
+                            className="py-1.5 px-2 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-[11px] font-bold text-zinc-700 dark:text-zinc-200 hover:border-orange-500 inline-flex items-center justify-center gap-1 cursor-pointer"
+                          >
+                            <Edit3 className="w-3 h-3 text-orange-500" />
+                            <span>Edit</span>
+                          </button>
+                        )}
 
                         <button
                           type="button"
@@ -2677,14 +2687,16 @@ export default function SuperAdminRestaurantMenuManager() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
-              <button
-                type="button"
-                onClick={() => openEditRestaurant(selectedRestaurant)}
-                className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 text-zinc-800 dark:text-zinc-100 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Edit3 className="w-3.5 h-3.5 text-orange-500" />
-                <span>Edit Restaurant</span>
-              </button>
+              {canSuperAdminEdit && (
+                <button
+                  type="button"
+                  onClick={() => openEditRestaurant(selectedRestaurant)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 text-zinc-800 dark:text-zinc-100 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5 text-orange-500" />
+                  <span>Edit Restaurant</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -3552,14 +3564,16 @@ export default function SuperAdminRestaurantMenuManager() {
                       </button>
 
                       <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openEditDish(dish)}
-                          className="p-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:border-orange-500 hover:text-orange-600 cursor-pointer"
-                          title="Edit food item"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
+                        {canSuperAdminEdit && (
+                          <button
+                            type="button"
+                            onClick={() => openEditDish(dish)}
+                            className="p-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:border-orange-500 hover:text-orange-600 cursor-pointer"
+                            title="Edit food item"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleDeleteDish(dish)}

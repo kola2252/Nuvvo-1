@@ -18,8 +18,7 @@ import {
 } from 'lucide-react';
 import { Address, SavedCard, SavedUPI } from '../types';
 import OrderHistory from './OrderHistory';
-import AdminCatalogManager from './AdminCatalogManager';
-import { isAdminRole, isSuperAdminRole, isAuthorizedAdminPhone, hasActiveAdminJwtSession, hasActiveSuperAdminJwtSession } from '../config/authConfig';
+import { isAdminRole, isStrictSuperAdminRole, isAuthorizedAdminPhone, hasActiveAdminJwtSession, hasStrictSuperAdminJwtSession } from '../config/authConfig';
 import { getActiveAuthToken } from '../utils/supabase/client';
 import { isCouponCurrentlyValid } from '../utils/offers';
 import { getUserScopedItem, setUserScopedItem } from '../utils/userScopedStorage';
@@ -40,6 +39,7 @@ import {
 
 type AccountSubView =
   | null
+  | 'profile'
   | 'wallet'
   | 'coupons'
   | 'rewards'
@@ -85,12 +85,13 @@ export default function AccountScreen() {
     appliedCoupon,
     favoriteFoods,
     favoriteRestaurants,
+    setRequestedAdminTab,
   } = useApp();
 
   // Role-based authorization verified securely via server-signed JWT
   const isAuthorizedPhone = isAuthorizedAdminPhone(user?.phone);
   const isAuthorizedAdmin = isAuthorizedPhone || ((isAdmin || isAdminRole(user?.role)) && isAuthorizedPhone);
-  const isSuperAdminCell = isSuperAdminRole(user?.role) || hasActiveSuperAdminJwtSession();
+  const isSuperAdminCell = isStrictSuperAdminRole(user?.role) || hasStrictSuperAdminJwtSession();
   const isCustomerAccount = !user?.role || user.role === 'Customer';
 
   const [activeSection, setActiveSection] = useState<AccountSubView>(null);
@@ -1118,6 +1119,7 @@ Thank you for dining with Nuvvo Gourmet!`;
         setProfileSavedSuccess(false);
       }, 4000);
       setIsEditingInfo(false);
+      openSection(null);
     };
 
     requestAdminSaveConfirmation({
@@ -1363,6 +1365,8 @@ Thank you for dining with Nuvvo Gourmet!`;
           <h2 className="text-lg sm:text-xl font-black text-zinc-900 dark:text-zinc-50 tracking-tight ml-1 truncate">
             {activeSection === null
               ? 'Your Account'
+              : activeSection === 'profile'
+              ? 'Profile & Contact Details'
               : activeSection === 'wallet'
               ? 'Nuvvo Wallet'
               : activeSection === 'coupons'
@@ -1449,15 +1453,6 @@ Thank you for dining with Nuvvo Gourmet!`;
             <h3 className="text-xs font-black text-zinc-950 dark:text-zinc-50 uppercase tracking-widest flex items-center gap-1.5">
               <User className="w-3.5 h-3.5 text-orange-500" /> Customer Profile Details (ప్రొఫైల్ వివరాలు)
             </h3>
-            {!isEditingInfo && (
-              <button 
-                type="button" 
-                onClick={() => setIsEditingInfo(true)}
-                className="text-[10px] font-extrabold text-orange-600 dark:text-orange-400 hover:underline flex items-center gap-1 cursor-pointer"
-              >
-                <Edit className="w-2.5 h-2.5" /> Edit Details
-              </button>
-            )}
           </div>
 
           <div className="bg-white dark:bg-zinc-900 border rounded-3xl p-5 shadow-sm space-y-4 relative overflow-hidden">
@@ -1513,16 +1508,6 @@ Thank you for dining with Nuvvo Gourmet!`;
                   <h3 className="font-extrabold text-zinc-900 dark:text-zinc-50 leading-tight text-base truncate">
                     {user?.name || 'Incomplete Profile'}
                   </h3>
-                  {!isEditingInfo && (
-                    <button
-                      type="button"
-                      onClick={() => setIsEditingInfo(true)}
-                      className="px-2.5 py-1 text-[10px] font-black text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/40 hover:bg-orange-100 dark:hover:bg-orange-900/50 rounded-xl flex items-center gap-1 transition cursor-pointer active:scale-95 shrink-0 border border-orange-200/50 dark:border-orange-900/40"
-                      title="Change Name or Email"
-                    >
-                      <Edit className="w-3 h-3" /> Edit
-                    </button>
-                  )}
                 </div>
                 <p className="text-[10px] text-zinc-400 font-mono font-bold mt-1 tracking-tight">
                   {user?.username ? `@${user.username} • ` : ''}MOBILE: {isAuthorizedAdmin ? (user?.phone || 'Protected (Server-Verified)') : `+91 ${user?.phone || 'Not Set'}`}
@@ -1553,7 +1538,11 @@ Thank you for dining with Nuvvo Gourmet!`;
                     </div>
                     <button
                       type="button"
-                      onClick={() => setCurrentPage('admin')}
+                      onClick={() => {
+                        try { localStorage.setItem('nuvvo_admin_target_tab', 'settings'); } catch {}
+                        setRequestedAdminTab('settings');
+                        setCurrentPage('admin');
+                      }}
                       className="px-3 py-1 bg-red-600 hover:bg-red-700 text-white font-black text-[10.5px] rounded-lg shadow-xs transition active:scale-95 cursor-pointer shrink-0 flex items-center gap-1"
                     >
                       <Settings className="w-3 h-3" /> Admin Settings
@@ -1563,227 +1552,6 @@ Thank you for dining with Nuvvo Gourmet!`;
               </div>
             </div>
 
-            {isEditingInfo ? (
-              <form onSubmit={handleUpdateProfile} className="space-y-4 pt-3 border-t dark:border-zinc-800 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-black text-zinc-900 dark:text-zinc-100 uppercase tracking-tight flex items-center gap-1.5">
-                    <Edit className="w-3.5 h-3.5 text-orange-500" /> Edit Profile Details
-                  </span>
-                  <span className="text-[9px] text-zinc-400 font-medium">Saved securely to Supabase</span>
-                </div>
-
-                {profileSaveError && (
-                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-semibold flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{profileSaveError}</span>
-                  </div>
-                )}
-
-                {/* USERNAME (READ-ONLY HANDLE FOR CUSTOMERS) */}
-                {user?.username && (
-                  <div>
-                    <label className="block text-[10px] uppercase font-black text-zinc-400 dark:text-zinc-500 mb-1 tracking-wider">
-                      Unique Username Handle
-                    </label>
-                    <input
-                      type="text"
-                      value={`@${user.username}`}
-                      readOnly
-                      className="w-full bg-slate-100 dark:bg-zinc-800/80 text-zinc-700 dark:text-zinc-300 px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 font-mono font-bold focus:outline-none cursor-not-allowed"
-                    />
-                  </div>
-                )}
-
-                {/* NAME FIELD */}
-                <div>
-                  <div className="flex justify-between items-center mb-1">
-                    <label className="text-[10px] uppercase font-black text-zinc-600 dark:text-zinc-300 tracking-wider flex items-center gap-1">
-                      <User className="w-3 h-3 text-orange-500" /> Full Name (కస్టమర్ పేరు)
-                    </label>
-                    <span className="text-[9px] text-orange-500 font-bold">Required</span>
-                  </div>
-                  <input 
-                    type="text" 
-                    value={profileName} 
-                    onChange={e => setProfileName(e.target.value)} 
-                    required
-                    className="w-full bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 p-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 font-extrabold focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 text-sm"
-                    placeholder="Enter full name"
-                  />
-                  <p className="text-[9.5px] text-zinc-400 dark:text-zinc-500 mt-1">This name will appear on all delivery labels and restaurant orders.</p>
-                </div>
-
-                {/* EMAIL FIELD */}
-                <div>
-                  <div className="flex justify-between items-center mb-1">
-                    <label className="text-[10px] uppercase font-black text-zinc-600 dark:text-zinc-300 tracking-wider flex items-center gap-1">
-                      <Mail className="w-3 h-3 text-orange-500" /> Account Email (ఈమెయిల్ అడ్రస్)
-                    </label>
-                    <span className="text-[9px] text-zinc-400 font-bold">
-                      {isCustomerAccount ? 'Supabase Login Identity' : 'Contact Email'}
-                    </span>
-                  </div>
-                  <input 
-                    type="email" 
-                    value={profileEmail} 
-                    readOnly={isCustomerAccount}
-                    onChange={e => { if (!isCustomerAccount) setProfileEmail(e.target.value); }} 
-                    className={`w-full p-2.5 rounded-xl border font-bold text-sm focus:outline-none ${
-                      isCustomerAccount
-                        ? 'bg-slate-100 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-400 border-slate-200 dark:border-zinc-700 cursor-not-allowed'
-                        : 'bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border-slate-200 dark:border-zinc-700 focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500'
-                    }`}
-                    placeholder="name@example.com"
-                  />
-                  <p className="text-[9.5px] text-zinc-400 dark:text-zinc-500 mt-1">
-                    {isCustomerAccount
-                      ? 'Your email is linked to your verified Supabase Auth account.'
-                      : 'Order confirmations, digital food receipts, and invoices are saved to this email.'}
-                  </p>
-                </div>
-
-                {/* PHONE NUMBER */}
-                <div>
-                  <label className="block text-[10px] uppercase font-black text-zinc-600 dark:text-zinc-300 mb-1 tracking-wider">
-                    Mobile Number
-                  </label>
-                  <div className={`relative ${!isCustomerAccount ? 'opacity-80' : ''}`}>
-                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 font-bold font-mono">+91</span>
-                    <input 
-                      type="tel" 
-                      maxLength={10}
-                      value={profilePhone} 
-                      readOnly={!isCustomerAccount}
-                      onChange={e => {
-                        if (isCustomerAccount) {
-                          setProfilePhone(e.target.value.replace(/\D/g, ''));
-                        }
-                      }}
-                      className={`w-full pl-11 pr-2.5 py-2.5 rounded-xl border font-mono font-bold focus:outline-none ${
-                        isCustomerAccount
-                          ? 'bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border-slate-200 dark:border-zinc-700 focus:border-orange-500'
-                          : 'bg-slate-100 dark:bg-zinc-800/80 text-zinc-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 cursor-not-allowed'
-                      }`}
-                      placeholder="10-digit mobile number"
-                    />
-                  </div>
-                  {!isCustomerAccount && (
-                    <p className="text-[9px] text-zinc-400 mt-0.5 font-mono">Partner/Admin mobile login ID cannot be changed here.</p>
-                  )}
-                </div>
-
-                {/* LOCATION / AREA */}
-                <div>
-                  <label className="block text-[10px] uppercase font-black text-zinc-600 dark:text-zinc-300 mb-1 tracking-wider flex items-center gap-1">
-                    <MapPin className="w-3 h-3 text-orange-500" /> Location / Area
-                  </label>
-                  <input
-                    type="text"
-                    value={profileLocation}
-                    onChange={e => setProfileLocation(e.target.value)}
-                    placeholder="e.g. Chirala Central Hub, Kothapet Road"
-                    className="w-full bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 p-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 font-bold focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 text-xs"
-                  />
-                </div>
-
-                {/* WHATSAPP NUMBER & EXPLICIT OPT-IN CONSENT */}
-                <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/40 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-[10px] uppercase font-black text-emerald-800 dark:text-emerald-300 tracking-wider flex items-center gap-1">
-                      <MessageSquare className="w-3 h-3" /> WhatsApp Notification Number
-                    </label>
-                    {profilePhone && (
-                      <button
-                        type="button"
-                        onClick={() => setProfileWhatsapp(profilePhone.replace(/\D/g, '').slice(-10))}
-                        className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                      >
-                        Use Registered Phone
-                      </button>
-                    )}
-                  </div>
-                  <div className="relative">
-                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 font-bold font-mono">+91</span>
-                    <input
-                      type="tel"
-                      maxLength={10}
-                      value={profileWhatsapp}
-                      onChange={e => setProfileWhatsapp(e.target.value.replace(/\D/g, ''))}
-                      placeholder="10-digit WhatsApp mobile number"
-                      className="w-full bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 pl-11 pr-2.5 py-2 rounded-xl border border-emerald-200 dark:border-zinc-700 font-mono font-bold focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                  <label className="flex items-start gap-2 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={profileWhatsappOptIn}
-                      onChange={e => setProfileWhatsappOptIn(e.target.checked)}
-                      className="mt-0.5 w-4 h-4 accent-emerald-600 rounded cursor-pointer shrink-0"
-                    />
-                    <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 leading-snug">
-                      Receive automatic Nuvvo order confirmations and delivery updates on WhatsApp (Explicit Opt-In Consent)
-                    </span>
-                  </label>
-                </div>
-
-                {/* PRIMARY DELIVERY PIN SUBSECTION */}
-                <div className="pt-2.5 border-t border-dashed border-slate-200 dark:border-zinc-800 space-y-2">
-                  <span className="block text-[9.5px] uppercase font-black text-orange-500 tracking-wider">
-                    Primary Delivery Address
-                  </span>
-                  
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="col-span-2">
-                      <label className="block text-[8.5px] font-bold text-zinc-400 dark:text-zinc-500 uppercase mb-0.5">Flat / House No / Floor</label>
-                      <input 
-                        type="text" 
-                        value={profileFlatNo} 
-                        onChange={e => setProfileFlatNo(e.target.value)} 
-                        className="w-full bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 p-2 rounded-lg border border-slate-250/60 dark:border-zinc-700 font-bold"
-                        placeholder="e.g. Flat 301, Tulip Block"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[8.5px] font-bold text-zinc-400 dark:text-zinc-500 uppercase mb-0.5">Area / Street Name</label>
-                      <input 
-                        type="text" 
-                        value={profileArea} 
-                        onChange={e => setProfileArea(e.target.value)} 
-                        className="w-full bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 p-2 rounded-lg border border-slate-250/60 dark:border-zinc-700 font-bold"
-                        placeholder="e.g. Kothapet Road"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[8.5px] font-bold text-zinc-400 dark:text-zinc-500 uppercase mb-0.5">City</label>
-                      <input 
-                        type="text" 
-                        value={profileCity} 
-                        onChange={e => setProfileCity(e.target.value)} 
-                        className="w-full bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 p-2 rounded-lg border border-slate-250/60 dark:border-zinc-700 font-bold"
-                        placeholder="e.g. Chirala"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex gap-2 justify-end pt-2 border-t dark:border-zinc-800">
-                  <button 
-                    type="button" 
-                    onClick={() => { setIsEditingInfo(false); setProfileSaveError(''); }}
-                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-750 text-zinc-650 dark:text-zinc-300 rounded-xl font-black uppercase text-[10px] tracking-wider transition cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button 
-                    type="submit"
-                    disabled={isSavingProfile}
-                    className={`px-5 py-2.5 ${currentTheme.bgClass} hover:opacity-90 disabled:opacity-60 text-white rounded-xl font-black uppercase text-[10px] tracking-wider transition cursor-pointer shadow-md flex items-center gap-1.5 active:scale-95`}
-                  >
-                    <Check className="w-3.5 h-3.5" /> {isSavingProfile ? 'Saving...' : 'Save Details (వివరాలు సేవ్ చేయండి)'}
-                  </button>
-                </div>
-              </form>
-            ) : (
               <div className="pt-3 border-t dark:border-zinc-800 text-xs space-y-2.5">
                 <div className="space-y-2">
                   {/* NAME & USERNAME ROW */}
@@ -1806,13 +1574,6 @@ Thank you for dining with Nuvvo Gourmet!`;
                         </strong>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsEditingInfo(true)}
-                      className="text-[10px] text-orange-600 dark:text-orange-400 font-extrabold hover:underline cursor-pointer flex items-center gap-1 bg-orange-50 dark:bg-orange-950/40 px-2 py-1 rounded-lg shrink-0"
-                    >
-                      <Edit className="w-2.5 h-2.5" /> Edit Profile
-                    </button>
                   </div>
 
                   {/* EMAIL ROW WITH HONEST SUPABASE AUTH VERIFICATION STATUS */}
@@ -1907,13 +1668,6 @@ Thank you for dining with Nuvvo Gourmet!`;
                       }`}>
                         {user?.whatsappOptIn && user?.whatsappNumber ? 'Opted In' : 'Not Opted In'}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setIsEditingInfo(true)}
-                        className="text-[10px] text-emerald-600 dark:text-emerald-400 font-extrabold hover:underline cursor-pointer"
-                      >
-                        Manage
-                      </button>
                     </div>
                   </div>
 
@@ -1939,15 +1693,8 @@ Thank you for dining with Nuvvo Gourmet!`;
                       ? `Member since ${new Date(user.createdAt).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}`
                       : 'Nuvvo Member'}
                   </p>
-                  <button 
-                    onClick={() => setIsEditingInfo(true)}
-                    className={`${currentTheme.textClass} font-extrabold text-[11px] focus:outline-none hover:underline cursor-pointer flex items-center gap-1`}
-                  >
-                    <Edit className="w-3 h-3" /> Edit All Profile Details
-                  </button>
                 </div>
               </div>
-            )}
           </div>
         </div>
 
@@ -2052,6 +1799,33 @@ Thank you for dining with Nuvvo Gourmet!`;
                   Your Preferences
                 </h3>
                 <div className="bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 rounded-3xl overflow-hidden divide-y divide-slate-100 dark:divide-zinc-800 shadow-2xs">
+                  {/* Profile & Contact Details (Moved cleanly inside Settings) */}
+                  <button
+                    type="button"
+                    data-testid="account-row-profile"
+                    onClick={() => {
+                      setProfileSaveError('');
+                      setIsEditingInfo(true);
+                      openSection('profile');
+                    }}
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 flex items-center justify-center shrink-0">
+                        <User className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-extrabold text-zinc-900 dark:text-zinc-100">
+                          Profile &amp; Contact Details
+                        </p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                          Update name, area, WhatsApp alerts &amp; primary delivery address
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                  </button>
+
                   {/* Veg Mode */}
                   <div className="px-4 py-3.5 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
@@ -2621,6 +2395,224 @@ Thank you for dining with Nuvvo Gourmet!`;
         })()}
 
         </>
+        )}
+
+        {/* FOCUSED SUB-VIEW: PROFILE & CONTACT DETAILS (Inside Settings) */}
+        {activeSection === 'profile' && (
+          <div data-testid="account-profile-edit-panel" className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-xs space-y-4">
+            <form onSubmit={handleUpdateProfile} className="space-y-4 text-xs">
+              <div className="flex items-center justify-between pb-2 border-b dark:border-zinc-800">
+                <span className="text-xs font-black text-zinc-900 dark:text-zinc-100 uppercase tracking-tight flex items-center gap-1.5">
+                  <Edit className="w-3.5 h-3.5 text-orange-500" /> Profile &amp; Contact Details
+                </span>
+                <span className="text-[9px] text-zinc-400 font-medium">Saved securely to Supabase</span>
+              </div>
+
+              {profileSaveError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{profileSaveError}</span>
+                </div>
+              )}
+
+              {user?.username && (
+                <div>
+                  <label className="block text-[10px] uppercase font-black text-zinc-400 dark:text-zinc-500 mb-1 tracking-wider">
+                    Unique Username Handle
+                  </label>
+                  <input
+                    type="text"
+                    value={`@${user.username}`}
+                    readOnly
+                    className="w-full bg-slate-100 dark:bg-zinc-800/80 text-zinc-700 dark:text-zinc-300 px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 font-mono font-bold focus:outline-none cursor-not-allowed"
+                  />
+                </div>
+              )}
+
+              <div>
+                <div className="flex justify-between items-center mb-1">
+                  <label className="text-[10px] uppercase font-black text-zinc-600 dark:text-zinc-300 tracking-wider flex items-center gap-1">
+                    <User className="w-3 h-3 text-orange-500" /> Full Name (కస్టమర్ పేరు)
+                  </label>
+                  <span className="text-[9px] text-orange-500 font-bold">Required</span>
+                </div>
+                <input 
+                  type="text" 
+                  value={profileName} 
+                  onChange={e => setProfileName(e.target.value)} 
+                  required
+                  className="w-full bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 p-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 font-extrabold focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 text-sm"
+                  placeholder="Enter full name"
+                />
+                <p className="text-[9.5px] text-zinc-400 dark:text-zinc-500 mt-1">This name will appear on all delivery labels and restaurant orders.</p>
+              </div>
+
+              <div>
+                <div className="flex justify-between items-center mb-1">
+                  <label className="text-[10px] uppercase font-black text-zinc-600 dark:text-zinc-300 tracking-wider flex items-center gap-1">
+                    <Mail className="w-3 h-3 text-orange-500" /> Account Email (ఈమెయిల్ అడ్రస్)
+                  </label>
+                  <span className="text-[9px] text-zinc-400 font-bold">
+                    {isCustomerAccount ? 'Supabase Login Identity' : 'Contact Email'}
+                  </span>
+                </div>
+                <input 
+                  type="email" 
+                  value={profileEmail} 
+                  readOnly={isCustomerAccount}
+                  onChange={e => { if (!isCustomerAccount) setProfileEmail(e.target.value); }} 
+                  className={`w-full p-2.5 rounded-xl border font-bold text-sm focus:outline-none ${
+                    isCustomerAccount
+                      ? 'bg-slate-100 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-400 border-slate-200 dark:border-zinc-700 cursor-not-allowed'
+                      : 'bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border-slate-200 dark:border-zinc-700 focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500'
+                  }`}
+                  placeholder="name@example.com"
+                />
+                <p className="text-[9.5px] text-zinc-400 dark:text-zinc-500 mt-1">
+                  {isCustomerAccount
+                    ? 'Your email is linked to your verified Supabase Auth account.'
+                    : 'Order confirmations, digital food receipts, and invoices are saved to this email.'}
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-[10px] uppercase font-black text-zinc-600 dark:text-zinc-300 mb-1 tracking-wider">
+                  Mobile Number
+                </label>
+                <div className={`relative ${!isCustomerAccount ? 'opacity-80' : ''}`}>
+                  <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 font-bold font-mono">+91</span>
+                  <input 
+                    type="tel" 
+                    maxLength={10}
+                    value={profilePhone} 
+                    readOnly={!isCustomerAccount}
+                    onChange={e => {
+                      if (isCustomerAccount) {
+                        setProfilePhone(e.target.value.replace(/\D/g, ''));
+                      }
+                    }}
+                    className={`w-full pl-11 pr-2.5 py-2.5 rounded-xl border font-mono font-bold focus:outline-none ${
+                      isCustomerAccount
+                        ? 'bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border-slate-200 dark:border-zinc-700 focus:border-orange-500'
+                        : 'bg-slate-100 dark:bg-zinc-800/80 text-zinc-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 cursor-not-allowed'
+                    }`}
+                    placeholder="10-digit mobile number"
+                  />
+                </div>
+                {!isCustomerAccount && (
+                  <p className="text-[9px] text-zinc-400 mt-0.5 font-mono">Partner/Admin mobile login ID cannot be changed here.</p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-[10px] uppercase font-black text-zinc-600 dark:text-zinc-300 mb-1 tracking-wider flex items-center gap-1">
+                  <MapPin className="w-3 h-3 text-orange-500" /> Location / Area
+                </label>
+                <input
+                  type="text"
+                  value={profileLocation}
+                  onChange={e => setProfileLocation(e.target.value)}
+                  placeholder="e.g. Chirala Central Hub, Kothapet Road"
+                  className="w-full bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 p-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 font-bold focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 text-xs"
+                />
+              </div>
+
+              <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/40 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[10px] uppercase font-black text-emerald-800 dark:text-emerald-300 tracking-wider flex items-center gap-1">
+                    <MessageSquare className="w-3 h-3" /> WhatsApp Notification Number
+                  </label>
+                  {profilePhone && (
+                    <button
+                      type="button"
+                      onClick={() => setProfileWhatsapp(profilePhone.replace(/\D/g, '').slice(-10))}
+                      className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                    >
+                      Use Registered Phone
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 font-bold font-mono">+91</span>
+                  <input
+                    type="tel"
+                    maxLength={10}
+                    value={profileWhatsapp}
+                    onChange={e => setProfileWhatsapp(e.target.value.replace(/\D/g, ''))}
+                    placeholder="10-digit WhatsApp mobile number"
+                    className="w-full bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 pl-11 pr-2.5 py-2 rounded-xl border border-emerald-200 dark:border-zinc-700 font-mono font-bold focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <label className="flex items-start gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={profileWhatsappOptIn}
+                    onChange={e => setProfileWhatsappOptIn(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-emerald-600 rounded cursor-pointer shrink-0"
+                  />
+                  <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 leading-snug">
+                    Receive automatic Nuvvo order confirmations and delivery updates on WhatsApp (Explicit Opt-In Consent)
+                  </span>
+                </label>
+              </div>
+
+              <div className="pt-2.5 border-t border-dashed border-slate-200 dark:border-zinc-800 space-y-2">
+                <span className="block text-[9.5px] uppercase font-black text-orange-500 tracking-wider">
+                  Primary Delivery Address
+                </span>
+                
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="col-span-2">
+                    <label className="block text-[8.5px] font-bold text-zinc-400 dark:text-zinc-500 uppercase mb-0.5">Flat / House No / Floor</label>
+                    <input 
+                      type="text" 
+                      value={profileFlatNo} 
+                      onChange={e => setProfileFlatNo(e.target.value)} 
+                      className="w-full bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 p-2 rounded-lg border border-slate-250/60 dark:border-zinc-700 font-bold"
+                      placeholder="e.g. Flat 301, Tulip Block"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[8.5px] font-bold text-zinc-400 dark:text-zinc-500 uppercase mb-0.5">Area / Street Name</label>
+                    <input 
+                      type="text" 
+                      value={profileArea} 
+                      onChange={e => setProfileArea(e.target.value)} 
+                      className="w-full bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 p-2 rounded-lg border border-slate-250/60 dark:border-zinc-700 font-bold"
+                      placeholder="e.g. Kothapet Road"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[8.5px] font-bold text-zinc-400 dark:text-zinc-500 uppercase mb-0.5">City</label>
+                    <input 
+                      type="text" 
+                      value={profileCity} 
+                      onChange={e => setProfileCity(e.target.value)} 
+                      className="w-full bg-slate-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 p-2 rounded-lg border border-slate-250/60 dark:border-zinc-700 font-bold"
+                      placeholder="e.g. Chirala"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex gap-2 justify-end pt-2 border-t dark:border-zinc-800">
+                <button 
+                  type="button" 
+                  onClick={() => { setIsEditingInfo(false); setProfileSaveError(''); openSection(null); }}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-750 text-zinc-650 dark:text-zinc-300 rounded-xl font-black uppercase text-[10px] tracking-wider transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button 
+                  type="submit"
+                  disabled={isSavingProfile}
+                  className={`px-5 py-2.5 ${currentTheme.bgClass} hover:opacity-90 disabled:opacity-60 text-white rounded-xl font-black uppercase text-[10px] tracking-wider transition cursor-pointer shadow-md flex items-center gap-1.5 active:scale-95`}
+                >
+                  <Check className="w-3.5 h-3.5" /> {isSavingProfile ? 'Saving...' : 'Save Details (వివరాలు సేవ్ చేయండి)'}
+                </button>
+              </div>
+            </form>
+          </div>
         )}
 
         {/* FOCUSED SUB-VIEW: AVAILABLE COUPONS */}
@@ -4628,11 +4620,6 @@ Thank you for dining with Nuvvo Gourmet!`;
               <span>Open Admin Dashboard</span>
             </button>
           </div>
-        )}
-
-        {/* RESTAURANT & MENU MANAGEMENT (ADMIN ONLY) */}
-        {isSuperAdminCell && (
-          <AdminCatalogManager />
         )}
 
         {/* DELIVERY BOYS HUB & MERCHANT ONBOARDING */}

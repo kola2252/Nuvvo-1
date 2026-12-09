@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { lazy, Suspense, useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   ShieldCheck,
@@ -14,13 +14,21 @@ import {
   Search,
   AlertCircle,
   CheckCircle2,
-  X
+  X,
+  Edit3
 } from 'lucide-react';
-import { isSuperAdminRole, hasActiveSuperAdminJwtSession } from '../config/authConfig';
+import {
+  isSuperAdminRole,
+  hasActiveSuperAdminJwtSession,
+  isStrictSuperAdminRole,
+  hasStrictSuperAdminJwtSession
+} from '../config/authConfig';
 import LazyImage from './LazyImage';
 import NuvvoSmartCustomizer from './NuvvoSmartCustomizer';
 import { FoodItem, Restaurant } from '../types';
 import { tAdmin } from '../utils/translations';
+
+const SuperAdminRestaurantMenuManager = lazy(() => import('./SuperAdminRestaurantMenuManager'));
 
 function AdminSettings() {
   const {
@@ -36,11 +44,16 @@ function AdminSettings() {
 
   const [catalogScope, setCatalogScope] = useState<'dishes' | 'restaurants'>('dishes');
   const [searchTerm, setSearchTerm] = useState('');
+  const [showCatalogEditor, setShowCatalogEditor] = useState(false);
   const [statusFeedback, setStatusFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const canSuperAdminDelete = Boolean(
     (isSuperAdmin && isSuperAdminRole(user?.role)) ||
     hasActiveSuperAdminJwtSession()
+  );
+  const canStrictSuperAdminEdit = Boolean(
+    (isSuperAdmin && isStrictSuperAdminRole(user?.role)) ||
+    hasStrictSuperAdminJwtSession()
   );
 
   const filteredDishes = useMemo(() => {
@@ -133,6 +146,57 @@ function AdminSettings() {
   return (
     <div className="space-y-6">
     <NuvvoSmartCustomizer />
+
+    {canStrictSuperAdminEdit && (
+      <section
+        id="admin-settings-superadmin-editor"
+        className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-orange-500/10 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
+              <Edit3 className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h4 className="text-sm font-black text-zinc-900 dark:text-zinc-50">
+                  Super Admin Restaurant, Category &amp; Dish Editor
+                </h4>
+                <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300">
+                  Super Admin Only
+                </span>
+              </div>
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Edit restaurant profiles, categories, dishes, pricing, and images securely inside Settings.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            data-testid="admin-settings-toggle-editor-btn"
+            onClick={() => setShowCatalogEditor((prev) => !prev)}
+            className={`px-4 py-2 rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition shrink-0 ${
+              showCatalogEditor
+                ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
+                : 'bg-orange-600 hover:bg-orange-700 text-white shadow-xs'
+            }`}
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+            <span>{showCatalogEditor ? 'Close Editor' : 'Open Editor'}</span>
+          </button>
+        </div>
+
+        {showCatalogEditor && (
+          <div className="pt-2 border-t border-slate-100 dark:border-zinc-800">
+            <Suspense fallback={<div className="p-6 text-center text-xs font-bold text-zinc-400">Loading Super Admin Editor...</div>}>
+              <SuperAdminRestaurantMenuManager allowEdit />
+            </Suspense>
+          </div>
+        )}
+      </section>
+    )}
+
     <section
       id="admin-settings-governance"
       className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl p-5 shadow-sm space-y-4"
