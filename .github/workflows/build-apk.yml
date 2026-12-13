@@ -6,6 +6,15 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      version_code:
+        description: 'Android versionCode (must be strictly higher than previous release, default 3)'
+        required: false
+        default: '3'
+      version_name:
+        description: 'Android versionName (default 1.2)'
+        required: false
+        default: '1.2'
 
 jobs:
   build-apk:
@@ -44,21 +53,46 @@ jobs:
         run: |
           npx cap sync android
 
-      - name: Build Debug APK with Gradle
+      - name: Validate Original Signing Keystore Secret
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "ERROR: Original signing secrets are missing (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
+            echo "Refusing to generate a replacement/ephemeral debug key because that breaks in-place updates for existing installed Nuvvo APKs."
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/nuvvo-original.keystore
+
+      - name: Build Signed Release APK with Gradle
+        env:
+          ANDROID_KEYSTORE_PATH: app/nuvvo-original.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_VERSION_CODE: ${{ github.event.inputs.version_code || '3' }}
+          ANDROID_VERSION_NAME: ${{ github.event.inputs.version_name || '1.2' }}
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleRelease --stacktrace
+
+      - name: Cleanup Decoded Keystore
+        if: always()
+        run: rm -f android/app/nuvvo-original.keystore
 
       - name: Locate Generated APK
         run: |
           mkdir -p output
-          find android/app/build/outputs/apk/ -name "*.apk" -exec cp {} output/Nuvvo-Android-Debug.apk \;
+          find android/app/build/outputs/apk/release/ -name "*.apk" -exec cp {} output/Nuvvo-Android-Release.apk \;
           ls -lah output/
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Nuvvo-Android-Debug-APK
-          path: output/Nuvvo-Android-Debug.apk
+          name: Nuvvo-Android-Release-APK
+          path: output/Nuvvo-Android-Release.apk
           retention-days: 30

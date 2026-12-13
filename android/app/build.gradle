@@ -1,5 +1,34 @@
 apply plugin: 'com.android.application'
 
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { stream ->
+        keystoreProperties.load(stream)
+    }
+}
+
+def resolvedKeystorePath = (keystoreProperties.getProperty("storeFile") ?: System.getenv("ANDROID_KEYSTORE_PATH"))?.trim()
+def resolvedKeystorePassword = (keystoreProperties.getProperty("storePassword") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD"))
+def resolvedKeyAlias = (keystoreProperties.getProperty("keyAlias") ?: System.getenv("ANDROID_KEY_ALIAS"))?.trim()
+def resolvedKeyPassword = (keystoreProperties.getProperty("keyPassword") ?: System.getenv("ANDROID_KEY_PASSWORD"))
+def resolvedKeystoreFile = resolvedKeystorePath ? rootProject.file(resolvedKeystorePath) : null
+def hasExistingSigningKey = (
+    resolvedKeystoreFile != null &&
+    resolvedKeystoreFile.exists() &&
+    resolvedKeystorePassword &&
+    resolvedKeyAlias &&
+    resolvedKeyPassword
+)
+def signDebugWithOriginalKey = (
+    (keystoreProperties.getProperty("signDebug") ?: System.getenv("ANDROID_SIGN_DEBUG_WITH_KEYSTORE") ?: "false")
+        .toString()
+        .toBoolean()
+)
+
+def resolvedVersionCode = (System.getenv("ANDROID_VERSION_CODE") ?: project.findProperty("versionCode") ?: "3").toString().toInteger()
+def resolvedVersionName = (System.getenv("ANDROID_VERSION_NAME") ?: project.findProperty("versionName") ?: "1.2").toString()
+
 android {
     namespace = "com.nuvvo.fooddelivery"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,8 +36,8 @@ android {
         applicationId "com.nuvvo.fooddelivery"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 2
-        versionName "1.1"
+        versionCode resolvedVersionCode
+        versionName resolvedVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -20,11 +49,46 @@ android {
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
     }
+    signingConfigs {
+        if (hasExistingSigningKey) {
+            release {
+                storeFile resolvedKeystoreFile
+                storePassword resolvedKeystorePassword
+                keyAlias resolvedKeyAlias
+                keyPassword resolvedKeyPassword
+                enableV1Signing true
+                enableV2Signing true
+            }
+        }
+    }
     buildTypes {
+        debug {
+            if (hasExistingSigningKey && signDebugWithOriginalKey) {
+                signingConfig signingConfigs.release
+            }
+        }
         release {
+            if (hasExistingSigningKey) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
+    }
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def buildingReleasePackage = graph.allTasks.any { task ->
+        task.project == project && (
+            task.name == 'assembleRelease' ||
+            task.name == 'bundleRelease' ||
+            task.name == 'packageRelease'
+        )
+    }
+    if (buildingReleasePackage && !hasExistingSigningKey) {
+        throw new GradleException(
+            "Original Nuvvo signing keystore is missing. Supply the existing keystore via android/keystore.properties or ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD. Do NOT generate a replacement keystore, or in-place APK updates will fail."
+        )
     }
 }
 
