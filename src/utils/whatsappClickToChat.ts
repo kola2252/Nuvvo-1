@@ -18,7 +18,14 @@ import { Order } from '../types';
  */
 export function formatWhatsAppPhoneNumber(phone?: string): string {
   if (!phone) return '';
-  const digits = String(phone).replace(/\D/g, '');
+  let digits = String(phone).replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00') && digits.length > 10) {
+    digits = digits.slice(2);
+  }
+  if (digits.length === 11 && digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
   if (digits.length === 10) {
     return '91' + digits;
   }

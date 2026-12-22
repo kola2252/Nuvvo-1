@@ -21,7 +21,8 @@ import NuvvoBookingSenderButton from './NuvvoBookingSenderButton';
 import { getClientAppOrigin } from '../utils/appUrl';
 import {
   buildNuvvoBookingSenderLinks,
-  isAndroidNativeOrWebViewEnvironment
+  openWhatsAppUrlSafely,
+  WhatsAppOpenAttemptStatus
 } from '../utils/nuvvoBookingSender';
 
 // Stable GPS Seed coordinates for Chirala area (Center: 15.8246, 80.3533)
@@ -451,13 +452,30 @@ export default function TrackingScreen() {
     setJitterCoords({ lat: parseFloat(baseLat.toFixed(6)), lng: parseFloat(baseLng.toFixed(6)) });
   }, [isPolling, deliveryRouteProgress, restaurantCoords, destinationCoords, activeTrackingOrder?.id]);
 
-  // One-time WhatsApp auto-open after saved order confirmation (never creates duplicates)
-  const [waAutoOpenState, setWaAutoOpenState] = useState<'idle' | 'triggered'>('idle');
+  // One-time WhatsApp auto-open after saved Supabase order confirmation (never creates duplicates)
+  const [waAutoOpenState, setWaAutoOpenState] = useState<'idle' | WhatsAppOpenAttemptStatus>('idle');
+
+  useEffect(() => {
+    if (!activeTrackingOrder?.id) {
+      setWaAutoOpenState('idle');
+      return;
+    }
+    try {
+      const savedStatus = window.sessionStorage.getItem(`nuvvo_wa_auto_status_${activeTrackingOrder.id}`);
+      if (savedStatus === 'opened' || savedStatus === 'blocked' || savedStatus === 'webview_attempted' || savedStatus === 'error') {
+        setWaAutoOpenState(savedStatus);
+      } else {
+        setWaAutoOpenState('idle');
+      }
+    } catch {}
+  }, [activeTrackingOrder?.id]);
+
   useEffect(() => {
     if (!activeTrackingOrder || !lastConfirmedPlacementOrderId) return;
     if (String(activeTrackingOrder.id) !== String(lastConfirmedPlacementOrderId)) return;
 
     const guardKey = `nuvvo_wa_auto_opened_${activeTrackingOrder.id}`;
+    const statusKey = `nuvvo_wa_auto_status_${activeTrackingOrder.id}`;
     try {
       if (window.sessionStorage.getItem(guardKey) === 'true') {
         clearConfirmedPlacementOrderId();
@@ -474,21 +492,10 @@ export default function TrackingScreen() {
       user ? { name: user.name, phone: user.phone } : undefined
     );
 
-    setWaAutoOpenState('triggered');
-
+    const outcome = openWhatsAppUrlSafely(links.waMeUrl);
+    setWaAutoOpenState(outcome);
     try {
-      if (isAndroidNativeOrWebViewEnvironment()) {
-        window.location.href = links.waMeUrl;
-      } else {
-        const anchor = document.createElement('a');
-        anchor.href = links.waMeUrl;
-        anchor.target = '_blank';
-        anchor.rel = 'noopener noreferrer';
-        anchor.style.display = 'none';
-        document.body.appendChild(anchor);
-        anchor.click();
-        document.body.removeChild(anchor);
-      }
+      window.sessionStorage.setItem(statusKey, outcome);
     } catch {}
   }, [activeTrackingOrder, lastConfirmedPlacementOrderId, restaurants, user, clearConfirmedPlacementOrderId]);
   
@@ -1458,12 +1465,39 @@ export default function TrackingScreen() {
               </button>
             </div>
 
-            {waAutoOpenState === 'triggered' && (
+            {waAutoOpenState === 'opened' && (
               <div
                 data-testid="nuvvo-booking-auto-open-notice"
                 className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-[11px] text-emerald-900 dark:text-emerald-200 leading-snug"
               >
-                WhatsApp was automatically triggered with your saved order summary for <strong>+919063692135</strong>. Please review and press <strong>Send</strong> inside WhatsApp. If your browser blocked the automatic tab, use the green <strong>Nuvvo Booking Sender</strong> button below.
+                WhatsApp chat was opened with your saved order summary for <strong>+919063692135</strong>. Because this uses Click-to-Chat, your message is <strong>not sent yet</strong> — please review and press <strong>Send</strong> inside WhatsApp. If the tab did not load, use the green <strong>Nuvvo Booking Sender</strong> button below.
+              </div>
+            )}
+
+            {waAutoOpenState === 'blocked' && (
+              <div
+                data-testid="nuvvo-booking-auto-open-blocked"
+                className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/60 text-[11px] text-amber-900 dark:text-amber-200 leading-snug"
+              >
+                Automatic WhatsApp launch was blocked by your browser popup blocker. Tap the green <strong>Nuvvo Booking Sender</strong> button below to open WhatsApp with your saved order summary for <strong>+919063692135</strong>, then press <strong>Send</strong> manually.
+              </div>
+            )}
+
+            {waAutoOpenState === 'webview_attempted' && (
+              <div
+                data-testid="nuvvo-booking-auto-open-webview"
+                className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-[11px] text-emerald-900 dark:text-emerald-200 leading-snug"
+              >
+                Attempted to open the WhatsApp app with your saved order summary for <strong>+919063692135</strong>. Your message is <strong>not sent yet</strong> — press <strong>Send</strong> inside WhatsApp. If WhatsApp did not launch in the app, tap <strong>Nuvvo Booking Sender</strong> or <strong>Browser / Web Fallback</strong> below.
+              </div>
+            )}
+
+            {waAutoOpenState === 'error' && (
+              <div
+                data-testid="nuvvo-booking-auto-open-error"
+                className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 text-[11px] text-rose-900 dark:text-rose-200 leading-snug"
+              >
+                Could not automatically open WhatsApp. Please use the green <strong>Nuvvo Booking Sender</strong> button below to open your saved order summary for <strong>+919063692135</strong> and press <strong>Send</strong> manually.
               </div>
             )}
 

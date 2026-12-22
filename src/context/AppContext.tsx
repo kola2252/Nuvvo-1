@@ -7227,7 +7227,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     saveOrderToSupabase(newOrder).then(res => {
       if (res.success) {
         console.log('[Supabase] Checkout order successfully stored in database:', newOrder.id);
-        setLastConfirmedPlacementOrderId(newOrder.id);
+        if (res.supabaseSaved) {
+          setLastConfirmedPlacementOrderId(newOrder.id);
+        } else {
+          console.warn('[WhatsApp] Skipped automatic WhatsApp open because Supabase order save was not confirmed:', newOrder.id);
+        }
         if (res.order) {
           const syncedOrder = { ...newOrder, ...res.order };
           setOrders(prev => {
@@ -7623,7 +7627,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setUserScopedItem(user.id, 'orders', next);
       return next;
     });
-    setLastConfirmedPlacementOrderId(persistedOrder.id);
+    if (saveRes.supabaseSaved) {
+      setLastConfirmedPlacementOrderId(persistedOrder.id);
+    } else {
+      console.warn('[WhatsApp] Skipped automatic WhatsApp open because Supabase order save was not confirmed:', persistedOrder.id);
+    }
 
     if (validatedCoupon) {
       setCouponsList(prev =>
@@ -9881,7 +9889,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     customerPhone?: string;
     customNote?: string;
   } | string) => {
-    const publicSupportNo = String((import.meta as any).env?.VITE_SUPPORT_WHATSAPP_NUMBER || '').replace(/\D/g, '');
+    const rawEnvNo = String((import.meta as any).env?.VITE_SUPPORT_WHATSAPP_NUMBER || '').replace(/\D/g, '');
+    const normalizedEnvNo = rawEnvNo.length === 11 && rawEnvNo.startsWith('0')
+      ? `91${rawEnvNo.slice(1)}`
+      : (rawEnvNo.length === 10 ? `91${rawEnvNo}` : rawEnvNo);
+    const adminBookingNo = normalizedEnvNo || '919063692135';
     let messageText = '';
 
     if (typeof details === 'string') {
@@ -9904,11 +9916,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const escapedText = encodeURIComponent(messageText);
-    const whatsappUrl = publicSupportNo
-      ? `https://wa.me/${publicSupportNo}?text=${escapedText}`
-      : `https://wa.me/?text=${escapedText}`;
+    const whatsappUrl = `https://wa.me/${adminBookingNo}?text=${escapedText}`;
     addAuditLog('WhatsApp Food Booking', 'Opened WhatsApp food booking inquiry.');
-    window.open(whatsappUrl, '_blank');
+    window.open(whatsappUrl, '_blank', 'noopener,noreferrer');
   };
 
   // Coupon & Promo Manager (Admin-only, backend-persisted)

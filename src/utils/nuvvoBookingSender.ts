@@ -13,7 +13,7 @@
  */
 
 import { Order, Restaurant } from '../types';
-import { formatOrderTimestampIST } from './whatsappClickToChat';
+import { formatOrderTimestampIST, getAccuratePaymentStatusText } from './whatsappClickToChat';
 
 export const NUVVO_ADMIN_BOOKING_WHATSAPP_DISPLAY = '+919063692135';
 export const NUVVO_ADMIN_BOOKING_WHATSAPP_DIGITS = '919063692135';
@@ -152,6 +152,7 @@ export function formatNuvvoBookingMessage(
   );
 
   const paymentMethod = formatPaymentMethodLabel(order.paymentMethod);
+  const { statusText: paymentStatusText } = getAccuratePaymentStatusText(order);
   const deliveryAddress = getSafeAddressText(order);
   const dropNote = String(order.deliveryInstructions || order.instructions || '').trim();
 
@@ -177,6 +178,7 @@ export function formatNuvvoBookingMessage(
   lines.push(
     `Total Amount: ₹${totalAmount}`,
     `Payment Method: ${paymentMethod}`,
+    `Payment / COD Status: ${paymentStatusText}`,
     `Delivery Address: ${deliveryAddress}`
   );
 
@@ -232,6 +234,37 @@ export function isAndroidNativeOrWebViewEnvironment(): boolean {
     return isAndroidWebView && isTopLevelWindow;
   } catch {
     return false;
+  }
+}
+
+export type WhatsAppOpenAttemptStatus = 'opened' | 'blocked' | 'webview_attempted' | 'error';
+
+/**
+ * Attempts to open a WhatsApp Click-to-Chat URL safely across desktop browsers,
+ * mobile browsers, and Capacitor/Android WebView without using silent anchor clicks
+ * that hide popup blocking. Never claims the message was sent or delivered.
+ */
+export function openWhatsAppUrlSafely(url: string): WhatsAppOpenAttemptStatus {
+  if (typeof window === 'undefined' || !url || !/^https:\/\/(wa\.me|api\.whatsapp\.com)\//i.test(url)) {
+    return 'error';
+  }
+  try {
+    if (isAndroidNativeOrWebViewEnvironment()) {
+      window.location.href = url;
+      return 'webview_attempted';
+    }
+    // Omit 'noopener' in window features so browsers return the Window handle for accurate
+    // popup-blocker detection; immediately sever opener right after opening.
+    const openedWin = window.open(url, '_blank');
+    if (!openedWin || openedWin.closed || typeof openedWin.closed === 'undefined') {
+      return 'blocked';
+    }
+    try {
+      openedWin.opener = null;
+    } catch {}
+    return 'opened';
+  } catch {
+    return 'error';
   }
 }
 

@@ -140,9 +140,10 @@ export default function NuvvoBookingSenderButton({
           <div className="flex items-start gap-2">
             <Info className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
             <p className="leading-relaxed">
-              WhatsApp was launched with your prefilled booking summary for{' '}
-              <span className="font-mono font-bold">{bookingLinks.recipientDisplay}</span>. Please review the details and tap{' '}
-              <strong>Send</strong> inside WhatsApp to transmit your message.
+              {isAndroidNativeWebView ? 'Attempted to open WhatsApp' : 'WhatsApp chat was opened'} with your prefilled booking summary for{' '}
+              <span className="font-mono font-bold">{bookingLinks.recipientDisplay}</span>. Your message is{' '}
+              <strong>not sent yet</strong> — please review the details and manually press{' '}
+              <strong>Send</strong> inside WhatsApp.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
